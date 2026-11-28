@@ -1,5 +1,5 @@
 ﻿import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import Image from 'next/image'
 import Link from 'next/link'
 import { Header } from '@/components/layout/Header'
@@ -7,7 +7,7 @@ import { Footer } from '@/components/layout/Footer'
 import { Breadcrumb } from '@/components/ui/Breadcrumb'
 import { JsonLd } from '@/components/seo/JsonLd'
 import { productSchema, breadcrumbSchema } from '@/lib/seo/schemas'
-import { getProductBySlug, getImageUrl } from '@/lib/api/catalog'
+import { getProductBySlug, getImageUrl, searchTextFromSlug } from '@/lib/api/catalog'
 import { formatPrice } from '@/lib/utils/format'
 import { ProductImageGallery } from '@/components/product/ProductImageGallery'
 import { AddToCartButton } from '@/components/product/AddToCartButton'
@@ -51,7 +51,12 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 export default async function ProductDetailPage({ params }: PageProps) {
   const product = await getProductBySlug(params.slug)
-  if (!product) notFound()
+  if (!product) {
+    // Ürün satıştan kalkmış / kodu değişmiş: boş 404 yerine adıyla arama sonuçlarına gönder
+    const q = searchTextFromSlug(params.slug)
+    if (q) redirect(`/urunler?q=${encodeURIComponent(q)}`)
+    notFound()
+  }
 
   const images = product.images.length > 0 ? product.images : []
   const priceOnRequest = Boolean(product.priceOnRequest)

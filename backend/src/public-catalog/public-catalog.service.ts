@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma-client';
 import { resolveGeminiModel } from '../common/gemini-model';
 import { SITE_ONLY_MODEL_PREFIX, isSiteOnlyModelCode } from '../common/site-only';
 import { SITE_VISIBLE_STORE_WHERE } from '../common/store';
@@ -574,6 +575,58 @@ export class PublicCatalogService {
             ],
             catalogCategory: { not: null },
           },
+          select: {
+            id: true, productName: true, currentModelCode: true, barcode: true,
+            trendyolSalePrice: true, stockQuantity: true, catalogCategory: true,
+            catalogSubCategory: true, images: true, brand: true, productDescription: true, productColor: true,
+          },
+        });
+        if (variant) return this.variantToPublicProduct(variant);
+      }
+    }
+
+    // Yedek: model kodunda _, /, boşluk, nokta karışımı ya da Türkçe karakter varsa (ör. ZYT_150, ÇİÇ-12)
+    // bağlantıdaki kod sadeleşmiş olur (zyt-150, cic-12). Model kodunu bağlantıyla aynı kurala göre sadeleştirip ara.
+    // Birden çok eşleşmede en uzun kod seçilir (kısa bir kod yanlış ürüne düşmesin).
+    const segments = Array.from({ length: Math.min(6, parts.length) }, (_, i) => parts.slice(-(i + 1)).join('-').toLowerCase())
+      .filter((seg) => seg.length >= 3);
+    if (segments.length) {
+      const norm = (col: Prisma.Sql) => Prisma.sql`regexp_replace(regexp_replace(lower(translate(${col}, 'ÇĞİIÖŞÜçğıöşü', 'cgiiosucgiosu')), '[^a-z0-9]+', '-', 'g'), '(^-+|-+$)', '', 'g')`;
+      const hit = await this.prisma.$queryRaw<Array<{ id: number }>>`
+        SELECT id FROM products
+        WHERE status = 'ACTIVE' AND model_code IS NOT NULL
+          AND ${norm(Prisma.sql`model_code`)} = ANY(${segments})
+        ORDER BY length(model_code) DESC
+        LIMIT 1
+      `;
+      // Model kodu değişmiş ama adı aynı ürün: bağlantının ad kısmı = ürün adının sadeleşmiş hali
+      if (!hit[0]) {
+        const nameParts = Array.from({ length: Math.min(6, parts.length - 1) }, (_, i) => parts.slice(0, -(i + 1)).join('-').toLowerCase())
+          .filter((n) => n.length >= 6);
+        if (nameParts.length) {
+          const byName = await this.prisma.$queryRaw<Array<{ id: number }>>`
+            SELECT id FROM products
+            WHERE status = 'ACTIVE' AND ${norm(Prisma.sql`product_name`)} = ANY(${nameParts})
+            ORDER BY id DESC
+            LIMIT 1
+          `;
+          if (byName[0]) hit.push(byName[0]);
+        }
+      }
+      if (hit[0]) {
+        const product = await this.prisma.product.findFirst({ where: { id: hit[0].id }, select: SAFE_SELECT });
+        if (product) return this.toPublicProduct((await this.withTrendyolMatch([product]))[0]);
+      }
+      const vHit = await this.prisma.$queryRaw<Array<{ id: number }>>`
+        SELECT id FROM trendyol_product_variants
+        WHERE catalog_category IS NOT NULL
+          AND (${norm(Prisma.sql`current_model_code`)} = ANY(${segments}) OR ${norm(Prisma.sql`barcode`)} = ANY(${segments}))
+        ORDER BY length(COALESCE(current_model_code, barcode)) DESC
+        LIMIT 1
+      `;
+      if (vHit[0]) {
+        const variant = await this.prisma.trendyolProductVariant.findFirst({
+          where: { id: vHit[0].id },
           select: {
             id: true, productName: true, currentModelCode: true, barcode: true,
             trendyolSalePrice: true, stockQuantity: true, catalogCategory: true,
