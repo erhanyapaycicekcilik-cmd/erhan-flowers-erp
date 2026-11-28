@@ -1,3 +1,4 @@
+import { GeminiContentService } from '../products/gemini-content.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -8,7 +9,8 @@ import { PublishingService } from './publishing.service';
 @Module({
   imports: [PrismaModule, AuthModule, IntegrationsModule],
   controllers: [PublishingController],
-  providers: [PublishingService],
+  // GeminiContentService: Yayınlama Merkezi'nde ürün açıklaması üretmek için (Ürün Merkezi ile aynı servis)
+  providers: [PublishingService, GeminiContentService],
   exports: [PublishingService],
 })
 export class PublishingModule {}

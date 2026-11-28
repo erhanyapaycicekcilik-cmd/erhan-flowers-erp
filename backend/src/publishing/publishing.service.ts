@@ -1,3 +1,4 @@
+import { GeminiContentService } from '../products/gemini-content.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as fs from 'fs';
@@ -40,7 +41,42 @@ export class PublishingService {
     private readonly n11Adapter: N11Adapter,
     private readonly ticimaxAdapter: TicimaxAdapter,
     private readonly integrationCenter: IntegrationCenterService,
+    private readonly geminiContent: GeminiContentService,
   ) {}
+
+  /** Gemini ile ürün açıklaması üretir ve kaydeder (Ürün Merkezi'ndeki "Gemini ile SEO adı ve açıklama" ile aynı servis) */
+  async generateDescription(variantId: number) {
+    const variant = await this.getVariant(variantId);
+    const product = (variant.product ?? {}) as Record<string, any>;
+    const productName = variant.seoManualProductName ?? variant.seoProductName ?? variant.productName;
+    const str = (v: unknown) => (v === null || v === undefined || v === '' ? undefined : String(v));
+    const isFlora = String((variant as Record<string, any>).storeCode ?? '').toUpperCase() === 'FLORA';
+    const result = await this.geminiContent.generate({
+      brand: isFlora ? 'Flora Yapay Çiçek' : 'Erhan Flowers',
+      productName,
+      productHeight: str(product.productHeight) ?? str(variant.sizeOption?.sizeLabel as unknown),
+      potType: str(product.potType),
+      potSize: str(product.potSize),
+      potVolumeLitre: str(product.potVolumeLitre),
+      stemCount: str(product.stemCount),
+      branchCount: str(product.branchCount),
+      leavesPerBranch: str(product.leavesPerBranch),
+      leafCount: str(product.leafCount),
+    });
+    const description = String(result.description ?? '').trim();
+    if (description.length < 20) throw new BadRequestException('Gemini boş açıklama döndürdü. Tekrar deneyin ya da açıklamayı elle yazın.');
+    await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data: { seoLongDescription: description } });
+    return { id: variantId, description };
+  }
+
+  /** Yayınlama Merkezi'nden elle açıklama kaydı */
+  async saveDescription(variantId: number, descriptionValue: unknown) {
+    const description = String(descriptionValue ?? '').trim();
+    if (description.length < 20) throw new BadRequestException('Açıklama en az 20 karakter olmalı.');
+    await this.getVariant(variantId);
+    await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data: { seoLongDescription: description } });
+    return { id: variantId, description };
+  }
 
   async listProducts() {
     const variants = await this.prisma.trendyolProductVariant.findMany({
@@ -64,6 +100,7 @@ export class PublishingService {
         seoApprovalStatus: variant.seoApprovalStatus,
         trendyolProductUrl: variant.trendyolProductUrl,
         imageCount: this.imageUrls(variant.images).length,
+        description: payload.description ?? '',
         ready: missingFields.length === 0,
         missingFields,
         updatedAt: variant.updatedAt,
