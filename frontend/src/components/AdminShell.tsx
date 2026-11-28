@@ -63,6 +63,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/products', label: 'Ürün Merkezi', icon: Boxes, roles: ALL },
       { href: '/products/excel-export', label: 'Excel İndir (Pazaryeri)', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/publishing', label: 'Yayınlama Merkezi (Pazaryerine Gönder)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/toplu-zam', label: 'Toplu Zam / İndirim', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/ortak-stok', label: 'Ortak Stok (Erhan + Flora)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/excel-import', label: 'Excel\'den Ürün Aktar', icon: Boxes, roles: OWNER_MANAGER },

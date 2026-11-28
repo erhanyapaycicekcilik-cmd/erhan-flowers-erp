@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Download, Eye, FileSpreadsheet, RefreshCw, Send, TestTube2, XCircle } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Download, Eye, FileSpreadsheet, FileText, RefreshCw, Send, Sparkles, TestTube2, XCircle } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { api } from '@/lib/api';
 
@@ -25,6 +25,7 @@ type PublishProduct = {
   seoApprovalStatus: string;
   trendyolProductUrl: string | null;
   imageCount: number;
+  description?: string;
   ready: boolean;
   missingFields: string[];
 };
@@ -85,6 +86,10 @@ export default function PublishingPage() {
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [message, setMessage] = useState('');
   const [categoryInputs, setCategoryInputs] = useState<Record<number, string>>({});
+  // Ürün açıklaması düzenleyici (satır altında açılır)
+  const [descOpen, setDescOpen] = useState<number | null>(null);
+  const [descDraft, setDescDraft] = useState<Record<number, string>>({});
+  const [descBusy, setDescBusy] = useState<number | 'bulk' | null>(null);
 
   async function load() {
     const [productData, historyData, categoryData] = await Promise.all([
@@ -143,6 +148,66 @@ export default function PublishingPage() {
     const result = await api<any>('/publishing/send', { method: 'POST', json: { variantIds: selected, platforms: [excelPlatform] } });
     setMessage(`Gönderim tamamlandı. Başarılı: ${result.success}, Hatalı: ${result.failed}`);
     await load();
+  }
+
+  const hasDescription = (item: PublishProduct) => (item.description ?? '').trim().length >= 20;
+
+  function applyDescription(id: number, description: string) {
+    setProducts((prev) => prev.map((p) => {
+      if (p.id !== id) return p;
+      const missingFields = p.missingFields.filter((f) => f !== 'Uzun açıklama');
+      return { ...p, description, missingFields, ready: missingFields.length === 0 };
+    }));
+    setDescDraft((prev) => ({ ...prev, [id]: description }));
+  }
+
+  async function generateDescription(id: number) {
+    setDescBusy(id);
+    try {
+      const r = await api<{ description: string }>(`/publishing/products/${id}/description/generate`, { method: 'POST' });
+      applyDescription(id, r.description);
+      setMessage('✅ Gemini açıklamayı oluşturdu ve kaydetti. İsterseniz düzenleyip tekrar kaydedebilirsiniz.');
+    } catch (err) {
+      setMessage(`❌ Açıklama oluşturulamadı: ${err instanceof Error ? err.message : 'Gemini cevap vermedi'}`);
+    } finally {
+      setDescBusy(null);
+    }
+  }
+
+  async function saveDescription(id: number) {
+    const description = (descDraft[id] ?? '').trim();
+    if (description.length < 20) { setMessage('Açıklama en az 20 karakter olmalı.'); return; }
+    setDescBusy(id);
+    try {
+      await api(`/publishing/products/${id}/description`, { method: 'PUT', json: { description } });
+      applyDescription(id, description);
+      setMessage('✅ Açıklama kaydedildi.');
+    } catch (err) {
+      setMessage(`❌ Kaydedilemedi: ${err instanceof Error ? err.message : ''}`);
+    } finally {
+      setDescBusy(null);
+    }
+  }
+
+  // Seçili ürünlerden açıklaması eksik olanlara sırayla Gemini ile açıklama
+  async function bulkGenerateDescriptions() {
+    const targets = products.filter((p) => selected.includes(p.id) && !hasDescription(p));
+    if (!targets.length) { setMessage('Seçili ürünlerin hepsinde açıklama var.'); return; }
+    setDescBusy('bulk');
+    let ok = 0;
+    const failed: string[] = [];
+    for (const [i, p] of targets.entries()) {
+      setMessage(`Gemini açıklama oluşturuyor… ${i + 1} / ${targets.length}`);
+      try {
+        const r = await api<{ description: string }>(`/publishing/products/${p.id}/description/generate`, { method: 'POST' });
+        applyDescription(p.id, r.description);
+        ok += 1;
+      } catch {
+        failed.push(p.barcode);
+      }
+    }
+    setDescBusy(null);
+    setMessage(`✅ ${ok} ürüne açıklama oluşturuldu.${failed.length ? ` ❌ Oluşturulamayan: ${failed.join(', ')}` : ''}`);
   }
 
   async function bulkGenerateSeo() {
@@ -234,6 +299,10 @@ export default function PublishingPage() {
             <Send size={17} />
             Entegrasyonla Gönder
           </button>
+          <button className="btn btn-secondary" type="button" onClick={() => void bulkGenerateDescriptions()} disabled={selected.length === 0 || descBusy !== null} title="Seçili ürünlerden açıklaması olmayanlara Gemini ile açıklama oluşturur">
+            <Sparkles size={17} />
+            {descBusy === 'bulk' ? 'Oluşturuluyor…' : 'Seçililere Gemini Açıklama'}
+          </button>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <button className="btn btn-secondary" type="button" onClick={selectVisible} disabled={!visibleProducts.length}>
@@ -278,7 +347,8 @@ export default function PublishingPage() {
             </thead>
             <tbody>
               {visibleProducts.map((item) => (
-                <tr key={item.id} className="border-t border-line align-top">
+                <Fragment key={item.id}>
+                <tr className="border-t border-line align-top">
                   <td className="px-4 py-3">
                     <button className="btn btn-secondary min-h-9 px-3" onClick={() => toggle(item.id)}>
                       {selected.includes(item.id) ? 'Seçili' : 'Seç'}
@@ -308,9 +378,45 @@ export default function PublishingPage() {
                         <TestTube2 size={15} />
                         Test Güncellemesi
                       </button>
+                      <button
+                        className={`btn min-h-9 px-3 ${hasDescription(item) ? 'btn-secondary' : 'border border-amber-400 bg-amber-50 text-amber-800'}`}
+                        onClick={() => {
+                          setDescOpen(descOpen === item.id ? null : item.id);
+                          setDescDraft((prev) => (item.id in prev ? prev : { ...prev, [item.id]: item.description ?? '' }));
+                        }}
+                      >
+                        <FileText size={15} />
+                        {hasDescription(item) ? 'Açıklama' : 'Açıklama Ekle'}
+                      </button>
                     </div>
                   </td>
                 </tr>
+                {descOpen === item.id && (
+                  <tr className="bg-slate-50">
+                    <td colSpan={10} className="px-4 py-3">
+                      <div className="max-w-4xl space-y-2">
+                        <div className="text-xs font-semibold uppercase text-slate-500">Ürün açıklaması — {item.productName}</div>
+                        <textarea
+                          className="field min-h-40 w-full"
+                          value={descDraft[item.id] ?? ''}
+                          onChange={(e) => setDescDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                          placeholder="Açıklama yok. Gemini ile oluşturun ya da elle yazın (en az 20 karakter)."
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button className="btn btn-primary min-h-9 px-3" onClick={() => void generateDescription(item.id)} disabled={descBusy !== null}>
+                            <Sparkles size={15} />
+                            {descBusy === item.id ? 'Gemini yazıyor…' : 'Gemini ile Oluştur'}
+                          </button>
+                          <button className="btn btn-secondary min-h-9 px-3" onClick={() => void saveDescription(item.id)} disabled={descBusy !== null}>
+                            Kaydet
+                          </button>
+                          <span className="self-center text-xs text-slate-500">{(descDraft[item.id] ?? '').trim().length} karakter · Gemini ile oluşturulan açıklama otomatik kaydedilir</span>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>
