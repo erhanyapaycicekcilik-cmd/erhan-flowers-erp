@@ -7,6 +7,7 @@ import { ProductGroup, ProductGroupVariant, getImageUrl } from '@/lib/api/catalo
 import { formatPrice } from '@/lib/utils/format'
 import { AddToCartButton } from './AddToCartButton'
 import { ProductVideo } from './ProductVideo'
+import { ShareButton } from './ShareButton'
 
 interface Props {
   group: ProductGroup
@@ -209,6 +210,11 @@ export function ProductGroupConfigurator({ group }: Props) {
               />
             </div>
           )}
+
+          {/* Paylaş */}
+          <div className="pt-2">
+            <ShareButton path={`/urun-grubu/${group.slug}`} title={group.name} />
+          </div>
 
           {/* Açıklama */}
           {group.description && (

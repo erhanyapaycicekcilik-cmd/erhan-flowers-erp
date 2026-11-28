@@ -17,6 +17,7 @@ import { DeliveryEstimate } from '@/components/product/DeliveryEstimate'
 import { WhatsAppOrderButton } from '@/components/product/WhatsAppOrderButton'
 import { ProductBuyBar, BuyNowButton } from '@/components/product/ProductBuyBar'
 import { WholesaleButton } from '@/components/product/WholesaleRequest'
+import { ShareButton } from '@/components/product/ShareButton'
 import { RelatedProducts } from '@/components/product/RelatedProducts'
 import { ProductVideo } from '@/components/product/ProductVideo'
 
@@ -39,6 +40,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       `${product.name} — Kaliteli yapay çiçek. ${product.category ? product.category + ' kategorisi.' : ''} Hızlı kargo, kolay iade.`,
     alternates: { canonical: `/urun/${params.slug}` },
     openGraph: {
+      url: `/urun/${params.slug}`,
       title: product.name,
       description: product.description?.slice(0, 200) || `${product.name} — Erhan Flowers`,
       images: [{ url: imageUrl, width: 800, height: 800, alt: product.name }],
@@ -237,6 +239,11 @@ export default async function ProductDetailPage({ params }: PageProps) {
               {/* Toptan / kurumsal alım */}
               <div className="mt-3">
                 <WholesaleButton productName={product.name} productSlug={params.slug} />
+              </div>
+
+              {/* Paylaş — uygulama içi tarayıcıda adres çubuğu olmadığından bağlantı buradan alınır */}
+              <div className="mt-3">
+                <ShareButton path={`/urun/${params.slug}`} title={product.name} />
               </div>
 
               {/* Teslimat tahmini */}
