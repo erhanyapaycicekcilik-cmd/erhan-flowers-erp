@@ -5,6 +5,7 @@ import { CategoryGrid } from '@/components/home/CategoryGrid'
 import { FeaturedProducts } from '@/components/home/FeaturedProducts'
 import { LatestByCategory } from '@/components/home/LatestByCategory'
 import { BestSellers } from '@/components/home/BestSellers'
+import { LatestSlider } from '@/components/home/LatestSlider'
 import { TrustBadges } from '@/components/home/TrustBadges'
 import { WhyUs } from '@/components/home/WhyUs'
 // import { PromoBanners } from '@/components/home/PromoBanners'
@@ -41,6 +42,7 @@ export default function HomePage() {
       <Header />
       <main>
         <TrustBadges />
+        <LatestSlider />
         <CategoryGrid />
         <BestSellers />
         <LatestByCategory />
