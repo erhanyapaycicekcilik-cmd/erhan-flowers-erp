@@ -51,22 +51,51 @@ export class PublishingService {
     const productName = variant.seoManualProductName ?? variant.seoProductName ?? variant.productName;
     const str = (v: unknown) => (v === null || v === undefined || v === '' ? undefined : String(v));
     const isFlora = String((variant as Record<string, any>).storeCode ?? '').toUpperCase() === 'FLORA';
-    const result = await this.geminiContent.generate({
-      brand: isFlora ? 'Flora Yapay Çiçek' : 'Erhan Flowers',
-      productName,
+    const brand = isFlora ? 'Flora Yapay Çiçek' : 'Erhan Flowers';
+    const specs = {
       productHeight: str(product.productHeight) ?? str(variant.sizeOption?.sizeLabel as unknown),
       potType: str(product.potType),
       potSize: str(product.potSize),
-      potVolumeLitre: str(product.potVolumeLitre),
-      stemCount: str(product.stemCount),
-      branchCount: str(product.branchCount),
-      leavesPerBranch: str(product.leavesPerBranch),
-      leafCount: str(product.leafCount),
-    });
-    const description = String(result.description ?? '').trim();
-    if (description.length < 20) throw new BadRequestException('Gemini boş açıklama döndürdü. Tekrar deneyin ya da açıklamayı elle yazın.');
+    };
+    let description = '';
+    let source: 'GEMINI' | 'LOCAL' = 'GEMINI';
+    let geminiError: string | null = null;
+    try {
+      const result = await this.geminiContent.generate({
+        brand,
+        productName,
+        ...specs,
+        potVolumeLitre: str(product.potVolumeLitre),
+        stemCount: str(product.stemCount),
+        branchCount: str(product.branchCount),
+        leavesPerBranch: str(product.leavesPerBranch),
+        leafCount: str(product.leafCount),
+      });
+      description = String(result.description ?? '').trim();
+      if (description.length < 20) throw new Error('Gemini boş açıklama döndürdü');
+    } catch (error) {
+      // Ürün Merkezi ile aynı davranış: Gemini cevap vermezse standart (şablon) açıklama
+      geminiError = error instanceof Error ? error.message : String(error);
+      source = 'LOCAL';
+      description = this.localDescription(productName, brand, specs);
+    }
     await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data: { seoLongDescription: description } });
-    return { id: variantId, description };
+    return { id: variantId, description, source, geminiError };
+  }
+
+  /** Gemini yokken standart açıklama (Ürün Merkezi'ndeki buildLocalSeoContent ile aynı şablon) */
+  private localDescription(productName: string, brand: string, specs: { productHeight?: string; potType?: string; potSize?: string }) {
+    const details = [
+      specs.productHeight ? `${specs.productHeight} ölçüsüyle dekorasyonda dengeli bir görünüm sunar` : '',
+      specs.potType ? `${specs.potType} ile kullanıma hazır şekilde hazırlanır` : '',
+      specs.potSize ? `saksı ölçüsü ${specs.potSize} olarak planlanır` : '',
+    ].filter(Boolean);
+    const detailSentence = details.length ? `${details.join(', ')}.` : 'Ev, ofis, mağaza ve otel dekorasyonlarında doğal görünümlü tamamlayıcı ürün olarak kullanılabilir.';
+    return [
+      `${productName}, ${brand} kalitesiyle hazırlanan dekoratif yapay çiçek ve bitki ürünüdür. ${detailSentence}`,
+      'Bakım gerektirmeyen yapısı sayesinde canlı bitki görünümünü pratik kullanım avantajıyla birleştirir. İç mekan dekorasyonunda giriş alanı, salon, vitrin, masa çevresi ve kurumsal alanlarda şık bir atmosfer oluşturur.',
+      'Yapay çiçek ve ağaç ürünlerinde temizlik için nemli ve yumuşak bir bez kullanınız. Kimyasal temizleyici, çamaşır suyu ve aşındırıcı malzemeler kullanmayınız. Ürünü doğrudan yoğun güneş ışığına, aşırı neme ve yüksek ısıya uzun süre maruz bırakmayınız. Formunu korumak için dalları ve yaprakları nazikçe şekillendiriniz.',
+    ].join('\n\n');
   }
 
   /** Yayınlama Merkezi'nden elle açıklama kaydı */

@@ -164,9 +164,11 @@ export default function PublishingPage() {
   async function generateDescription(id: number) {
     setDescBusy(id);
     try {
-      const r = await api<{ description: string }>(`/publishing/products/${id}/description/generate`, { method: 'POST' });
+      const r = await api<{ description: string; source?: 'GEMINI' | 'LOCAL'; geminiError?: string | null }>(`/publishing/products/${id}/description/generate`, { method: 'POST' });
       applyDescription(id, r.description);
-      setMessage('✅ Gemini açıklamayı oluşturdu ve kaydetti. İsterseniz düzenleyip tekrar kaydedebilirsiniz.');
+      setMessage(r.source === 'LOCAL'
+        ? `⚠️ Gemini cevap vermedi; standart açıklama oluşturulup kaydedildi (düzenleyebilirsiniz). Gemini hatası: ${r.geminiError ?? '-'}`
+        : '✅ Gemini açıklamayı oluşturdu ve kaydetti. İsterseniz düzenleyip tekrar kaydedebilirsiniz.');
     } catch (err) {
       setMessage(`❌ Açıklama oluşturulamadı: ${err instanceof Error ? err.message : 'Gemini cevap vermedi'}`);
     } finally {
@@ -195,19 +197,26 @@ export default function PublishingPage() {
     if (!targets.length) { setMessage('Seçili ürünlerin hepsinde açıklama var.'); return; }
     setDescBusy('bulk');
     let ok = 0;
+    let local = 0;
+    let geminiError = '';
     const failed: string[] = [];
     for (const [i, p] of targets.entries()) {
-      setMessage(`Gemini açıklama oluşturuyor… ${i + 1} / ${targets.length}`);
+      setMessage(`Açıklama oluşturuluyor… ${i + 1} / ${targets.length}`);
       try {
-        const r = await api<{ description: string }>(`/publishing/products/${p.id}/description/generate`, { method: 'POST' });
+        const r = await api<{ description: string; source?: 'GEMINI' | 'LOCAL'; geminiError?: string | null }>(`/publishing/products/${p.id}/description/generate`, { method: 'POST' });
         applyDescription(p.id, r.description);
         ok += 1;
-      } catch {
-        failed.push(p.barcode);
+        if (r.source === 'LOCAL') { local += 1; geminiError = r.geminiError ?? geminiError; }
+      } catch (err) {
+        failed.push(`${p.barcode} (${err instanceof Error ? err.message : 'hata'})`);
       }
     }
     setDescBusy(null);
-    setMessage(`✅ ${ok} ürüne açıklama oluşturuldu.${failed.length ? ` ❌ Oluşturulamayan: ${failed.join(', ')}` : ''}`);
+    setMessage([
+      `✅ ${ok} ürüne açıklama oluşturuldu.`,
+      local ? `⚠️ ${local} tanesinde Gemini cevap vermedi, standart açıklama yazıldı (Gemini hatası: ${geminiError || '-'}).` : '',
+      failed.length ? `❌ Oluşturulamayan: ${failed.join(', ')}` : '',
+    ].filter(Boolean).join(' '));
   }
 
   async function bulkGenerateSeo() {
