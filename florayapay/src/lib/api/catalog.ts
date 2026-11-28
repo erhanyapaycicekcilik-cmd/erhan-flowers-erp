@@ -113,12 +113,35 @@ export async function getProducts(params: {
   }
 }
 
+/**
+ * null = ürün gerçekten yok (API 404). Geçici hata (ağ, 5xx, 429) ürün yok sayılmaz:
+ * bir kez daha denenir, yine olmazsa hata fırlatılır → site "Bir hata oluştu, tekrar deneyin" gösterir
+ * (önceden her hata "Sayfa Bulunamadı" 404'ü veriyordu).
+ */
 export async function getProductBySlug(slug: string): Promise<PublicProduct | null> {
-  try {
-    return await apiFetch<PublicProduct>(`/public/catalog/products/slug/${encodeURIComponent(slug)}`)
-  } catch {
-    return null
+  const path = `/public/catalog/products/slug/${encodeURIComponent(slug)}`
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await apiFetch<PublicProduct>(path)
+    } catch (e) {
+      if (e instanceof Error && e.message === 'API error: 404') return null
+      if (attempt === 2) throw e
+      await new Promise((r) => setTimeout(r, 400))
+    }
   }
+  return null
+}
+
+/** Her üründe geçen, aramayı daraltmayan kelimeler */
+const GENERIC_WORDS = new Set(['cm', 'adet', 'yapay', 'dekoratif', 'suni', 'ozel', 'set', 'web', 'li', 'lu', 'icin', 'ile', 've'])
+
+/** Bağlantıdaki kelimelerden arama metni (model kodu / sayılar atılır): yapay-zeytin-agaci-150-cm-zyt-150 → "zeytin agaci" */
+export function searchTextFromSlug(slug: string): string {
+  return decodeURIComponent(slug)
+    .split('-')
+    .filter((w) => /^[a-z]{3,}$/i.test(w) && !GENERIC_WORDS.has(w.toLowerCase()))
+    .slice(0, 2)
+    .join(' ')
 }
 
 export interface ProductGroupVariant {
