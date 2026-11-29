@@ -26,6 +26,11 @@ export class PublishingController {
     return this.publishing.generateDescription(Number(id));
   }
 
+  @Put('products/:id/model-code')
+  saveModelCode(@Param('id') id: string, @Body() body: { modelCode?: string }) {
+    return this.publishing.saveModelCode(Number(id), body?.modelCode);
+  }
+
   @Put('products/:id/description')
   saveDescription(@Param('id') id: string, @Body() body: { description?: string }) {
     return this.publishing.saveDescription(Number(id), body?.description);

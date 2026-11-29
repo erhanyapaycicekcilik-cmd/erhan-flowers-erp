@@ -94,6 +94,24 @@ export default function PublishingPage() {
   const [descOpen, setDescOpen] = useState<number | null>(null);
   const [descDraft, setDescDraft] = useState<Record<number, string>>({});
   const [descBusy, setDescBusy] = useState<number | 'bulk' | null>(null);
+  const [modelDraft, setModelDraft] = useState<Record<number, string>>({});
+
+  // "Model kodu" eksik üründe satırdan model kodu kaydet
+  async function saveModelCode(id: number) {
+    const modelCode = (modelDraft[id] ?? '').trim();
+    if (!modelCode) return;
+    try {
+      const r = await api<{ modelCode: string }>(`/publishing/products/${id}/model-code`, { method: 'PUT', json: { modelCode } });
+      setProducts((prev) => prev.map((p) => {
+        if (p.id !== id) return p;
+        const missingFields = p.missingFields.filter((f) => f !== 'Model kodu');
+        return { ...p, modelCode: r.modelCode, missingFields, ready: missingFields.length === 0 };
+      }));
+      setMessage(`✅ Model kodu kaydedildi: ${r.modelCode}`);
+    } catch (err) {
+      setMessage(`❌ Model kodu kaydedilemedi: ${err instanceof Error ? err.message : ''}`);
+    }
+  }
 
   async function load() {
     const [productData, historyData, categoryData] = await Promise.all([
@@ -389,6 +407,17 @@ export default function PublishingPage() {
                         {item.missingFields.map((field) => <span key={field} className="rounded-full bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-700">{field}</span>)}
                       </div>
                     ) : '-'}
+                    {item.missingFields.includes('Model kodu') && (
+                      <div className="mt-2 flex gap-1">
+                        <input
+                          className="field h-9 w-32 px-2 text-xs"
+                          placeholder="Model kodu (ör. SKS-8)"
+                          value={modelDraft[item.id] ?? ''}
+                          onChange={(e) => setModelDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        />
+                        <button className="btn btn-primary min-h-9 px-2 text-xs" onClick={() => void saveModelCode(item.id)}>Kaydet</button>
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-2">

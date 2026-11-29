@@ -99,6 +99,30 @@ export class PublishingService {
   }
 
   /** Yayınlama Merkezi'nden elle açıklama kaydı */
+  /** Hiçbir alanda model kodu olmayan ürün için Yayınlama Merkezi'nden model kodu (proposedModelCode) */
+  async saveModelCode(variantId: number, value: unknown) {
+    const modelCode = String(value ?? '').trim().toUpperCase().replace(/\s+/g, '-');
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{1,39}$/.test(modelCode)) {
+      throw new BadRequestException('Model kodu 2-40 karakter olmalı; harf, rakam, tire, nokta ve / kullanılabilir (ör. SKS-8).');
+    }
+    if (modelCode.startsWith('WEB-')) throw new BadRequestException('WEB- ile başlayan kodlar sadece sitede satılan ürünlere ayrılmıştır.');
+    const variant = await this.getVariant(variantId);
+    const clash = await this.prisma.trendyolProductVariant.findFirst({
+      where: {
+        id: { not: variantId },
+        OR: [
+          { currentModelCode: { equals: modelCode, mode: 'insensitive' } },
+          { proposedModelCode: { equals: modelCode, mode: 'insensitive' } },
+          { supplierStockCode: { equals: modelCode, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true, productName: true },
+    });
+    if (clash) throw new BadRequestException(`Bu model kodu başka bir üründe kullanılıyor: ${clash.productName}`);
+    await this.prisma.trendyolProductVariant.update({ where: { id: variant.id }, data: { proposedModelCode: modelCode } });
+    return { id: variantId, modelCode };
+  }
+
   async saveDescription(variantId: number, descriptionValue: unknown) {
     const description = String(descriptionValue ?? '').trim();
     if (description.length < 20) throw new BadRequestException('Açıklama en az 20 karakter olmalı.');
