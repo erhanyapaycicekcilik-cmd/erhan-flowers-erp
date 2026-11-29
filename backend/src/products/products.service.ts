@@ -412,10 +412,11 @@ export class ProductsService {
       return;
     }
 
-    // Katalog stratejisi ekranından satışa kapatılan (PASSIVE) ürün, ürün kaydı
-    // sırasında stokla tekrar satışa açılmasın.
+    // Katalog stratejisi ekranından satışa kapatılan (PASSIVE + daha önce Trendyol'da onaylanmış) ürün
+    // ürün kaydı sırasında stokla tekrar satışa açılmasın.
+    // Yeni ürünler (trendyolSalePrice = 0/null) bu kontrolden geçer.
     if (barcode) {
-      const closed = await this.prisma.trendyolProductVariant.findFirst({ where: { barcode, status: 'PASSIVE' }, select: { id: true } });
+      const closed = await this.prisma.trendyolProductVariant.findFirst({ where: { barcode, status: 'PASSIVE', trendyolSalePrice: { gt: 0 } }, select: { id: true } });
       if (closed) return;
     }
 
@@ -469,7 +470,7 @@ export class ProductsService {
     const platforms = await this.getConnectedPlatforms();
     if (!platforms.length) return;
 
-    await Promise.allSettled(
+    const results = await Promise.allSettled(
       platforms.map((platform) => {
         const platformPrice = calcPlatformPrice(salePrice, platform);
         const platformListPrice = platformPrice > listPrice ? Math.ceil(platformPrice * 1.1) : listPrice;
@@ -477,9 +478,20 @@ export class ProductsService {
         return this.integrations.pushProduct(platform, platformPayload).then((result) => {
           if (!result.ok) this.logger.warn(`${platform} yayın başarısız: ${result.message}`);
           else this.logger.log(`${platform} yayın tamam: ${payload.barcode || payload.modelCode} (${salePrice}₺ → ${platformPrice}₺)`);
+          return { platform, ok: result.ok };
         });
       }),
     );
+    // Trendyol'a başarıyla gönderildiyse variant status=ACTIVE işaretle → site hemen görebilsin
+    const sentToTrendyol = results.some(
+      (r) => r.status === 'fulfilled' && r.value.platform === 'TRENDYOL' && r.value.ok,
+    );
+    if (sentToTrendyol && barcode) {
+      await this.prisma.trendyolProductVariant.updateMany({
+        where: { barcode, status: { not: 'PASSIVE' } },
+        data: { status: 'ACTIVE' },
+      }).catch(() => {/* sessiz */});
+    }
   }
 
   // Tek ürünün görsellerini tüm bağlı platformlara gönderir.
