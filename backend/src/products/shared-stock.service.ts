@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { ModuleRef } from '@nestjs/core';
+import { StockCardsService } from '../stock-cards/stock-cards.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { IntegrationsService } from '../integrations/integrations.service';
 import { isSiteOnlyModelCode } from '../common/site-only';
@@ -42,6 +44,7 @@ export class SharedStockService {
     private readonly prisma: PrismaService,
     private readonly integrations: IntegrationsService,
     private readonly products: ProductsService,
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   async getSettings() {
@@ -93,7 +96,33 @@ export class SharedStockService {
         FLORA: rows.filter((r) => r.store === 'FLORA').length,
       },
     };
-    return { settings, summary, rows: filtered.slice(0, 1000), total: filtered.length };
+    const page = filtered.slice(0, 1000);
+    return { settings, summary, rows: await this.attachImages(page), total: filtered.length };
+  }
+
+  // Ekranda gösterilecek satırlara ürün ve stok kartı görseli ekler (sadece önizleme; cron kullanmaz)
+  private async attachImages(rows: SharedStockRow[]) {
+    if (!rows.length) return [];
+    const cardIds = [...new Set(rows.flatMap((r) => r.components.map((c) => c.id)))];
+    const [variants, cards] = await Promise.all([
+      this.prisma.trendyolProductVariant.findMany({ where: { id: { in: rows.map((r) => r.variantId) } }, select: { id: true, images: true } }),
+      this.prisma.stockCard.findMany({
+        where: { id: { in: cardIds } },
+        select: { id: true, imagePath: true, images: { select: { filePath: true, isMain: true }, orderBy: [{ isMain: 'desc' }, { id: 'asc' }], take: 1 } },
+      }),
+    ]);
+    const variantImage = new Map(variants.map((v) => [v.id, firstImage(v.images)]));
+    // StockCardsModule ProductsModule'ü import ettiği için doğrudan enjekte edilemez (döngü) → çalışma anında alınır
+    let stockCards: StockCardsService | null = null;
+    try { stockCards = this.moduleRef.get(StockCardsService, { strict: false }); } catch { stockCards = null; }
+    const publicPath = (value: string | null | undefined) => (value ? (stockCards ? stockCards.publicImagePath(value) : value) : null);
+    const cardImage = new Map(cards.map((c) => [c.id, publicPath(c.images[0]?.filePath) || publicPath(c.imagePath)]));
+    return rows.map((r) => ({
+      ...r,
+      imageUrl: variantImage.get(r.variantId) ?? null,
+      limitingCard: { ...r.limitingCard, imageUrl: cardImage.get(r.limitingCard.id) ?? null },
+      components: r.components.map((c) => ({ ...c, imageUrl: cardImage.get(c.id) ?? null })),
+    }));
   }
 
   @Cron('*/10 * * * *')
@@ -201,4 +230,16 @@ export class SharedStockService {
     rows.sort((a, b) => Math.abs(b.change) - Math.abs(a.change) || a.productName.localeCompare(b.productName, 'tr'));
     return rows;
   }
+}
+
+function firstImage(images: unknown): string | null {
+  const list = Array.isArray(images) ? images : images && typeof images === 'object' ? Object.values(images as Record<string, unknown>) : [];
+  for (const item of list) {
+    if (typeof item === 'string' && item.trim()) return item.trim();
+    if (item && typeof item === 'object') {
+      const url = (item as Record<string, unknown>).url ?? (item as Record<string, unknown>).imageUrl;
+      if (typeof url === 'string' && url.trim()) return url.trim();
+    }
+  }
+  return null;
 }
