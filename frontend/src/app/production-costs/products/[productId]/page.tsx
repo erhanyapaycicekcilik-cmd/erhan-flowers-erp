@@ -756,6 +756,8 @@ export default function ProductCostDetailPage() {
           campaignBufferPercent,
           items: mergedItems,
           pots: pots.map((pot) => ({ ...pot, width: 0, length: 0, height: 0, diameter: 0 })),
+          catalogCategory: catalogCategory || null,
+          catalogSubCategory: catalogSubCategory || null,
         },
       });
       if (result.ok) {

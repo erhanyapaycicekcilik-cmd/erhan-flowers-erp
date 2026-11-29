@@ -671,6 +671,8 @@ export class ProductionCostsService {
     const body = (payload ?? {}) as Record<string, any>;
     const items = Array.isArray(body.items) ? body.items : [];
     const pots = Array.isArray(body.pots) ? body.pots : [];
+    const catalogCategory: string | null = typeof body.catalogCategory === 'string' && body.catalogCategory.trim() ? body.catalogCategory.trim() : null;
+    const catalogSubCategory: string | null = typeof body.catalogSubCategory === 'string' && body.catalogSubCategory.trim() ? body.catalogSubCategory.trim() : null;
     const salePrice = this.optionalNumber(body.salePrice) ?? Number(variant.trendyolSalePrice);
     const profitMarginPercent = this.optionalNumber(body.profitMarginPercent) ?? 45;
     const commissionPercent = this.optionalNumber(body.commissionPercent) ?? Number(variant.commissionPercent);
@@ -768,7 +770,10 @@ export class ProductionCostsService {
 
       await tx.trendyolProductVariant.update({
         where: { id: variantId },
-        data: { costStatus: approve ? 'Tamamlandı' : 'Taslak' },
+        data: {
+          costStatus: approve ? 'Tamamlandı' : 'Taslak',
+          ...(catalogCategory ? { catalogCategory, catalogSubCategory: catalogSubCategory ?? undefined } : {}),
+        },
       });
 
       await tx.trendyolProductVariant.update({
