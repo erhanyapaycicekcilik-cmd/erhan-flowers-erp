@@ -51,7 +51,7 @@ export class ProductionCostsService {
   // Gunde bir kez Trendyol katalogunu ceker; satici panelinden silinen/pasife
   // alinan urunler burada otomatik PASSIVE olur, canli kalanlarin gorsel/fiyat/
   // stok bilgisi tazelenir - elle script calistirmaya gerek kalmaz.
-  @Cron(CronExpression.EVERY_DAY_AT_4AM)
+  @Cron('0 0 */2 * * *') // her 2 saatte bir — Trendyol'da onaylanan ürünler siteye hızlı yansısın
   async scheduledTrendyolSync() {
     try {
       const result = await this.syncWithTrendyol();
@@ -888,8 +888,13 @@ export class ProductionCostsService {
     if (!product.barcode && !product.modelCode && !product.trendyolBarcode) return;
     if (!product.salePrice) return;
     // Katalog stratejisi ekranından satışa kapatılan ürün maliyet onayıyla tekrar açılmasın.
+    // Sadece daha önce Trendyol'da onaylanmış (trendyolSalePrice > 0) PASSIVE ürünler korunur;
+    // hiç fiyat gelmemiş yeni ürünler (trendyolSalePrice = 0/null) bu kontrolden geçer.
     if (product.barcode) {
-      const closed = await this.prisma.trendyolProductVariant.findFirst({ where: { barcode: product.barcode, status: 'PASSIVE' }, select: { id: true } });
+      const closed = await this.prisma.trendyolProductVariant.findFirst({
+        where: { barcode: product.barcode, status: 'PASSIVE', trendyolSalePrice: { gt: 0 } },
+        select: { id: true },
+      });
       if (closed) return;
     }
     const payload = {
@@ -910,14 +915,26 @@ export class ProductionCostsService {
       SELECT platform FROM integration_connections
       WHERE status = 'CONNECTED' AND platform IN ('TRENDYOL', 'N11', 'HEPSIBURADA')
     `.catch(() => [] as Array<{ platform: string }>);
-    await Promise.allSettled(
+    const results = await Promise.allSettled(
       connections.map(({ platform }) =>
         this.integrations.pushPrice(platform, payload).then((r) => {
           if (!r.ok) this.logger.warn(`${platform} maliyet yayını başarısız: ${r.message}`);
           else this.logger.log(`${platform} maliyet yayını tamam: ${payload.barcode || payload.modelCode}`);
+          return r;
         }),
       ),
     );
+    // Trendyol'a başarıyla gönderildiyse variant'ı ACTIVE işaretle → site hemen görebilsin
+    const trendyolOk = results.some(
+      (r) => r.status === 'fulfilled' && (r.value as { ok?: boolean })?.ok,
+    );
+    if (trendyolOk && (product.barcode || product.modelCode)) {
+      const barcode = product.barcode ?? product.modelCode ?? '';
+      await this.prisma.trendyolProductVariant.updateMany({
+        where: { barcode, status: { not: 'PASSIVE' } },
+        data: { status: 'ACTIVE' },
+      }).catch(() => {/* sessiz — kritik değil */});
+    }
   }
 
   async startVariantCostDraftFromTemplate(variantId: number, userRole = 'STAFF', userId = 1) {
