@@ -28,6 +28,10 @@ type PublishProduct = {
   imageCount: number;
   description?: string;
   categoryId?: number | null;
+  storeCode?: string;
+  trendyolLive?: boolean;
+  channels?: Record<string, { state: 'SUCCESS' | 'FAILED'; at: string; message: string | null }>;
+  site?: { visible: boolean; reasons: string[] };
   ready: boolean;
   missingFields: string[];
 };
@@ -71,15 +75,43 @@ const statusLabels = {
   BLOCKED: 'Eksik alan',
 };
 
-const ALL_MARKETPLACES = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'];
+const ALL_MARKETPLACES = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'];
+// Flora mağazasının bağlı olduğu pazaryerleri (backend FLORA_PLATFORMS)
+const FLORA_MARKETPLACES = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'];
 const platformOptions = [
-  { value: 'ALL', label: 'Tüm pazaryerleri (Trendyol + Hepsiburada + N11 + Trendrum)' },
+  { value: 'ALL', label: 'Tüm pazaryerleri (Trendyol, HB, N11, Trendrum, Pazarama, İdefix)' },
   { value: 'TRENDYOL', label: 'Trendyol' },
   { value: 'HEPSIBURADA', label: 'Hepsiburada' },
   { value: 'N11', label: 'N11' },
   { value: 'TRENDRUM', label: 'Trendrum' },
+  { value: 'PAZARAMA', label: 'Pazarama' },
+  { value: 'IDEFIX', label: 'İdefix (sadece fiyat/stok)' },
 ];
-const PLATFORM_LABEL: Record<string, string> = { TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', TRENDRUM: 'Trendrum', TRENDYOL_FLORA: 'Trendyol (Flora)' };
+const PLATFORM_LABEL: Record<string, string> = { TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', TRENDRUM: 'Trendrum', PAZARAMA: 'Pazarama', IDEFIX: 'İdefix', TRENDYOL_FLORA: 'Trendyol (Flora)' };
+const PLATFORM_SHORT: Record<string, string> = { TRENDYOL: 'TY', HEPSIBURADA: 'HB', N11: 'N11', TRENDRUM: 'TRM', PAZARAMA: 'PZR', IDEFIX: 'İDF' };
+
+type ChannelState = 'LIVE' | 'SUCCESS' | 'FAILED' | 'NONE' | 'NA';
+/** Ürünün bir platformdaki durumu: LIVE = platformda satışta (Trendyol senkronu), SUCCESS = ERP gönderdi, FAILED = son gönderim hatalı */
+function channelState(item: PublishProduct, platform: string): { state: ChannelState; title: string } {
+  const isFlora = (item.storeCode ?? 'ERHAN') === 'FLORA';
+  if (isFlora && !FLORA_MARKETPLACES.includes(platform)) return { state: 'NA', title: `${PLATFORM_LABEL[platform]}: Flora mağazası bu platforma bağlı değil` };
+  if ((item.modelCode ?? '').toUpperCase().startsWith('WEB-')) return { state: 'NA', title: 'Sadece sitede satılan ürün (WEB-)' };
+  if (platform === 'TRENDYOL' && item.trendyolLive) return { state: 'LIVE', title: 'Trendyol: satışta' };
+  const c = item.channels?.[platform];
+  if (!c) return { state: 'NONE', title: `${PLATFORM_LABEL[platform]}: ERP'den hiç gönderilmedi` };
+  const when = new Date(c.at).toLocaleString('tr-TR');
+  if (c.state === 'SUCCESS') return { state: 'SUCCESS', title: `${PLATFORM_LABEL[platform]}: gönderildi (${when}). Platform onayı ayrıca gerekebilir.` };
+  return { state: 'FAILED', title: `${PLATFORM_LABEL[platform]}: son gönderim hatalı (${when}) — ${c.message ?? ''}` };
+}
+const needsSend = (item: PublishProduct, platform: string) => ['NONE', 'FAILED'].includes(channelState(item, platform).state);
+const missingPlatforms = (item: PublishProduct) => ALL_MARKETPLACES.filter((p) => needsSend(item, p));
+const CHIP: Record<ChannelState, string> = {
+  LIVE: 'bg-emerald-600 text-white',
+  SUCCESS: 'bg-emerald-100 text-emerald-800',
+  FAILED: 'bg-red-100 text-red-700',
+  NONE: 'bg-slate-100 text-slate-400',
+  NA: 'bg-white text-slate-300 border border-dashed border-slate-200',
+};
 
 export default function PublishingPage() {
   const [products, setProducts] = useState<PublishProduct[]>([]);
@@ -88,6 +120,9 @@ export default function PublishingPage() {
   const [selected, setSelected] = useState<number[]>([]);
   const [search, setSearch] = useState('');
   const [onlyReady, setOnlyReady] = useState(false);
+  const [onlyMissing, setOnlyMissing] = useState(true);
+  const [showCount, setShowCount] = useState(150);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [excelPlatform, setExcelPlatform] = useState('ALL');
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [message, setMessage] = useState('');
@@ -157,9 +192,38 @@ export default function PublishingPage() {
     const needle = normalize(search);
     return products.filter((item) => {
       const text = normalize(`${item.barcode} ${item.productName} ${item.modelCode ?? ''} ${item.category ?? ''}`);
-      return (!onlyReady || item.ready) && (!needle || text.includes(needle));
+      const missing = missingPlatforms(item).length > 0 || (item.site ? !item.site.visible : false);
+      return (!onlyReady || item.ready) && (!onlyMissing || missing) && (!needle || text.includes(needle));
     });
-  }, [products, search, onlyReady]);
+  }, [products, search, onlyReady, onlyMissing]);
+
+  // Seçili ürünleri sadece eksik/hatalı oldukları platformlara gönder (ürün başına)
+  async function syncSelectedToMissing() {
+    const chosen = products.filter((p) => selected.includes(p.id));
+    const plan = chosen.map((p) => ({ p, platforms: missingPlatforms(p) })).filter((x) => x.platforms.length > 0);
+    if (!plan.length) { setMessage('Seçili ürünler tüm platformlarda gönderilmiş/satışta görünüyor.'); return; }
+    const notReady = plan.filter((x) => !x.p.ready);
+    if (notReady.length && !window.confirm(`${notReady.length} üründe eksik alan var (açıklama, model kodu, görsel…); bunlar gönderilemez. Diğerleriyle devam edilsin mi?`)) return;
+    setSyncBusy(true);
+    let ok = 0;
+    let fail = 0;
+    const lines: string[] = [];
+    for (const [i, { p, platforms }] of plan.filter((x) => x.p.ready).entries()) {
+      setMessage(`Eşitleniyor… ${i + 1} / ${plan.filter((x) => x.p.ready).length}: ${p.productName} → ${platforms.map((x) => PLATFORM_LABEL[x]).join(', ')}`);
+      try {
+        const r = await api<{ success: number; failed: number; results?: Array<{ platform: string; ok: boolean; errorMessage?: string | null }> }>('/publishing/send', { method: 'POST', json: { variantIds: [p.id], platforms } });
+        ok += r.success;
+        fail += r.failed;
+        for (const x of (r.results ?? []).filter((x) => !x.ok)) lines.push(`• ${p.productName} → ${PLATFORM_LABEL[x.platform] ?? x.platform}: ${String(x.errorMessage ?? 'hata').slice(0, 140)}`);
+      } catch (err) {
+        fail += platforms.length;
+        lines.push(`• ${p.productName}: ${err instanceof Error ? err.message : 'hata'}`);
+      }
+    }
+    setSyncBusy(false);
+    setMessage([`Eşitleme bitti. Başarılı gönderim: ${ok}, Hatalı: ${fail}`, ...lines].join('\n'));
+    await load();
+  }
 
   function toggle(id: number) {
     setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
@@ -316,11 +380,18 @@ export default function PublishingPage() {
   }
 
   return (
-    <AdminShell title="Yayınlama Merkezi">
+    <AdminShell title="Platform Eşitleme">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold">Yayınlama Merkezi</h2>
-          <p className="text-sm text-slate-500">ERP’de hazırlanan ürünleri kontrol et, ön izle, test et ve yönetici onayıyla Trendyol’a gönder.</p>
+          <h2 className="text-lg font-bold">Platform Eşitleme</h2>
+          <p className="text-sm text-slate-500">Her ürün Trendyol, Hepsiburada, N11, Trendrum, Pazarama, İdefix ve sitede olmalı. Eksik/hatalı platformları gör, tek tıkla eşitle.</p>
+          <p className="mt-1 flex flex-wrap gap-1 text-[11px]">
+            <span className={`rounded px-1.5 py-0.5 ${CHIP.LIVE}`}>Satışta</span>
+            <span className={`rounded px-1.5 py-0.5 ${CHIP.SUCCESS}`}>Gönderildi</span>
+            <span className={`rounded px-1.5 py-0.5 ${CHIP.FAILED}`}>Hata</span>
+            <span className={`rounded px-1.5 py-0.5 ${CHIP.NONE}`}>Gönderilmedi</span>
+            <span className={`rounded px-1.5 py-0.5 ${CHIP.NA}`}>Geçerli değil</span>
+          </p>
         </div>
         <div className="flex gap-2">
           <button
@@ -352,6 +423,14 @@ export default function PublishingPage() {
             <input type="checkbox" checked={onlyReady} onChange={(event) => setOnlyReady(event.target.checked)} />
             Sadece hazır ürünler
           </label>
+          <label className="flex items-center gap-2 rounded-md border border-line px-3 py-2 text-sm font-semibold">
+            <input type="checkbox" checked={onlyMissing} onChange={(event) => setOnlyMissing(event.target.checked)} />
+            Sadece eksik platformu olanlar
+          </label>
+          <button className="btn btn-primary" type="button" onClick={() => void syncSelectedToMissing()} disabled={selected.length === 0 || syncBusy}>
+            <RefreshCw size={17} className={syncBusy ? 'animate-spin' : ''} />
+            {syncBusy ? 'Eşitleniyor…' : 'Seçilileri Eksik Platformlara Gönder'}
+          </button>
           <select className="field min-w-44" value={excelPlatform} onChange={(event) => setExcelPlatform(event.target.value)}>
             {platformOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
@@ -401,12 +480,13 @@ export default function PublishingPage() {
                 <th className="px-4 py-3">Kategori</th>
                 <th className="px-4 py-3">Fiyat</th>
                 <th className="px-4 py-3">Stok</th>
+                <th className="px-4 py-3">Platformlar</th>
                 <th className="px-4 py-3">Eksik Alanlar</th>
                 <th className="px-4 py-3">İşlem</th>
               </tr>
             </thead>
             <tbody>
-              {visibleProducts.map((item) => (
+              {visibleProducts.slice(0, showCount).map((item) => (
                 <Fragment key={item.id}>
                 <tr className="border-t border-line align-top">
                   <td className="px-4 py-3">
@@ -421,6 +501,23 @@ export default function PublishingPage() {
                   <td className="px-4 py-3">{item.category ?? '-'}</td>
                   <td className="px-4 py-3">{Number(item.salePrice || 0).toLocaleString('tr-TR')} TL</td>
                   <td className="px-4 py-3">{item.stockQuantity}</td>
+                  <td className="px-4 py-3">
+                    <div className="grid w-52 grid-cols-4 gap-1">
+                      {ALL_MARKETPLACES.map((p) => {
+                        const st = channelState(item, p);
+                        return <span key={p} title={st.title} className={`rounded px-1 py-0.5 text-center text-[10px] font-bold ${CHIP[st.state]}`}>{PLATFORM_SHORT[p]}{st.state === 'FAILED' ? ' !' : ''}</span>;
+                      })}
+                      <span
+                        title={item.site?.visible ? 'Sitede görünüyor' : `Sitede yok: ${(item.site?.reasons ?? []).join(', ')}`}
+                        className={`col-span-2 rounded px-1 py-0.5 text-center text-[10px] font-bold ${item.site?.visible ? CHIP.LIVE : CHIP.FAILED}`}
+                      >
+                        SİTE{item.site?.visible ? '' : ' ✕'}
+                      </span>
+                    </div>
+                    {!item.site?.visible && (item.site?.reasons?.length ?? 0) > 0 && (
+                      <div className="mt-1 w-52 text-[10px] leading-tight text-red-600">Site: {item.site!.reasons.join(', ')}</div>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     {item.missingFields.length > 0 ? (
                       <div className="flex flex-wrap gap-1">
@@ -480,7 +577,7 @@ export default function PublishingPage() {
                 </tr>
                 {descOpen === item.id && (
                   <tr className="bg-slate-50">
-                    <td colSpan={10} className="px-4 py-3">
+                    <td colSpan={11} className="px-4 py-3">
                       <div className="max-w-4xl space-y-2">
                         <div className="text-xs font-semibold uppercase text-slate-500">Ürün açıklaması — {item.productName}</div>
                         <textarea
@@ -507,6 +604,12 @@ export default function PublishingPage() {
               ))}
             </tbody>
           </table>
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-3 text-sm text-slate-500">
+          <span>{Math.min(showCount, visibleProducts.length)} / {visibleProducts.length} ürün gösteriliyor</span>
+          {visibleProducts.length > showCount && (
+            <button className="btn btn-secondary" onClick={() => setShowCount((n) => n + 150)}>Daha fazla göster</button>
+          )}
         </div>
       </section>
 
