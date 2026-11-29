@@ -202,6 +202,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 
 - `POST /public/orders` = **sitenin sepet/ödeme siparişleri** (`backend/src/web-orders/web-orders.controller.ts`, + `/:orderNumber/payable`, `/payment-confirmed`). Başka controller bu adrese bağlanmamalı. `/hizli-siparis` formu `POST /public/quick-orders` (`backend/src/public-orders/`). 22–27.11.2026 arasında hızlı sipariş formu `public/orders`'a bağlıydı → site siparişleri "Ad soyad zorunludur" ile reddedildi
 - NestJS aynı yöntem+adrese iki uç noktayı uyarmadan kabul eder (ilk kaydedilen kazanır). `node scripts/check-duplicate-routes.js` çakışmayı bulur; deploy'un ilk adımı bu, çakışma varsa deploy durur
+- Deploy workflow'u `concurrency: production-deploy` ile **aynı anda tek** çalışır (29.11.2026: iki merge 1 dk arayla → iki deploy aynı anda `up --force-recreate` → Docker ad çakışması, site 521). Yine de PR'ları arka arkaya birleştirme; birini bitir, sonra diğeri. Yarım kalırsa: Actions'ta başarısız deploy'u "Re-run failed jobs" ile tek başına tekrar çalıştırmak düzeltti
 - Deploy sonrası `scripts/smoke-test.sh` (workflow'daki `smoke-test` işi): site ana sayfa/sepet/sipariş, ürün API'si, `POST /public/orders` boş istekte 400 (ve "Ad soyad" değil), Tami testi. Başarısızsa iş kırmızı + GitHub e-postası
 - Site güvenlik başlıkları (`florayapay/next.config.js`) `/api/payment/...` adreslerine uygulanmaz (3D Secure formu engelleniyordu). Kart seçeneği (`tamiAktif`) her zaman sunucu `.env`'indeki 5 `TAMI_*` değerinden hesaplanır; `/api/payment/tami/test` `force-dynamic`
 
