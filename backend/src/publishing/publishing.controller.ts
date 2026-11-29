@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import { OwnerGuard } from '../auth/owner.guard';
@@ -19,6 +19,26 @@ export class PublishingController {
   @Get('products/:id/preview')
   preview(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
     return this.publishing.preview(Number(id), request.user!.id);
+  }
+
+  @Post('products/:id/description/generate')
+  generateDescription(@Param('id') id: string) {
+    return this.publishing.generateDescription(Number(id));
+  }
+
+  @Post('products/:id/model-code/generate')
+  generateModelCode(@Param('id') id: string, @Body() body: { categoryId?: number }) {
+    return this.publishing.generateModelCode(Number(id), body?.categoryId);
+  }
+
+  @Put('products/:id/model-code')
+  saveModelCode(@Param('id') id: string, @Body() body: { modelCode?: string }) {
+    return this.publishing.saveModelCode(Number(id), body?.modelCode);
+  }
+
+  @Put('products/:id/description')
+  saveDescription(@Param('id') id: string, @Body() body: { description?: string }) {
+    return this.publishing.saveDescription(Number(id), body?.description);
   }
 
   @Post('products/:id/test-update')

@@ -152,6 +152,12 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Eski fiyatlar `app_settings.bulk_price_last` → "Son işlemi geri al"
 - Haftalık Pazar +5 TL cron'u (`ProductsService.weeklyPriceIncrease`, `WEEKLY_PRICE_INCREASE`, 0 = kapalı) bu servisi kullanır
 
+## Platform Eşitleme / Yayınlama Merkezi (`/publishing`, sadece OWNER; menü Ürünler → Platform Eşitleme)
+
+- Hedef: her ürün Trendyol, Hepsiburada, N11, Trendrum, Pazarama, İdefix ve sitede. `GET /publishing/products` (en fazla 3000) her ürün için `channels` (platform → son `LIVE_SEND` kaydı: `publishing_logs.request_payload->>'platform'`, SUCCESS/FAILED), `trendyolLive` (Trendyol senkronundan ilan bağlantısı + ACTIVE = gerçek satışta), `site` (`siteStatus`: Trendyol'da ACTIVE, fiyat, stok, `catalog_category`, Flora sadece saksısız ağaç; nedenleri) döndürür. HB/N11/Trendrum/Pazarama/İdefix için platformdaki gerçek durum bilinmez, sadece ERP'nin gönderim kaydı
+- `/publishing/send` platformları: TRENDYOL, HEPSIBURADA, N11, TRENDRUM, PAZARAMA, IDEFIX (+TICIMAX). **İdefix'e yeni ürün açılamaz** (adaptörde ürün oluşturma yok) → `pushPrice` ile var olan ilanın fiyat/stoğu güncellenir, mesajda belirtilir. Flora ürünleri sadece `FLORA_PLATFORMS`
+- Ekran: satırda platform kutucukları (Satışta / Gönderildi / Hata / Gönderilmedi / Geçerli değil) + SİTE; "Sadece eksik platformu olanlar" (varsayılan); **Seçilileri Eksik Platformlara Gönder** (ürün başına sadece gönderilmemiş/hatalı platformlar). Açıklama: Gemini ile (`POST /publishing/products/:id/description/generate`, Gemini cevap vermezse Ürün Merkezi'nin şablon açıklaması, `source: LOCAL`), `PUT …/description`. Model kodu: `POST …/model-code/generate` (kategori kod planı, `ModelCodesService`) veya `PUT …/model-code`; okuma sırası proposed → current → Ürün Merkezi kaydı → `supplierStockCode`
+
 ## e-Dönüşüm / Fatura (`/e-donusum`, sadece OWNER)
 
 - Backend: `backend/src/e-invoices/` — `GET/PUT /e-invoices/settings`, `POST /e-invoices/settings/test`, `GET /e-invoices/pending?days=`, `POST /e-invoices/issue` (`{items:[{sourceType,sourceId}]}` veya `{all:true}`), `GET /e-invoices`, `POST /e-invoices/:id/retry`, `GET /e-invoices/draft/:sourceType/:id`
@@ -202,6 +208,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 
 - `POST /public/orders` = **sitenin sepet/ödeme siparişleri** (`backend/src/web-orders/web-orders.controller.ts`, + `/:orderNumber/payable`, `/payment-confirmed`). Başka controller bu adrese bağlanmamalı. `/hizli-siparis` formu `POST /public/quick-orders` (`backend/src/public-orders/`). 22–27.11.2026 arasında hızlı sipariş formu `public/orders`'a bağlıydı → site siparişleri "Ad soyad zorunludur" ile reddedildi
 - NestJS aynı yöntem+adrese iki uç noktayı uyarmadan kabul eder (ilk kaydedilen kazanır). `node scripts/check-duplicate-routes.js` çakışmayı bulur; deploy'un ilk adımı bu, çakışma varsa deploy durur
+- Deploy workflow'u `concurrency: production-deploy` ile **aynı anda tek** çalışır (29.11.2026: iki merge 1 dk arayla → iki deploy aynı anda `up --force-recreate` → Docker ad çakışması, site 521). Yine de PR'ları arka arkaya birleştirme; birini bitir, sonra diğeri. Yarım kalırsa: Actions'ta başarısız deploy'u "Re-run failed jobs" ile tek başına tekrar çalıştırmak düzeltti
 - Deploy sonrası `scripts/smoke-test.sh` (workflow'daki `smoke-test` işi): site ana sayfa/sepet/sipariş, ürün API'si, `POST /public/orders` boş istekte 400 (ve "Ad soyad" değil), Tami testi. Başarısızsa iş kırmızı + GitHub e-postası
 - Site güvenlik başlıkları (`florayapay/next.config.js`) `/api/payment/...` adreslerine uygulanmaz (3D Secure formu engelleniyordu). Kart seçeneği (`tamiAktif`) her zaman sunucu `.env`'indeki 5 `TAMI_*` değerinden hesaplanır; `/api/payment/tami/test` `force-dynamic`
 

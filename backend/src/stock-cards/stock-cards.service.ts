@@ -828,7 +828,21 @@ export class StockCardsService {
   }
 
   async trendyolPublish(id: number, body: unknown, companyCode = 'ERHAN') {
-    const stockCard = await this.ensureStockCard(id);
+    try {
+      return await this.trendyolPublishInner(id, body, companyCode);
+    } catch (error) {
+      // Doğrulama hataları (400/404) olduğu gibi gitsin; beklenmeyen hata "Internal server error" yerine sebebiyle dönsün
+      if (error instanceof BadRequestException || error instanceof NotFoundException) throw error;
+      const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      this.logger.error(`Trendyol gönderimi başarısız (stok kartı ${id}, ${companyCode}): ${message}`, error instanceof Error ? error.stack : undefined);
+      return { ok: false, status: 'FAILED', message: `Trendyol gönderimi sırasında hata: ${message.slice(0, 500)}` };
+    }
+  }
+
+  private async trendyolPublishInner(id: number, body: unknown, companyCode: string) {
+    // Ek görseller de gönderilsin (önceden sadece imagePath okunuyordu; görseli ek görsellerde olan kart görselsiz gidiyordu)
+    const stockCard = await this.prisma.stockCard.findUnique({ where: { id }, include: { images: true } });
+    if (!stockCard) throw new NotFoundException('Stok kartı bulunamadı.');
     const data = (body ?? {}) as Record<string, unknown>;
 
     const barcode = String(data.barcode ?? stockCard.barcode ?? '').trim();
@@ -841,6 +855,11 @@ export class StockCardsService {
     if (!salePrice) throw new BadRequestException('Satış fiyatı sıfır olamaz.');
 
     const images = this.buildPublicImageUrls(stockCard);
+    if (!images.length) throw new BadRequestException('Trendyol en az 1 ürün görseli istiyor. Stok kartına görsel ekleyip tekrar deneyin.');
+    const description = String(data.description ?? stockCard.description ?? stockCard.shortDescription ?? '').trim();
+    if (description.length < 20) {
+      throw new BadRequestException('Trendyol için ürün açıklaması zorunlu (en az 20 karakter). Açıklama alanını doldurup tekrar gönderin.');
+    }
 
     const payload = {
       barcode,
@@ -850,7 +869,7 @@ export class StockCardsService {
       stockQuantity: Number(stockCard.stockQuantity ?? 0),
       salePrice,
       listPrice: Number(data.listPrice ?? salePrice),
-      description: String(data.description ?? stockCard.description ?? stockCard.shortDescription ?? '').trim(),
+      description,
       color: String(data.color ?? stockCard.color ?? 'Çok Renkli').trim(),
       flowerType: String(data.flowerType ?? stockCard.leafFlowerType ?? '').trim(),
       vatRate: Number(data.vatRate ?? 20),

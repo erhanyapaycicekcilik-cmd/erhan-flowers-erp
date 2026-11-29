@@ -9,6 +9,13 @@ permissions:
   contents: read
   packages: write
 
+# Aynı anda tek deploy: arka arkaya iki merge gelince ikincisi birincinin bitmesini bekler.
+# (29.11.2026: iki deploy aynı anda konteynerleri yeniden oluşturmaya çalıştı, Docker ad çakışmasıyla
+#  site/API/veritabanı konteynerleri yarım kaldı → site 521 verdi)
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 ﻿import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import Image from 'next/image'
 import Link from 'next/link'
 import { Header } from '@/components/layout/Header'
@@ -7,7 +7,7 @@ import { Footer } from '@/components/layout/Footer'
 import { Breadcrumb } from '@/components/ui/Breadcrumb'
 import { JsonLd } from '@/components/seo/JsonLd'
 import { productSchema, breadcrumbSchema } from '@/lib/seo/schemas'
-import { getProductBySlug, getImageUrl } from '@/lib/api/catalog'
+import { getProductBySlug, getImageUrl, searchTextFromSlug } from '@/lib/api/catalog'
 import { formatPrice } from '@/lib/utils/format'
 import { ProductImageGallery } from '@/components/product/ProductImageGallery'
 import { AddToCartButton } from '@/components/product/AddToCartButton'
@@ -17,6 +17,7 @@ import { DeliveryEstimate } from '@/components/product/DeliveryEstimate'
 import { WhatsAppOrderButton } from '@/components/product/WhatsAppOrderButton'
 import { ProductBuyBar, BuyNowButton } from '@/components/product/ProductBuyBar'
 import { WholesaleButton } from '@/components/product/WholesaleRequest'
+import { ShareButton } from '@/components/product/ShareButton'
 import { RelatedProducts } from '@/components/product/RelatedProducts'
 import { ProductVideo } from '@/components/product/ProductVideo'
 
@@ -39,6 +40,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       `${product.name} — Kaliteli yapay çiçek. ${product.category ? product.category + ' kategorisi.' : ''} Hızlı kargo, kolay iade.`,
     alternates: { canonical: `/urun/${params.slug}` },
     openGraph: {
+      url: `/urun/${params.slug}`,
       title: product.name,
       description: product.description?.slice(0, 200) || `${product.name} — Erhan Flowers`,
       images: [{ url: imageUrl, width: 800, height: 800, alt: product.name }],
@@ -49,7 +51,12 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 export default async function ProductDetailPage({ params }: PageProps) {
   const product = await getProductBySlug(params.slug)
-  if (!product) notFound()
+  if (!product) {
+    // Ürün satıştan kalkmış / kodu değişmiş: boş 404 yerine adıyla arama sonuçlarına gönder
+    const q = searchTextFromSlug(params.slug)
+    if (q) redirect(`/urunler?q=${encodeURIComponent(q)}`)
+    notFound()
+  }
 
   const images = product.images.length > 0 ? product.images : []
   const priceOnRequest = Boolean(product.priceOnRequest)
@@ -237,6 +244,11 @@ export default async function ProductDetailPage({ params }: PageProps) {
               {/* Toptan / kurumsal alım */}
               <div className="mt-3">
                 <WholesaleButton productName={product.name} productSlug={params.slug} />
+              </div>
+
+              {/* Paylaş — uygulama içi tarayıcıda adres çubuğu olmadığından bağlantı buradan alınır */}
+              <div className="mt-3">
+                <ShareButton path={`/urun/${params.slug}`} title={product.name} />
               </div>
 
               {/* Teslimat tahmini */}

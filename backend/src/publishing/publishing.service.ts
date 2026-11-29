@@ -1,3 +1,5 @@
+import { ModelCodesService } from '../products/model-codes.service';
+import { GeminiContentService } from '../products/gemini-content.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as fs from 'fs';
@@ -12,6 +14,9 @@ import { TrendyolAdapter } from '../integrations/adapters/trendyol.adapter';
 import { IntegrationCenterService } from '../integrations/services/integration-center.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrendrumAdapter } from '../integrations/adapters/trendrum.adapter';
+import { PazaramaAdapter } from '../integrations/adapters/pazarama.adapter';
+import { IdefixAdapter } from '../integrations/adapters/idefix.adapter';
+import { Prisma } from '../generated/prisma-client';
 import { FLORA_PLATFORMS, STORE_LABELS, normalizeStoreCode } from '../common/store';
 
 export type StorePublishOption = {
@@ -40,14 +45,157 @@ export class PublishingService {
     private readonly n11Adapter: N11Adapter,
     private readonly ticimaxAdapter: TicimaxAdapter,
     private readonly integrationCenter: IntegrationCenterService,
+    private readonly geminiContent: GeminiContentService,
+    private readonly modelCodes: ModelCodesService,
   ) {}
 
+  /**
+   * Model kodu plandan: kategorinin kod planından sıradaki benzersiz kod (ör. SKS-8), Ürün Merkezi ile aynı servis.
+   * Kategori verilmezse ürünün (Ürün Merkezi kaydı → ürün ailesi) kategorisi kullanılır.
+   */
+  async generateModelCode(variantId: number, categoryIdValue?: unknown) {
+    const variant = await this.getVariant(variantId);
+    if (String((variant as Record<string, any>).storeCode ?? '').toUpperCase() === 'FLORA') {
+      throw new BadRequestException('Flora ürününün model kodu Flora Ürün Merkezi\'nden (FL- serisi) verilir.');
+    }
+    const categoryId = Number(categoryIdValue) || (variant.product as any)?.categoryId || (variant.family as any)?.category?.id || 0;
+    if (!categoryId) throw new BadRequestException('Bu ürünün kategorisi bilinmiyor; listeden kategori seçip tekrar deneyin.');
+    const { modelCode } = await this.modelCodes.generate(categoryId);
+    await this.prisma.trendyolProductVariant.update({ where: { id: variant.id }, data: { proposedModelCode: modelCode } });
+    return { id: variantId, modelCode };
+  }
+
+  /** Gemini ile ürün açıklaması üretir ve kaydeder (Ürün Merkezi'ndeki "Gemini ile SEO adı ve açıklama" ile aynı servis) */
+  async generateDescription(variantId: number) {
+    const variant = await this.getVariant(variantId);
+    const product = (variant.product ?? {}) as Record<string, any>;
+    const productName = variant.seoManualProductName ?? variant.seoProductName ?? variant.productName;
+    const str = (v: unknown) => (v === null || v === undefined || v === '' ? undefined : String(v));
+    const isFlora = String((variant as Record<string, any>).storeCode ?? '').toUpperCase() === 'FLORA';
+    const brand = isFlora ? 'Flora Yapay Çiçek' : 'Erhan Flowers';
+    const specs = {
+      productHeight: str(product.productHeight) ?? str(variant.sizeOption?.sizeLabel as unknown),
+      potType: str(product.potType),
+      potSize: str(product.potSize),
+    };
+    let description = '';
+    let source: 'GEMINI' | 'LOCAL' = 'GEMINI';
+    let geminiError: string | null = null;
+    try {
+      const result = await this.geminiContent.generate({
+        brand,
+        productName,
+        ...specs,
+        potVolumeLitre: str(product.potVolumeLitre),
+        stemCount: str(product.stemCount),
+        branchCount: str(product.branchCount),
+        leavesPerBranch: str(product.leavesPerBranch),
+        leafCount: str(product.leafCount),
+      });
+      description = String(result.description ?? '').trim();
+      if (description.length < 20) throw new Error('Gemini boş açıklama döndürdü');
+    } catch (error) {
+      // Ürün Merkezi ile aynı davranış: Gemini cevap vermezse standart (şablon) açıklama
+      geminiError = error instanceof Error ? error.message : String(error);
+      source = 'LOCAL';
+      description = this.localDescription(productName, brand, specs);
+    }
+    await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data: { seoLongDescription: description } });
+    return { id: variantId, description, source, geminiError };
+  }
+
+  /** Gemini yokken standart açıklama (Ürün Merkezi'ndeki buildLocalSeoContent ile aynı şablon) */
+  private localDescription(productName: string, brand: string, specs: { productHeight?: string; potType?: string; potSize?: string }) {
+    const details = [
+      specs.productHeight ? `${specs.productHeight} ölçüsüyle dekorasyonda dengeli bir görünüm sunar` : '',
+      specs.potType ? `${specs.potType} ile kullanıma hazır şekilde hazırlanır` : '',
+      specs.potSize ? `saksı ölçüsü ${specs.potSize} olarak planlanır` : '',
+    ].filter(Boolean);
+    const detailSentence = details.length ? `${details.join(', ')}.` : 'Ev, ofis, mağaza ve otel dekorasyonlarında doğal görünümlü tamamlayıcı ürün olarak kullanılabilir.';
+    return [
+      `${productName}, ${brand} kalitesiyle hazırlanan dekoratif yapay çiçek ve bitki ürünüdür. ${detailSentence}`,
+      'Bakım gerektirmeyen yapısı sayesinde canlı bitki görünümünü pratik kullanım avantajıyla birleştirir. İç mekan dekorasyonunda giriş alanı, salon, vitrin, masa çevresi ve kurumsal alanlarda şık bir atmosfer oluşturur.',
+      'Yapay çiçek ve ağaç ürünlerinde temizlik için nemli ve yumuşak bir bez kullanınız. Kimyasal temizleyici, çamaşır suyu ve aşındırıcı malzemeler kullanmayınız. Ürünü doğrudan yoğun güneş ışığına, aşırı neme ve yüksek ısıya uzun süre maruz bırakmayınız. Formunu korumak için dalları ve yaprakları nazikçe şekillendiriniz.',
+    ].join('\n\n');
+  }
+
+  /** Yayınlama Merkezi'nden elle açıklama kaydı */
+  /** Hiçbir alanda model kodu olmayan ürün için Yayınlama Merkezi'nden model kodu (proposedModelCode) */
+  async saveModelCode(variantId: number, value: unknown) {
+    const modelCode = String(value ?? '').trim().toUpperCase().replace(/\s+/g, '-');
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{1,39}$/.test(modelCode)) {
+      throw new BadRequestException('Model kodu 2-40 karakter olmalı; harf, rakam, tire, nokta ve / kullanılabilir (ör. SKS-8).');
+    }
+    if (modelCode.startsWith('WEB-')) throw new BadRequestException('WEB- ile başlayan kodlar sadece sitede satılan ürünlere ayrılmıştır.');
+    const variant = await this.getVariant(variantId);
+    const clash = await this.prisma.trendyolProductVariant.findFirst({
+      where: {
+        id: { not: variantId },
+        OR: [
+          { currentModelCode: { equals: modelCode, mode: 'insensitive' } },
+          { proposedModelCode: { equals: modelCode, mode: 'insensitive' } },
+          { supplierStockCode: { equals: modelCode, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true, productName: true },
+    });
+    if (clash) throw new BadRequestException(`Bu model kodu başka bir üründe kullanılıyor: ${clash.productName}`);
+    await this.prisma.trendyolProductVariant.update({ where: { id: variant.id }, data: { proposedModelCode: modelCode } });
+    return { id: variantId, modelCode };
+  }
+
+  async saveDescription(variantId: number, descriptionValue: unknown) {
+    const description = String(descriptionValue ?? '').trim();
+    if (description.length < 20) throw new BadRequestException('Açıklama en az 20 karakter olmalı.');
+    await this.getVariant(variantId);
+    await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data: { seoLongDescription: description } });
+    return { id: variantId, description };
+  }
+
+  /** Platform eşitleme: her ürün × platform son canlı gönderim kaydı (publishing_logs.request_payload.platform) */
+  private async channelStatuses(variantIds: number[]) {
+    const map = new Map<number, Record<string, { state: 'SUCCESS' | 'FAILED'; at: Date; message: string | null }>>();
+    if (!variantIds.length) return map;
+    const rows = await this.prisma.$queryRaw<Array<{ variant_id: number; platform: string; status: string; error_message: string | null; created_at: Date }>>(Prisma.sql`
+      SELECT DISTINCT ON (variant_id, request_payload->>'platform')
+        variant_id, request_payload->>'platform' AS platform, status::text AS status, error_message, created_at
+      FROM publishing_logs
+      WHERE action_type = 'LIVE_SEND'
+        AND variant_id IN (${Prisma.join(variantIds)})
+        AND request_payload->>'platform' IS NOT NULL
+        AND status::text IN ('SUCCESS', 'FAILED')
+      ORDER BY variant_id, request_payload->>'platform', created_at DESC
+    `);
+    for (const r of rows) {
+      const entry = map.get(r.variant_id) ?? {};
+      entry[r.platform] = { state: r.status === 'SUCCESS' ? 'SUCCESS' : 'FAILED', at: r.created_at, message: r.error_message };
+      map.set(r.variant_id, entry);
+    }
+    return map;
+  }
+
+  /** Sitede görünür mü (public-catalog kuralının özeti) + görünmüyorsa neden */
+  private siteStatus(variant: any): { visible: boolean; reasons: string[] } {
+    const modelCode = String(this.resolveModelCode(variant) ?? '');
+    if (modelCode.toUpperCase().startsWith('WEB-')) return { visible: variant.status === 'ACTIVE', reasons: variant.status === 'ACTIVE' ? [] : ['Pasif'] };
+    const reasons: string[] = [];
+    const store = String(variant.storeCode ?? 'ERHAN').toUpperCase();
+    if (store === 'FLORA' && variant.catalogSubCategory !== 'Saksısız Ağaçlar') reasons.push('Flora ürünü (sitede sadece saksısız ağaçlar)');
+    if (variant.status !== 'ACTIVE') reasons.push('Trendyol\'da satışta değil');
+    if (!(Number(variant.trendyolSalePrice) > 0)) reasons.push('Trendyol fiyatı yok');
+    if (!(Number(variant.stockQuantity) > 0)) reasons.push('Stok 0');
+    if (!variant.catalogCategory) reasons.push('Site kategorisi atanmamış');
+    return { visible: reasons.length === 0, reasons };
+  }
+
   async listProducts() {
+    // Platform eşitleme için tüm ürünler (önceden son güncellenen 300)
     const variants = await this.prisma.trendyolProductVariant.findMany({
       include: { family: true, sizeOption: true, potOption: true, product: true, productCostDraft: true },
       orderBy: { updatedAt: 'desc' },
-      take: 300,
+      take: 3000,
     });
+    const channels = await this.channelStatuses(variants.map((v) => v.id));
 
     return variants.map((variant) => {
       const payload = this.buildPayload(variant);
@@ -56,7 +204,7 @@ export class PublishingService {
         id: variant.id,
         barcode: variant.barcode,
         productName: variant.seoManualProductName ?? variant.seoProductName ?? variant.productName,
-        modelCode: variant.currentModelCode,
+        modelCode: this.resolveModelCode(variant),
         category: variant.trendyolCategoryName,
         familyName: variant.family?.familyName ?? variant.suggestedFamilyName,
         salePrice: Number(variant.trendyolSalePrice),
@@ -64,6 +212,13 @@ export class PublishingService {
         seoApprovalStatus: variant.seoApprovalStatus,
         trendyolProductUrl: variant.trendyolProductUrl,
         imageCount: this.imageUrls(variant.images).length,
+        description: payload.description ?? '',
+        categoryId: (variant.product as any)?.categoryId ?? (variant.family as any)?.categoryId ?? null,
+        storeCode: (variant as any).storeCode ?? 'ERHAN',
+        // Trendyol: senkronlanan ilan bağlantısı varsa platformda satışta (gerçek durum); diğerleri ERP'nin gönderim kaydından
+        trendyolLive: Boolean(variant.trendyolProductUrl) && variant.status === 'ACTIVE',
+        channels: channels.get(variant.id) ?? {},
+        site: this.siteStatus(variant),
         ready: missingFields.length === 0,
         missingFields,
         updatedAt: variant.updatedAt,
@@ -317,7 +472,15 @@ export class PublishingService {
     }
 
     const adapter = await this.adapter(platform, companyCode);
-    const result = await adapter.pushProduct(platformPayload);
+    // İdefix: API ile yeni ürün açılamıyor (adaptörde ürün oluşturma yok) → var olan ilanın fiyat/stoğu güncellenir
+    const result = platform === 'IDEFIX'
+      ? await adapter.pushPrice(platformPayload).then((r) => ({
+          ...r,
+          message: r.ok
+            ? `İdefix: var olan ilanın fiyat/stoğu güncellendi (yeni ürün API ile açılamaz). ${r.message ?? ''}`.trim()
+            : `İdefix: ${r.message ?? 'hata'} — ürün İdefix'te yoksa İdefix panelinden açılmalı (API ile yeni ürün açılamaz).`,
+        }))
+      : await adapter.pushProduct(platformPayload);
     const log = await this.createLog(
       variantId,
       userId,
@@ -344,6 +507,8 @@ export class PublishingService {
     if (platform === 'HEPSIBURADA') return new HepsiburadaAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
     if (platform === 'N11') return new N11Adapter(await this.integrationCenter.storeCredentials(platform, companyCode));
     if (platform === 'TRENDRUM') return new TrendrumAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
+    if (platform === 'PAZARAMA') return new PazaramaAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
+    if (platform === 'IDEFIX') return new IdefixAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
     if (platform === 'TICIMAX') {
       if (companyCode !== 'ERHAN') throw new BadRequestException('Ticimax yalnızca Erhan Flowers mağazası için tanımlı.');
       return new TicimaxAdapter(await this.integrationCenter.ticimaxRuntimeCredentials());
@@ -398,7 +563,7 @@ export class PublishingService {
   }
 
   private cleanPlatforms(value?: IntegrationPlatform[]): IntegrationPlatform[] {
-    const allowed: IntegrationPlatform[] = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TICIMAX', 'TRENDRUM'];
+    const allowed: IntegrationPlatform[] = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TICIMAX', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'];
     const selected = Array.isArray(value) ? value.filter((item): item is IntegrationPlatform => allowed.includes(item as IntegrationPlatform)) : [];
     return selected.length > 0 ? Array.from(new Set(selected)) : ['TRENDYOL'];
   }
@@ -459,7 +624,8 @@ export class PublishingService {
       barcode: variant.barcode,
       trendyolBarcode: (variant.product as any)?.trendyolBarcode ?? null,
       contentId: this.extractContentId(variant.trendyolProductUrl),
-      modelCode: variant.proposedModelCode || variant.currentModelCode,
+      // Model kodu: önerilen → mevcut → Ürün Merkezi kaydı → Trendyol stok kodu (önceden sadece ilk ikisi; çok ürün "Model kodu eksik" görünüyordu)
+      modelCode: this.resolveModelCode(variant),
       productName,
       description: variant.seoLongDescription ?? variant.productDescription,
       shortDescription: variant.seoShortDescription,
@@ -670,6 +836,11 @@ export class PublishingService {
     const types = ['sarmaşık', 'menekşe', 'limon', 'gül', 'orkide', 'lavanta', 'lale', 'kokina', 'papatya', 'demet', 'buket', 'ağaç'];
     const found = types.find((type) => text.includes(type));
     return found ? found.charAt(0).toLocaleUpperCase('tr-TR') + found.slice(1) : 'Ağaç';
+  }
+
+  private resolveModelCode(variant: any): string | null {
+    const pick = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    return pick(variant.proposedModelCode) ?? pick(variant.currentModelCode) ?? pick(variant.product?.modelCode) ?? pick(variant.supplierStockCode);
   }
 
   private missingFields(variant: any, payload: Record<string, any>, platform?: IntegrationPlatform) {
