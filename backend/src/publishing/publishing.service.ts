@@ -121,7 +121,7 @@ export class PublishingService {
         id: variant.id,
         barcode: variant.barcode,
         productName: variant.seoManualProductName ?? variant.seoProductName ?? variant.productName,
-        modelCode: variant.currentModelCode,
+        modelCode: this.resolveModelCode(variant),
         category: variant.trendyolCategoryName,
         familyName: variant.family?.familyName ?? variant.suggestedFamilyName,
         salePrice: Number(variant.trendyolSalePrice),
@@ -525,7 +525,8 @@ export class PublishingService {
       barcode: variant.barcode,
       trendyolBarcode: (variant.product as any)?.trendyolBarcode ?? null,
       contentId: this.extractContentId(variant.trendyolProductUrl),
-      modelCode: variant.proposedModelCode || variant.currentModelCode,
+      // Model kodu: önerilen → mevcut → Ürün Merkezi kaydı → Trendyol stok kodu (önceden sadece ilk ikisi; çok ürün "Model kodu eksik" görünüyordu)
+      modelCode: this.resolveModelCode(variant),
       productName,
       description: variant.seoLongDescription ?? variant.productDescription,
       shortDescription: variant.seoShortDescription,
@@ -736,6 +737,11 @@ export class PublishingService {
     const types = ['sarmaşık', 'menekşe', 'limon', 'gül', 'orkide', 'lavanta', 'lale', 'kokina', 'papatya', 'demet', 'buket', 'ağaç'];
     const found = types.find((type) => text.includes(type));
     return found ? found.charAt(0).toLocaleUpperCase('tr-TR') + found.slice(1) : 'Ağaç';
+  }
+
+  private resolveModelCode(variant: any): string | null {
+    const pick = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    return pick(variant.proposedModelCode) ?? pick(variant.currentModelCode) ?? pick(variant.product?.modelCode) ?? pick(variant.supplierStockCode);
   }
 
   private missingFields(variant: any, payload: Record<string, any>, platform?: IntegrationPlatform) {
