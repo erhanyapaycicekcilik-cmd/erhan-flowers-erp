@@ -69,11 +69,15 @@ const statusLabels = {
   BLOCKED: 'Eksik alan',
 };
 
+const ALL_MARKETPLACES = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'];
 const platformOptions = [
+  { value: 'ALL', label: 'Tüm pazaryerleri (Trendyol + Hepsiburada + N11 + Trendrum)' },
   { value: 'TRENDYOL', label: 'Trendyol' },
   { value: 'HEPSIBURADA', label: 'Hepsiburada' },
   { value: 'N11', label: 'N11' },
+  { value: 'TRENDRUM', label: 'Trendrum' },
 ];
+const PLATFORM_LABEL: Record<string, string> = { TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', TRENDRUM: 'Trendrum', TRENDYOL_FLORA: 'Trendyol (Flora)' };
 
 export default function PublishingPage() {
   const [products, setProducts] = useState<PublishProduct[]>([]);
@@ -82,7 +86,7 @@ export default function PublishingPage() {
   const [selected, setSelected] = useState<number[]>([]);
   const [search, setSearch] = useState('');
   const [onlyReady, setOnlyReady] = useState(false);
-  const [excelPlatform, setExcelPlatform] = useState('TRENDYOL');
+  const [excelPlatform, setExcelPlatform] = useState('ALL');
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [message, setMessage] = useState('');
   const [categoryInputs, setCategoryInputs] = useState<Record<number, string>>({});
@@ -145,8 +149,17 @@ export default function PublishingPage() {
   }
 
   async function sendSelected() {
-    const result = await api<any>('/publishing/send', { method: 'POST', json: { variantIds: selected, platforms: [excelPlatform] } });
-    setMessage(`Gönderim tamamlandı. Başarılı: ${result.success}, Hatalı: ${result.failed}`);
+    const platforms = excelPlatform === 'ALL' ? ALL_MARKETPLACES : [excelPlatform];
+    setMessage(`Gönderiliyor: ${platforms.map((p) => PLATFORM_LABEL[p] ?? p).join(', ')}…`);
+    try {
+      const result = await api<{ success: number; failed: number; results?: Array<{ id: number; platform: string; ok: boolean; errorMessage?: string | null }> }>('/publishing/send', { method: 'POST', json: { variantIds: selected, platforms } });
+      const nameOf = (id: number) => products.find((p) => p.id === id)?.productName ?? `#${id}`;
+      const failures = (result.results ?? []).filter((r) => !r.ok)
+        .map((r) => `• ${nameOf(r.id)} → ${PLATFORM_LABEL[r.platform] ?? r.platform}: ${String(r.errorMessage ?? 'hata').slice(0, 160)}`);
+      setMessage([`Gönderim tamamlandı. Başarılı: ${result.success}, Hatalı: ${result.failed}`, ...failures].join('\n'));
+    } catch (err) {
+      setMessage(`❌ Gönderilemedi: ${err instanceof Error ? err.message : ''}`);
+    }
     await load();
   }
 
@@ -256,7 +269,7 @@ export default function PublishingPage() {
     }
     const result = await api<ExcelExportResult>('/publishing/excel-export', {
       method: 'POST',
-      json: { variantIds, platform: excelPlatform },
+      json: { variantIds, platform: excelPlatform === 'ALL' ? 'TRENDYOL' : excelPlatform },
     });
     downloadBase64File(result);
     const blocked = result.missingByProduct.filter((item) => item.missingFields.length > 0).length;
@@ -285,7 +298,7 @@ export default function PublishingPage() {
         </div>
       </div>
 
-      {message && <div className="mb-4 rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
+      {message && <div className={`mb-4 whitespace-pre-line rounded-md px-3 py-2 text-sm ${/❌|Hatalı: [1-9]/.test(message) ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-700"}`}>{message}</div>}
 
       <section className="mb-4 grid gap-3 md:grid-cols-4">
         <SummaryCard label="Toplam ürün" value={products.length} />
