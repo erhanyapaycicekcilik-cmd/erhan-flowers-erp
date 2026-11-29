@@ -1,3 +1,4 @@
+import { ModelCodesService } from '../products/model-codes.service';
 import { GeminiContentService } from '../products/gemini-content.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
@@ -10,7 +11,7 @@ import { PublishingService } from './publishing.service';
   imports: [PrismaModule, AuthModule, IntegrationsModule],
   controllers: [PublishingController],
   // GeminiContentService: Yayınlama Merkezi'nde ürün açıklaması üretmek için (Ürün Merkezi ile aynı servis)
-  providers: [PublishingService, GeminiContentService],
+  providers: [PublishingService, GeminiContentService, ModelCodesService],
   exports: [PublishingService],
 })
 export class PublishingModule {}

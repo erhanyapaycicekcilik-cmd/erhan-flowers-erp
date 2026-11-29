@@ -11,6 +11,7 @@ type Category = {
   trendyolCategoryId: number | null;
   n11CategoryId: number | null;
   hepsiburadaCategoryId: number | null;
+  codePrefix?: string;
 };
 
 type PublishProduct = {
@@ -26,6 +27,7 @@ type PublishProduct = {
   trendyolProductUrl: string | null;
   imageCount: number;
   description?: string;
+  categoryId?: number | null;
   ready: boolean;
   missingFields: string[];
 };
@@ -95,6 +97,24 @@ export default function PublishingPage() {
   const [descDraft, setDescDraft] = useState<Record<number, string>>({});
   const [descBusy, setDescBusy] = useState<number | 'bulk' | null>(null);
   const [modelDraft, setModelDraft] = useState<Record<number, string>>({});
+  const [codeCategory, setCodeCategory] = useState<Record<number, string>>({});
+
+  // Kategorinin kod planından sıradaki model kodu (Ürün Merkezi ile aynı plan)
+  async function generateModelCode(item: PublishProduct) {
+    const categoryId = Number(codeCategory[item.id] ?? item.categoryId ?? 0);
+    if (!categoryId) { setMessage('Önce kategori seçin.'); return; }
+    try {
+      const r = await api<{ modelCode: string }>(`/publishing/products/${item.id}/model-code/generate`, { method: 'POST', json: { categoryId } });
+      setProducts((prev) => prev.map((p) => {
+        if (p.id !== item.id) return p;
+        const missingFields = p.missingFields.filter((f) => f !== 'Model kodu');
+        return { ...p, modelCode: r.modelCode, missingFields, ready: missingFields.length === 0 };
+      }));
+      setMessage(`✅ Plandan model kodu verildi: ${r.modelCode}`);
+    } catch (err) {
+      setMessage(`❌ Model kodu verilemedi: ${err instanceof Error ? err.message : ''}`);
+    }
+  }
 
   // "Model kodu" eksik üründe satırdan model kodu kaydet
   async function saveModelCode(id: number) {
@@ -408,14 +428,30 @@ export default function PublishingPage() {
                       </div>
                     ) : '-'}
                     {item.missingFields.includes('Model kodu') && (
-                      <div className="mt-2 flex gap-1">
-                        <input
-                          className="field h-9 w-32 px-2 text-xs"
-                          placeholder="Model kodu (ör. SKS-8)"
-                          value={modelDraft[item.id] ?? ''}
-                          onChange={(e) => setModelDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                        />
-                        <button className="btn btn-primary min-h-9 px-2 text-xs" onClick={() => void saveModelCode(item.id)}>Kaydet</button>
+                      <div className="mt-2 space-y-1">
+                        <div className="flex gap-1">
+                          <select
+                            className="field h-9 max-w-44 px-2 text-xs"
+                            value={codeCategory[item.id] ?? (item.categoryId ? String(item.categoryId) : '')}
+                            onChange={(e) => setCodeCategory((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                          >
+                            <option value="">Kategori seçin</option>
+                            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}{c.codePrefix ? ` (${c.codePrefix}-)` : ''}</option>)}
+                          </select>
+                          <button className="btn btn-primary min-h-9 px-2 text-xs" onClick={() => void generateModelCode(item)}>Plandan Kod Ver</button>
+                        </div>
+                        <details className="text-xs text-slate-500">
+                          <summary className="cursor-pointer">Elle yaz</summary>
+                          <div className="mt-1 flex gap-1">
+                            <input
+                              className="field h-9 w-32 px-2 text-xs"
+                              placeholder="ör. SKS-8"
+                              value={modelDraft[item.id] ?? ''}
+                              onChange={(e) => setModelDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                            />
+                            <button className="btn btn-secondary min-h-9 px-2 text-xs" onClick={() => void saveModelCode(item.id)}>Kaydet</button>
+                          </div>
+                        </details>
                       </div>
                     )}
                   </td>

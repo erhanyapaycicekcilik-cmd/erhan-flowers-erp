@@ -1,3 +1,4 @@
+import { ModelCodesService } from '../products/model-codes.service';
 import { GeminiContentService } from '../products/gemini-content.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -42,7 +43,24 @@ export class PublishingService {
     private readonly ticimaxAdapter: TicimaxAdapter,
     private readonly integrationCenter: IntegrationCenterService,
     private readonly geminiContent: GeminiContentService,
+    private readonly modelCodes: ModelCodesService,
   ) {}
+
+  /**
+   * Model kodu plandan: kategorinin kod planından sıradaki benzersiz kod (ör. SKS-8), Ürün Merkezi ile aynı servis.
+   * Kategori verilmezse ürünün (Ürün Merkezi kaydı → ürün ailesi) kategorisi kullanılır.
+   */
+  async generateModelCode(variantId: number, categoryIdValue?: unknown) {
+    const variant = await this.getVariant(variantId);
+    if (String((variant as Record<string, any>).storeCode ?? '').toUpperCase() === 'FLORA') {
+      throw new BadRequestException('Flora ürününün model kodu Flora Ürün Merkezi\'nden (FL- serisi) verilir.');
+    }
+    const categoryId = Number(categoryIdValue) || (variant.product as any)?.categoryId || (variant.family as any)?.category?.id || 0;
+    if (!categoryId) throw new BadRequestException('Bu ürünün kategorisi bilinmiyor; listeden kategori seçip tekrar deneyin.');
+    const { modelCode } = await this.modelCodes.generate(categoryId);
+    await this.prisma.trendyolProductVariant.update({ where: { id: variant.id }, data: { proposedModelCode: modelCode } });
+    return { id: variantId, modelCode };
+  }
 
   /** Gemini ile ürün açıklaması üretir ve kaydeder (Ürün Merkezi'ndeki "Gemini ile SEO adı ve açıklama" ile aynı servis) */
   async generateDescription(variantId: number) {
@@ -154,6 +172,7 @@ export class PublishingService {
         trendyolProductUrl: variant.trendyolProductUrl,
         imageCount: this.imageUrls(variant.images).length,
         description: payload.description ?? '',
+        categoryId: (variant.product as any)?.categoryId ?? (variant.family as any)?.categoryId ?? null,
         ready: missingFields.length === 0,
         missingFields,
         updatedAt: variant.updatedAt,
