@@ -14,6 +14,9 @@ import { TrendyolAdapter } from '../integrations/adapters/trendyol.adapter';
 import { IntegrationCenterService } from '../integrations/services/integration-center.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrendrumAdapter } from '../integrations/adapters/trendrum.adapter';
+import { PazaramaAdapter } from '../integrations/adapters/pazarama.adapter';
+import { IdefixAdapter } from '../integrations/adapters/idefix.adapter';
+import { Prisma } from '../generated/prisma-client';
 import { FLORA_PLATFORMS, STORE_LABELS, normalizeStoreCode } from '../common/store';
 
 export type StorePublishOption = {
@@ -149,12 +152,50 @@ export class PublishingService {
     return { id: variantId, description };
   }
 
+  /** Platform eşitleme: her ürün × platform son canlı gönderim kaydı (publishing_logs.request_payload.platform) */
+  private async channelStatuses(variantIds: number[]) {
+    const map = new Map<number, Record<string, { state: 'SUCCESS' | 'FAILED'; at: Date; message: string | null }>>();
+    if (!variantIds.length) return map;
+    const rows = await this.prisma.$queryRaw<Array<{ variant_id: number; platform: string; status: string; error_message: string | null; created_at: Date }>>(Prisma.sql`
+      SELECT DISTINCT ON (variant_id, request_payload->>'platform')
+        variant_id, request_payload->>'platform' AS platform, status::text AS status, error_message, created_at
+      FROM publishing_logs
+      WHERE action_type = 'LIVE_SEND'
+        AND variant_id IN (${Prisma.join(variantIds)})
+        AND request_payload->>'platform' IS NOT NULL
+        AND status::text IN ('SUCCESS', 'FAILED')
+      ORDER BY variant_id, request_payload->>'platform', created_at DESC
+    `);
+    for (const r of rows) {
+      const entry = map.get(r.variant_id) ?? {};
+      entry[r.platform] = { state: r.status === 'SUCCESS' ? 'SUCCESS' : 'FAILED', at: r.created_at, message: r.error_message };
+      map.set(r.variant_id, entry);
+    }
+    return map;
+  }
+
+  /** Sitede görünür mü (public-catalog kuralının özeti) + görünmüyorsa neden */
+  private siteStatus(variant: any): { visible: boolean; reasons: string[] } {
+    const modelCode = String(this.resolveModelCode(variant) ?? '');
+    if (modelCode.toUpperCase().startsWith('WEB-')) return { visible: variant.status === 'ACTIVE', reasons: variant.status === 'ACTIVE' ? [] : ['Pasif'] };
+    const reasons: string[] = [];
+    const store = String(variant.storeCode ?? 'ERHAN').toUpperCase();
+    if (store === 'FLORA' && variant.catalogSubCategory !== 'Saksısız Ağaçlar') reasons.push('Flora ürünü (sitede sadece saksısız ağaçlar)');
+    if (variant.status !== 'ACTIVE') reasons.push('Trendyol\'da satışta değil');
+    if (!(Number(variant.trendyolSalePrice) > 0)) reasons.push('Trendyol fiyatı yok');
+    if (!(Number(variant.stockQuantity) > 0)) reasons.push('Stok 0');
+    if (!variant.catalogCategory) reasons.push('Site kategorisi atanmamış');
+    return { visible: reasons.length === 0, reasons };
+  }
+
   async listProducts() {
+    // Platform eşitleme için tüm ürünler (önceden son güncellenen 300)
     const variants = await this.prisma.trendyolProductVariant.findMany({
       include: { family: true, sizeOption: true, potOption: true, product: true, productCostDraft: true },
       orderBy: { updatedAt: 'desc' },
-      take: 300,
+      take: 3000,
     });
+    const channels = await this.channelStatuses(variants.map((v) => v.id));
 
     return variants.map((variant) => {
       const payload = this.buildPayload(variant);
@@ -173,6 +214,11 @@ export class PublishingService {
         imageCount: this.imageUrls(variant.images).length,
         description: payload.description ?? '',
         categoryId: (variant.product as any)?.categoryId ?? (variant.family as any)?.categoryId ?? null,
+        storeCode: (variant as any).storeCode ?? 'ERHAN',
+        // Trendyol: senkronlanan ilan bağlantısı varsa platformda satışta (gerçek durum); diğerleri ERP'nin gönderim kaydından
+        trendyolLive: Boolean(variant.trendyolProductUrl) && variant.status === 'ACTIVE',
+        channels: channels.get(variant.id) ?? {},
+        site: this.siteStatus(variant),
         ready: missingFields.length === 0,
         missingFields,
         updatedAt: variant.updatedAt,
@@ -426,7 +472,15 @@ export class PublishingService {
     }
 
     const adapter = await this.adapter(platform, companyCode);
-    const result = await adapter.pushProduct(platformPayload);
+    // İdefix: API ile yeni ürün açılamıyor (adaptörde ürün oluşturma yok) → var olan ilanın fiyat/stoğu güncellenir
+    const result = platform === 'IDEFIX'
+      ? await adapter.pushPrice(platformPayload).then((r) => ({
+          ...r,
+          message: r.ok
+            ? `İdefix: var olan ilanın fiyat/stoğu güncellendi (yeni ürün API ile açılamaz). ${r.message ?? ''}`.trim()
+            : `İdefix: ${r.message ?? 'hata'} — ürün İdefix'te yoksa İdefix panelinden açılmalı (API ile yeni ürün açılamaz).`,
+        }))
+      : await adapter.pushProduct(platformPayload);
     const log = await this.createLog(
       variantId,
       userId,
@@ -453,6 +507,8 @@ export class PublishingService {
     if (platform === 'HEPSIBURADA') return new HepsiburadaAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
     if (platform === 'N11') return new N11Adapter(await this.integrationCenter.storeCredentials(platform, companyCode));
     if (platform === 'TRENDRUM') return new TrendrumAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
+    if (platform === 'PAZARAMA') return new PazaramaAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
+    if (platform === 'IDEFIX') return new IdefixAdapter(await this.integrationCenter.storeCredentials(platform, companyCode));
     if (platform === 'TICIMAX') {
       if (companyCode !== 'ERHAN') throw new BadRequestException('Ticimax yalnızca Erhan Flowers mağazası için tanımlı.');
       return new TicimaxAdapter(await this.integrationCenter.ticimaxRuntimeCredentials());
@@ -507,7 +563,7 @@ export class PublishingService {
   }
 
   private cleanPlatforms(value?: IntegrationPlatform[]): IntegrationPlatform[] {
-    const allowed: IntegrationPlatform[] = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TICIMAX', 'TRENDRUM'];
+    const allowed: IntegrationPlatform[] = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TICIMAX', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'];
     const selected = Array.isArray(value) ? value.filter((item): item is IntegrationPlatform => allowed.includes(item as IntegrationPlatform)) : [];
     return selected.length > 0 ? Array.from(new Set(selected)) : ['TRENDYOL'];
   }

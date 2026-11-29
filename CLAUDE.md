@@ -152,6 +152,12 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Eski fiyatlar `app_settings.bulk_price_last` → "Son işlemi geri al"
 - Haftalık Pazar +5 TL cron'u (`ProductsService.weeklyPriceIncrease`, `WEEKLY_PRICE_INCREASE`, 0 = kapalı) bu servisi kullanır
 
+## Platform Eşitleme / Yayınlama Merkezi (`/publishing`, sadece OWNER; menü Ürünler → Platform Eşitleme)
+
+- Hedef: her ürün Trendyol, Hepsiburada, N11, Trendrum, Pazarama, İdefix ve sitede. `GET /publishing/products` (en fazla 3000) her ürün için `channels` (platform → son `LIVE_SEND` kaydı: `publishing_logs.request_payload->>'platform'`, SUCCESS/FAILED), `trendyolLive` (Trendyol senkronundan ilan bağlantısı + ACTIVE = gerçek satışta), `site` (`siteStatus`: Trendyol'da ACTIVE, fiyat, stok, `catalog_category`, Flora sadece saksısız ağaç; nedenleri) döndürür. HB/N11/Trendrum/Pazarama/İdefix için platformdaki gerçek durum bilinmez, sadece ERP'nin gönderim kaydı
+- `/publishing/send` platformları: TRENDYOL, HEPSIBURADA, N11, TRENDRUM, PAZARAMA, IDEFIX (+TICIMAX). **İdefix'e yeni ürün açılamaz** (adaptörde ürün oluşturma yok) → `pushPrice` ile var olan ilanın fiyat/stoğu güncellenir, mesajda belirtilir. Flora ürünleri sadece `FLORA_PLATFORMS`
+- Ekran: satırda platform kutucukları (Satışta / Gönderildi / Hata / Gönderilmedi / Geçerli değil) + SİTE; "Sadece eksik platformu olanlar" (varsayılan); **Seçilileri Eksik Platformlara Gönder** (ürün başına sadece gönderilmemiş/hatalı platformlar). Açıklama: Gemini ile (`POST /publishing/products/:id/description/generate`, Gemini cevap vermezse Ürün Merkezi'nin şablon açıklaması, `source: LOCAL`), `PUT …/description`. Model kodu: `POST …/model-code/generate` (kategori kod planı, `ModelCodesService`) veya `PUT …/model-code`; okuma sırası proposed → current → Ürün Merkezi kaydı → `supplierStockCode`
+
 ## e-Dönüşüm / Fatura (`/e-donusum`, sadece OWNER)
 
 - Backend: `backend/src/e-invoices/` — `GET/PUT /e-invoices/settings`, `POST /e-invoices/settings/test`, `GET /e-invoices/pending?days=`, `POST /e-invoices/issue` (`{items:[{sourceType,sourceId}]}` veya `{all:true}`), `GET /e-invoices`, `POST /e-invoices/:id/retry`, `GET /e-invoices/draft/:sourceType/:id`
