@@ -82,6 +82,7 @@ export class ProductionCostsService {
     let updated = 0;
     let created = 0;
     let passivatedFromArchive = 0;
+    let newOnSite = 0; // daha önce sitede görünmeyen, bu senkronla ACTIVE olan ürünler
     for (const item of catalog) {
       const imageUrls = (item.images ?? [])
         .map((image) => (typeof image === 'string' ? image : image?.url))
@@ -99,15 +100,17 @@ export class ProductionCostsService {
       };
       const existing = await this.prisma.trendyolProductVariant.findFirst({
         where: { barcode: item.barcode },
-        select: { id: true, productCostDraft: { select: { status: true } } },
+        select: { id: true, status: true, productCostDraft: { select: { status: true } } },
       });
       if (existing) {
         await this.prisma.trendyolProductVariant.update({ where: { id: existing.id }, data });
         updated++;
         if (!isLive) passivatedFromArchive++;
+        else if (existing.status !== 'ACTIVE') newOnSite++; // önceden PASSIVE idi, şimdi ACTIVE oldu
       } else {
         const newVariant = await this.prisma.trendyolProductVariant.create({ data: { barcode: item.barcode, ...data } });
         created++;
+        if (isLive) newOnSite++;
         // Aynı barkodlu stok kartı varsa otomatik maliyet taslağı oluştur
         await this.autoCreateCostDraftFromStockCard(newVariant.id, item.barcode, item.salePrice ?? 0);
       }
@@ -124,6 +127,7 @@ export class ProductionCostsService {
       created,
       passivated: passivatedFromArchive + passivatedMissing.count,
       liveCount: liveBarcodes.size,
+      newOnSite, // bu senkronla siteye yeni eklenen ürün sayısı
     };
   }
 

@@ -406,6 +406,8 @@ export default function ProductCenterPage({ storeMode = 'ERHAN' }: { storeMode?:
   const [syncSitePricesResult, setSyncSitePricesResult] = useState<{ updated: number; skipped: number } | null>(null);
   const [syncingTrendyolProducts, setSyncingTrendyolProducts] = useState(false);
   const [syncTrendyolProductsResult, setSyncTrendyolProductsResult] = useState<{ inserted: number; updated: number; skipped: number; error?: string } | null>(null);
+  const [syncingVariantsForSite, setSyncingVariantsForSite] = useState(false);
+  const [syncVariantsForSiteResult, setSyncVariantsForSiteResult] = useState<{ total: number; created: number; updated: number; newOnSite: number; passivated: number; liveCount: number; error?: string } | null>(null);
   const [fixingSitePrices, setFixingSitePrices] = useState(false);
   const [fixSitePricesResult, setFixSitePricesResult] = useState<{ updated: number; skipped: number } | null>(null);
   const [recalculating, setRecalculating] = useState(false);
@@ -2178,6 +2180,33 @@ export default function ProductCenterPage({ storeMode = 'ERHAN' }: { storeMode?:
               {syncTrendyolProductsResult.error
                 ? `Trendyol hatası: ${syncTrendyolProductsResult.error}`
                 : `Trendyol: ${syncTrendyolProductsResult.inserted} yeni ürün, ${syncTrendyolProductsResult.updated} güncellendi, ${syncTrendyolProductsResult.skipped} atlandı.`}
+            </span>
+          )}
+          <button
+            className="btn btn-secondary"
+            disabled={syncingVariantsForSite}
+            onClick={async () => {
+              if (!confirm('Trendyol\'da ACTIVE olan ama sitede görünmeyen ürünler siteye eklenecek (%25 indirimli fiyatla). Sitedeki mevcut ürünlere dokunulmaz. Devam edilsin mi?')) return;
+              setSyncingVariantsForSite(true);
+              setSyncVariantsForSiteResult(null);
+              try {
+                const result = await api<{ total: number; created: number; updated: number; newOnSite: number; passivated: number; liveCount: number; error?: string }>('/production-costs/sync-trendyol', { method: 'POST' });
+                setSyncVariantsForSiteResult(result);
+              } catch (e: unknown) {
+                setSyncVariantsForSiteResult({ total: 0, created: 0, updated: 0, newOnSite: 0, passivated: 0, liveCount: 0, error: e instanceof Error ? e.message : 'Hata oluştu' });
+              } finally {
+                setSyncingVariantsForSite(false);
+              }
+            }}
+          >
+            {syncingVariantsForSite ? <RefreshCw size={17} className="animate-spin" /> : <RefreshCw size={17} />}
+            {syncingVariantsForSite ? 'Siteye Ekleniyor...' : 'Sitede Olmayanları Siteye Ekle'}
+          </button>
+          {syncVariantsForSiteResult && (
+            <span className={`text-sm ${syncVariantsForSiteResult.error ? 'text-red-600' : 'text-green-600'}`}>
+              {syncVariantsForSiteResult.error
+                ? `Hata: ${syncVariantsForSiteResult.error}`
+                : `Trendyol: ${syncVariantsForSiteResult.liveCount} aktif ürün — ${syncVariantsForSiteResult.newOnSite} yeni siteye eklendi, ${syncVariantsForSiteResult.created} yeni kayıt, ${syncVariantsForSiteResult.passivated} pasife alındı.`}
             </span>
           )}
           <button
