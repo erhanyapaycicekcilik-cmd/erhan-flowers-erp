@@ -150,7 +150,7 @@ const tabs = [
   { key: 'new', label: 'Yeni', statuses: ['CONFIRMED', 'PAYMENT_PENDING'] },
   { key: 'processing', label: 'İşleme Alınanlar', statuses: ['PREPARING', 'IN_PRODUCTION'] },
   { key: 'ready', label: 'Kargoya Hazır', statuses: ['READY'] },
-  { key: 'transit', label: 'Taşıma Durumunda', statuses: ['OUT_FOR_DELIVERY'] },
+  { key: 'transit', label: 'Kargoya Verildi', statuses: ['OUT_FOR_DELIVERY'] },
   { key: 'delivered', label: 'Teslim Edilenler', statuses: ['DELIVERED', 'COMPLETED'] },
   { key: 'reshipment', label: 'Yeniden Gönderimler', statuses: [] },
   { key: 'hold', label: 'Askıdaki Siparişler', statuses: [] },
@@ -165,7 +165,7 @@ const statusOptions = [
   { value: 'PREPARING', label: 'Hazırlanıyor' },
   { value: 'IN_PRODUCTION', label: 'Üretimde' },
   { value: 'READY', label: 'Kargoya Hazır' },
-  { value: 'OUT_FOR_DELIVERY', label: 'Taşıma Durumunda' },
+  { value: 'OUT_FOR_DELIVERY', label: 'Kargoya Verildi' },
   { value: 'DELIVERED', label: 'Teslim Edildi' },
   { value: 'COMPLETED', label: 'Tamamlandı' },
   { value: 'CANCELLED', label: 'İptal' },
@@ -508,7 +508,7 @@ export default function OrdersPage() {
           <Metric label="Toplam Sipariş" value={summary?.total ?? orders.length} />
           <Metric label="Yeni Sipariş" value={summary?.new ?? countByStatuses(orders, ['CONFIRMED', 'PAYMENT_PENDING'])} />
           <Metric label="İşleme Alınan" value={summary?.processing ?? countByStatuses(orders, ['PREPARING', 'IN_PRODUCTION'])} />
-          <Metric label="Taşıma Durumunda" value={summary?.transit ?? countByStatuses(orders, ['OUT_FOR_DELIVERY'])} />
+          <Metric label="Kargoya Verildi" value={summary?.transit ?? countByStatuses(orders, ['OUT_FOR_DELIVERY'])} />
           <Metric label="Geciken Sipariş" value={delayed} danger={delayed > 0} />
         </section>
 
@@ -966,7 +966,7 @@ function remainingText(value?: string | null, status = '') {
 }
 
 function statusLabel(status: string) {
-  return ({ DRAFT: 'Taslak', PAYMENT_PENDING: 'Ödeme Bekliyor', CONFIRMED: 'Yeni', PREPARING: 'Hazırlanıyor', IN_PRODUCTION: 'Üretimde', READY: 'Kargoya Hazır', OUT_FOR_DELIVERY: 'Taşıma Durumunda', DELIVERED: 'Teslim Edildi', COMPLETED: 'Tamamlandı', CANCELLED: 'İptal' } as Record<string, string>)[status] ?? status;
+  return ({ DRAFT: 'Taslak', PAYMENT_PENDING: 'Ödeme Bekliyor', CONFIRMED: 'Yeni', PREPARING: 'Hazırlanıyor', IN_PRODUCTION: 'Üretimde', READY: 'Kargoya Hazır', OUT_FOR_DELIVERY: 'Kargoya Verildi', DELIVERED: 'Teslim Edildi', COMPLETED: 'Tamamlandı', CANCELLED: 'İptal' } as Record<string, string>)[status] ?? status;
 }
 
 function deliveryStatusLabel(status?: string | null) {
