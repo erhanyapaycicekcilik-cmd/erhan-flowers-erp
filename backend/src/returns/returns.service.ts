@@ -47,6 +47,15 @@ export class ReturnsService {
           OR: [
             { claimStatus: { in: ['Talep oluşturuldu', 'Bize ulaştı'] } },
             { claimId: null, returnStatus: 'WAITING' },
+            // İade talebi servisi olmayan platformlar (N11, Trendrum, Pazarama, İdefix): siparişin platform
+            // durumu iade/teslim edilemedi ise son 60 gün (Trendyol/HB iade talebi servisinden geliyor, çift olmasın)
+            {
+              claimId: null,
+              returnStatus: null,
+              platform: { notIn: ['TRENDYOL', 'HEPSIBURADA'] },
+              updatedAt: { gte: new Date(Date.now() - 60 * 86400000) },
+              OR: ['return', 'iade', 'claim', 'undeliver', 'refund', 'teslim edilemedi'].map((k) => ({ status: { contains: k, mode: 'insensitive' as const } })),
+            },
           ],
         }
     const [items, total] = await Promise.all([

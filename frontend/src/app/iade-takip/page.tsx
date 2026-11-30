@@ -66,6 +66,9 @@ const PLATFORM_TABS: { key: string; label: string; color: string; auto: boolean 
   { key: 'TRENDYOL_FLORA', label: 'Trendyol (Flora)', color: 'bg-pink-500 text-white', auto: true },
   { key: 'HEPSIBURADA', label: 'Hepsiburada', color: 'bg-orange-600 text-white', auto: true },
   { key: 'N11', label: 'n11', color: 'bg-purple-600 text-white', auto: false },
+  { key: 'TRENDRUM', label: 'Trendrum', color: 'bg-teal-600 text-white', auto: false },
+  { key: 'PAZARAMA', label: 'Pazarama', color: 'bg-blue-600 text-white', auto: false },
+  { key: 'IDEFIX', label: 'İdefix', color: 'bg-yellow-500 text-white', auto: false },
   { key: 'OTHER', label: 'Diğer', color: 'bg-slate-600 text-white', auto: false },
 ]
 /** Trendyol panelindeki gibi iki bölüm: müşteri talep açtı (paket yolda) / paket bize ulaştı (aksiyon bekliyor) */
@@ -78,6 +81,10 @@ const STATUS_TABS: { key: string; label: string; hint: string; match: (o: Return
     key: 'ARRIVED', label: '📥 Bize Ulaştı', hint: 'Paket depoya geldi — açılış videosunu çekin, kabul / red edin',
     match: (o) => o.claimStatus === 'Bize ulaştı' || (!o.claimId && o.returnStatus === 'WAITING'),
   },
+  {
+    key: 'PLATFORM', label: '↩️ İade Durumunda', hint: 'n11, Trendrum, Pazarama, İdefix: platformda iade durumundaki siparişler — paket gelince video çekin',
+    match: (o) => !o.claimId && !o.returnStatus,
+  },
 ]
 const isFresh = (o: ReturnOrder) => !!o.claimDate && Date.now() - new Date(o.claimDate).getTime() < 3 * 86400000
 
@@ -85,7 +92,7 @@ function platformKey(o: ReturnOrder) {
   const flora = String(o.externalOrderId ?? '').startsWith('FLORA_') || o.platform.includes('FLORA')
   const base = o.platform.replace('_FLORA', '')
   if (base === 'TRENDYOL') return flora ? 'TRENDYOL_FLORA' : 'TRENDYOL'
-  if (base === 'HEPSIBURADA' || base === 'N11') return base
+  if (['HEPSIBURADA', 'N11', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'].includes(base)) return base
   return 'OTHER'
 }
 const panelOf = (o: ReturnOrder) => PANEL[o.platform.replace('_FLORA', '')]
@@ -270,7 +277,7 @@ export default function IadeTakipPage() {
         </div>
         {/* Bölümler (Trendyol paneli gibi) */}
         {!searched && (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {STATUS_TABS.map((t) => (
               <button
                 key={t.key}
@@ -288,7 +295,7 @@ export default function IadeTakipPage() {
         )}
         {!activeTab.auto && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            {activeTab.label} iadeleri otomatik çekilmiyor (platformun iade servisi doğrulanamadı). İade gelen paketin siparişini yukarıdan aratıp videosunu ekleyin; platform panelinden takip edin.
+            {activeTab.label} için iade talebi servisi yok; iadeler siparişin platformdaki durumundan ("iade edildi" vb.) gelir ve "↩️ İade Durumunda" bölümünde görünür. Listede olmayan iade paketi için siparişi yukarıdan aratıp videosunu ekleyin.
           </div>
         )}
 

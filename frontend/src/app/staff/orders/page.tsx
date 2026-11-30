@@ -70,7 +70,7 @@ const STATUS_TABS = [
   { key: 'all', label: 'Tümü', statuses: [] },
   { key: 'new', label: 'Yeni', statuses: ['CONFIRMED'] },
   { key: 'preparing', label: 'İşleme Alınan', statuses: ['PREPARING', 'IN_PRODUCTION'] },
-  { key: 'shipped', label: 'Kargoda', statuses: SHIPPED_STATUSES },
+  { key: 'shipped', label: 'Kargoya Verildi', statuses: SHIPPED_STATUSES },
 ];
 
 const CATEGORIES = [
@@ -500,7 +500,7 @@ export default function StaffOrdersPage() {
 
         {/* İstatistik */}
         <div className="text-sm text-slate-500">
-          {search ? `${allSearchResults.length} sipariş bulundu` : `${filtered.length} ${showingShipped ? 'kargodaki' : 'aktif'} sipariş gösteriliyor`}
+          {search ? `${allSearchResults.length} sipariş bulundu` : `${filtered.length} ${showingShipped ? 'kargoya verilmiş' : 'aktif'} sipariş gösteriliyor`}
         </div>
 
         {/* Arama sonuçları — tüm siparişlerde */}
@@ -569,7 +569,7 @@ export default function StaffOrdersPage() {
         <div className="w-px h-8 bg-slate-200" />
         <button onClick={() => setStatusTab('shipped')} className="flex flex-col items-center">
           <span className="text-lg font-black text-violet-600">{shippedOrders.length}</span>
-          <span className="text-[10px] text-slate-500 font-semibold">Kargoda</span>
+          <span className="text-[10px] text-slate-500 font-semibold">Kargoya Verildi</span>
         </button>
         <div className="w-px h-8 bg-slate-200" />
         <button onClick={() => void load()} className="flex flex-col items-center text-slate-500 active:text-indigo-600">
@@ -582,7 +582,7 @@ export default function StaffOrdersPage() {
 }
 
 function staffStatusLabel(status: string) {
-  return ({ PAYMENT_PENDING: 'Ödeme Bekliyor', CONFIRMED: 'Yeni', PREPARING: 'İşleme Alındı', IN_PRODUCTION: 'İşleme Alındı', READY: 'Hazır', OUT_FOR_DELIVERY: '🚚 Kargoda', SHIPPED: '🚚 Kargoda', DELIVERED: 'Teslim Edildi' } as Record<string, string>)[status] ?? status;
+  return ({ PAYMENT_PENDING: 'Ödeme Bekliyor', CONFIRMED: 'Yeni', PREPARING: 'İşleme Alındı', IN_PRODUCTION: 'İşleme Alındı', READY: 'Hazır', OUT_FOR_DELIVERY: '🚚 Kargoya Verildi', SHIPPED: '🚚 Kargoya Verildi', DELIVERED: 'Teslim Edildi' } as Record<string, string>)[status] ?? status;
 }
 
 function itemImageSrc(item: OrderItem): string | null {
