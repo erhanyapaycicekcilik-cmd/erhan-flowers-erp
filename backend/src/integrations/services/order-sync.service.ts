@@ -1,3 +1,4 @@
+import { fetchHbPackagedIds } from '../adapters/hepsiburada.adapter';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as XLSX from 'xlsx';
@@ -742,8 +743,14 @@ export class OrderSyncService {
       create: { platform: 'HEPSIBURADA', displayName: 'Hepsiburada', status: 'CONNECTED', lastSyncAt: new Date() },
     });
 
-    // HB satır listesi: hem satır id'si hem sipariş no "listede var" sayılır (ERP kaydı sipariş no ile tutulur)
-    const fetchedHbIds = Array.from(new Set(allOrders.flatMap((o) => [o.id, o.orderNumber, o.packageNumber].map((v) => String(v ?? '')).filter(Boolean))));
+    // HB satır listesi: hem satır id'si hem sipariş no "listede var" sayılır (ERP kaydı sipariş no ile tutulur).
+    // Paketlenmiş (etiketi yazdırılmış, kargoya verilmemiş) siparişler de açık sayılır; paket listesi alınamazsa temizlik atlanır.
+    const hbPackaged = hbApiSucceeded ? await fetchHbPackagedIds(apiBase, merchantId, headers) : null;
+    if (hbPackaged === null) hbApiSucceeded = false;
+    const fetchedHbIds = Array.from(new Set([
+      ...allOrders.flatMap((o) => [o.id, o.orderNumber, o.packageNumber].map((v) => String(v ?? '')).filter(Boolean)),
+      ...(hbPackaged ?? []),
+    ]));
     await this.markMissingAsDelivered('HEPSIBURADA', fetchedHbIds, hbApiSucceeded);
 
     // Doğrudan temizleme: external_order_id NULL olan veya API'de görünmeyen 2+ günlük HB siparişleri → DELIVERED
@@ -1484,8 +1491,12 @@ export class OrderSyncService {
         if (barcode) await this.deductFloraProductStock(barcode, qty, `FLORA_HB_ORDER_${saved.id}`, `Flora Hepsiburada siparis: ${saved.orderNumber}`);
       }
     }
-    if (hbOk) {
-      const ids = Array.from(new Set(allOrders.flatMap((o) => [o.id, o.orderNumber].map((v) => String(v ?? '')).filter(Boolean))));
+    const floraPackaged = hbOk ? await fetchHbPackagedIds(apiBase, merchantId, headers) : null;
+    if (hbOk && floraPackaged !== null) {
+      const ids = Array.from(new Set([
+        ...allOrders.flatMap((o) => [o.id, o.orderNumber, o.packageNumber].map((v) => String(v ?? '')).filter(Boolean)),
+        ...floraPackaged,
+      ]));
       await this.markMissingAsDelivered('HEPSIBURADA', ids, true, 'FLORA');
     }
     if (allOrders.length || newOrders) this.logger.log(`FLORA Hepsiburada: ${allOrders.length} siparis, ${newOrders} yeni.`);

@@ -657,8 +657,24 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     // Listeden düşen aktif sipariş kargoya verilmiştir → personel ekranından kalksın (yolda).
     // (Önceden bu sadece ertesi gün ve ayrı bir senkronla yapılıyordu; kargoya verilen siparişler ekranda kalıyordu.)
     let autoShipped = 0;
+    if (platform === 'HEPSIBURADA') {
+      // Etiketi yazdırılmış (paketlenmiş) ama kargoya verilmemiş sipariş yanlışlıkla Kargoda'ya düştüyse geri al
+      const packagedIds = (adapter as { packagedIds?: string[] }).packagedIds ?? [];
+      if (packagedIds.length) {
+        await this.prisma.$executeRaw`
+          UPDATE retail_sales
+          SET status = 'PREPARING'::"RetailSaleStatus", updated_at = NOW()
+          WHERE channel = 'HEPSIBURADA'::"RetailSaleChannel"
+            AND status = 'OUT_FOR_DELIVERY'::"RetailSaleStatus"
+            AND (external_order_id IN (${Prisma.join(packagedIds)}) OR platform_order_number IN (${Prisma.join(packagedIds)}))
+        `.catch(() => 0);
+      }
+    }
     if (platform === 'HEPSIBURADA' && (adapter as { lastFetchComplete?: boolean }).lastFetchComplete === true) {
-      const openIds = orders.map((o) => o.externalOrderId).filter(Boolean);
+      const openIds = [
+        ...orders.map((o) => o.externalOrderId).filter(Boolean),
+        ...((adapter as { packagedIds?: string[] }).packagedIds ?? []),
+      ];
       autoShipped = Number(await this.prisma.$executeRaw`
         UPDATE retail_sales
         SET status = 'OUT_FOR_DELIVERY'::"RetailSaleStatus", updated_at = NOW()
