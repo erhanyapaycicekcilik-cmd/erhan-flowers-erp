@@ -19,8 +19,8 @@ export class ReturnsController {
 
   /** Platformlardan iadeleri çek (Trendyol Erhan + Flora) */
   @Post('sync')
-  sync(@Query('days') days?: string) {
-    return this.svc.syncFromPlatforms(Number(days) || 30)
+  sync(@Query('days') days?: string, @Query('auto') auto?: string) {
+    return this.svc.syncFromPlatforms(Number(days) || 30, auto === '1')
   }
 
   @Get(':id')
