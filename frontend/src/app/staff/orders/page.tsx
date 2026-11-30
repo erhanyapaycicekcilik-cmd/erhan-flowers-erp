@@ -705,7 +705,84 @@ function OrderCard({ order, onStatusChange, readySection, shippedSection, catego
     }
   }
 
-  function uploadProofFiles(files: File[]): Promise<void> {
+  // Tek istekle gönderilebilecek en büyük toplam boyut (Cloudflare 100 MB istek sınırı, pay bırakıldı)
+  const SINGLE_UPLOAD_MAX = 80 * 1024 * 1024;
+  const CHUNK_SIZE = 40 * 1024 * 1024;
+
+  function postForm(url: string, form: FormData, onProgress?: (loaded: number) => void): Promise<void> {
+    const token = getStoredToken();
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      xhr.withCredentials = true;
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && onProgress) onProgress(ev.loaded); };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve();
+        let msg = `Sunucu hatası (${xhr.status})`;
+        if (xhr.status === 413) msg = 'Dosya sunucu sınırını aştı.';
+        else if (xhr.status === 401) msg = 'Oturum süresi dolmuş, tekrar giriş yapın.';
+        else {
+          try { const body = JSON.parse(xhr.responseText); if (body?.message) msg = String(body.message); } catch { /* yoksay */ }
+        }
+        reject(new Error(msg));
+      };
+      xhr.onerror = () => reject(new Error('Bağlantı koptu. İnternet bağlantısını kontrol edin.'));
+      xhr.ontimeout = () => reject(new Error('Yükleme zaman aşımına uğradı.'));
+      xhr.send(form);
+    });
+  }
+
+  function postJson(url: string, json: unknown): Promise<void> {
+    return api(url.replace(apiBaseUrl, ''), { method: 'POST', json }).then(() => undefined);
+  }
+
+  // Büyük video: 40 MB'lık parçalar → sunucuda birleştirilir (tek istekte 100 MB üstü Cloudflare'de reddediliyordu)
+  async function uploadChunked(file: File, doneBytes: number, totalBytes: number) {
+    const uploadId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const total = Math.ceil(file.size / CHUNK_SIZE);
+    for (let i = 0; i < total; i++) {
+      const part = file.slice(i * CHUNK_SIZE, Math.min(file.size, (i + 1) * CHUNK_SIZE));
+      const form = new FormData();
+      form.append('uploadId', uploadId);
+      form.append('index', String(i));
+      form.append('chunk', part, `${file.name}.part${i}`);
+      // Parça hata verirse 2 kez daha dene (zayıf mobil bağlantı)
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await postForm(`${apiBaseUrl}/sales/proof-chunks/part`, form, (loaded) => {
+            setUploadPct(Math.min(99, Math.round(((doneBytes + i * CHUNK_SIZE + loaded) / totalBytes) * 100)));
+          });
+          break;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+        }
+      }
+    }
+    await postJson(`${apiBaseUrl}/sales/proof-chunks/assemble`, {
+      uploadId, total, filename: file.name, orderId: order.id, web: isWebOrder, photoType: 'PACKAGE',
+    });
+  }
+
+  async function uploadProofFiles(files: File[]): Promise<void> {
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes > SINGLE_UPLOAD_MAX) {
+      let done = 0;
+      for (const f of files) {
+        if (f.size > SINGLE_UPLOAD_MAX) {
+          await uploadChunked(f, done, totalBytes);
+        } else {
+          await uploadSingle([f]);
+        }
+        done += f.size;
+        setUploadPct(Math.round((done / totalBytes) * 100));
+      }
+      return;
+    }
+    return uploadSingle(files);
+  }
+
+  function uploadSingle(files: File[]): Promise<void> {
     const form = new FormData();
     files.forEach((f) => form.append('files', f));
     const url = isWebOrder
@@ -723,7 +800,7 @@ function OrderCard({ order, onStatusChange, readySection, shippedSection, catego
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) return resolve();
         let msg = `Sunucu hatası (${xhr.status})`;
-        if (xhr.status === 413) msg = 'Video çok büyük (en fazla 200 MB). Daha kısa çekin.';
+        if (xhr.status === 413) msg = 'Video sunucu sınırını aştı; tekrar deneyin (büyük videolar parça parça gönderilir).';
         else if (xhr.status === 401) msg = 'Oturum süresi dolmuş, tekrar giriş yapın.';
         else {
           try { const body = JSON.parse(xhr.responseText); if (body?.message) msg = String(body.message); } catch { /* yoksay */ }

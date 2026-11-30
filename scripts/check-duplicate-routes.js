@@ -23,7 +23,11 @@ const norm = (...parts) => '/' + parts.map((x) => x.replace(/^\/+|\/+$/g, '')).f
   .replace(/:[A-Za-z0-9_]+/g, ':param')
 
 const routes = new Map()
+// Gölgeleme: aynı controller'da önce tanımlı parametreli adres (POST :id/complete), sonraki sabit adresi
+// (POST proof-upload/complete) yutar — Express kayıt sırasıyla eşleştirir.
+const shadows = []
 for (const file of files) {
+  const declared = [] // { method, segs, where }
   const src = fs.readFileSync(file, 'utf8')
   // Sınıf bazında böl: her @Controller(...) yeni önek başlatır
   const re = /@Controller\(([^)]*)\)|@(Get|Post|Put|Patch|Delete|All)\(([^)]*)\)/g
@@ -42,12 +46,28 @@ for (const file of files) {
     const key = `${method} ${norm(prefix, sub)}`
     const line = src.slice(0, m.index).split('\n').length
     const where = `${path.relative(path.join(__dirname, '..'), file)}:${line}`
+    const rawPath = '/' + [prefix, sub].map((x) => x.replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/')
+    const segs = rawPath.split('/').filter(Boolean)
+    for (const d of declared) {
+      if (d.method !== method && d.method !== 'ALL') continue
+      if (d.segs.length !== segs.length) continue
+      const hasParam = d.segs.some((x) => x.startsWith(':'))
+      const covers = d.segs.every((x, i) => x.startsWith(':') || x === segs[i])
+      const identical = d.segs.every((x, i) => x === segs[i] || (x.startsWith(':') && segs[i].startsWith(':')))
+      if (hasParam && covers && !identical) shadows.push(`  ${method} ${rawPath} (${where})\n    önce tanımlı ${method} ${'/' + d.segs.join('/')} (${d.where}) tarafından yutulur`)
+    }
+    declared.push({ method, segs, where })
     if (!routes.has(key)) routes.set(key, [])
     routes.get(key).push(where)
   }
 }
 
 const dups = [...routes.entries()].filter(([, w]) => w.length > 1)
+if (shadows.length) {
+  console.error(`Önce tanımlı parametreli adresin gölgelediği ${shadows.length} uç nokta (istek yanlış metoda gider):`)
+  for (const x of shadows) console.error(x)
+  if (!dups.length) process.exit(1)
+}
 if (dups.length) {
   console.error(`Aynı adrese bağlı ${dups.length} uç nokta bulundu (biri diğerini gizler):`)
   for (const [k, w] of dups) console.error(`  ${k}\n    - ${w.join('\n    - ')}`)
