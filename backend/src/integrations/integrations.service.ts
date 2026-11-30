@@ -199,7 +199,9 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
    * Hepsiburada + Trendyol (Erhan + Flora) iade taleplerini çekip marketplace_orders'a yazar → İadeler ekranı.
    * Sipariş ERP'de varsa ona işlenir (videosu aynı kayıtta), yoksa iade için yeni kayıt açılır.
    */
-  async syncReturnClaims(days = 30) {
+  async syncReturnClaims(days = 30, auto = false) {
+    // Ekran açılışında otomatik çekim: son 5 dk içinde çekildiyse tekrar platforma gitme
+    if (auto && Date.now() - this.claimSyncAt < 5 * 60 * 1000) return { ok: true, results: [], skipped: true };
     if (this.claimSyncRunning) return { ok: true, results: [], message: 'İade senkronu zaten çalışıyor' };
     this.claimSyncRunning = true;
     const results: Array<{ store: string; ok: boolean; claims: number; created: number; updated: number; message?: string }> = [];
@@ -207,26 +209,28 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       const end = Date.now();
       // Açık talepler eski olabilir (müşteri kargoyu geç verir): en az 45 gün geriye bak
       const start = end - Math.min(Math.max(days, 45), 90) * 86400000;
-      // Hepsiburada (Erhan)
-      try {
-        const hb = (await this.adapter('HEPSIBURADA')) as unknown as { fetchClaims?: (statuses?: string[]) => Promise<Array<Record<string, unknown>>> };
-        if (typeof hb.fetchClaims === 'function') {
-          // Sadece açık talepler: talep oluşturuldu (NewRequest, AwaitingPreApproval) + bize ulaştı (AwaitingAction)
-          const claims = (await hb.fetchClaims(['NewRequest', 'AwaitingPreApproval', 'AwaitingAction']))
-            .filter((c) => this.claimStage([this.pickField(c as Record<string, any>, ['status', 'claimStatus', 'state'])]));
+      // Hepsiburada (Erhan + Flora)
+      for (const company of ['ERHAN', 'FLORA'] as const) {
+        const store = company === 'ERHAN' ? 'Hepsiburada' : 'Hepsiburada (Flora)';
+        try {
+          const hb = (company === 'ERHAN' ? await this.adapter('HEPSIBURADA') : await this.storeAdapter('HEPSIBURADA', company)) as unknown as { fetchClaims?: (statuses?: string[]) => Promise<Array<Record<string, unknown>>> };
+          if (typeof hb.fetchClaims !== 'function') continue;
+          // Sadece açık talepler: talep oluşturuldu (NewRequest, AwaitingPreApproval) + bize ulaştı (AwaitingAction).
+          // Durum adresten sorgulandığı için sorgulanan durum esas alınır (HB'nin durum alanı farklı yazılsa da düşmesin)
+          const claims = (await hb.fetchClaims(['NewRequest', 'AwaitingPreApproval', 'AwaitingAction'])) as Array<Record<string, any>>;
           let created = 0;
           let updated = 0;
           for (const claim of claims) {
-            const r = await this.upsertHepsiburadaClaim(claim);
+            const r = await this.upsertHepsiburadaClaim(claim, company);
             if (r === 'created') created += 1; else if (r === 'updated') updated += 1;
           }
           const sample = claims.length && !created && !updated ? ` (tanınmayan alanlar: ${Object.keys(claims[0]).slice(0, 15).join(',')})` : '';
-          await this.closeMissingClaims('HEPSIBURADA', 'ERHAN', claims.map((c) => this.pickField(c as Record<string, any>, ['claimNumber', 'number', 'claimId', 'id'])).filter(Boolean));
-          results.push({ store: 'Hepsiburada', ok: true, claims: claims.length, created, updated, ...(sample ? { message: sample } : {}) });
+          await this.closeMissingClaims('HEPSIBURADA', company, claims.map((c) => this.pickField(c, ['claimNumber', 'number', 'claimId', 'id'])).filter(Boolean));
+          results.push({ store, ok: true, claims: claims.length, created, updated, ...(sample ? { message: sample } : {}) });
+        } catch (error) {
+          const message = this.errorMessage(error);
+          if (!/eksik|missing/i.test(message)) results.push({ store, ok: false, claims: 0, created: 0, updated: 0, message });
         }
-      } catch (error) {
-        const message = this.errorMessage(error);
-        if (!/eksik|missing/i.test(message)) results.push({ store: 'Hepsiburada', ok: false, claims: 0, created: 0, updated: 0, message });
       }
 
       for (const company of ['ERHAN', 'FLORA']) {
@@ -302,13 +306,15 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     return '';
   }
 
-  private async upsertHepsiburadaClaim(claim: Record<string, any>): Promise<'created' | 'updated' | 'skipped'> {
+  private async upsertHepsiburadaClaim(claim: Record<string, any>, company: 'ERHAN' | 'FLORA' = 'ERHAN'): Promise<'created' | 'updated' | 'skipped'> {
+    const isFlora = company === 'FLORA';
     const claimId = this.pickField(claim, ['claimNumber', 'number', 'claimId', 'id']);
     const orderNumber = this.pickField(claim, ['orderNumber', 'order.orderNumber', 'orderId', 'packageNumber', 'order.number']);
     if (!claimId || !orderNumber) return 'skipped';
     const lineArr = (['lineItems', 'items', 'claimLines', 'claimItems', 'lines', 'products'].map((k) => claim[k]).find(Array.isArray) ?? []) as Array<Record<string, any>>;
     const lines = lineArr.length ? lineArr : [claim];
-    const statusRaw = this.pickField(claim, ['status', 'claimStatus', 'state']);
+    // fetchClaims sorgulanan durumu `queriedStatus` olarak ekler (HB durum alanı farklı biçimde olabilir)
+    const statusRaw = String(claim.queriedStatus ?? '') || this.pickField(claim, ['status', 'claimStatus', 'state']);
     const reasons = Array.from(new Set([claim, ...lineArr].map((x) => {
       const reason = this.pickField(x, ['reason', 'claimReason', 'reasonName', 'returnReason', 'claimType', 'type']);
       const note = this.pickField(x, ['explanation', 'customerNote', 'customerExplanation', 'description', 'note']);
@@ -325,7 +331,11 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     const cargoTracking = this.pickField(claim, ['cargoTrackingNumber', 'trackingNumber', 'returnTrackingNumber', 'cargo.trackingNumber']);
 
     const existing = await this.prisma.marketplaceOrder.findFirst({
-      where: { platform: 'HEPSIBURADA', OR: [{ claimId }, { orderNumber }, { externalOrderId: orderNumber }] },
+      where: {
+        platform: 'HEPSIBURADA',
+        OR: [{ claimId }, { orderNumber }, { externalOrderId: orderNumber }, { externalOrderId: `FLORA_${orderNumber}` }],
+        externalOrderId: isFlora ? { startsWith: 'FLORA_' } : { not: { startsWith: 'FLORA_' } },
+      },
       orderBy: { id: 'desc' },
       select: { id: true, returnStatus: true, _count: { select: { returnVideos: true } } },
     });
@@ -356,7 +366,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     await this.prisma.marketplaceOrder.create({
       data: {
         platform: 'HEPSIBURADA',
-        externalOrderId: `CLAIM_${claimId}`,
+        externalOrderId: `${isFlora ? 'FLORA_' : ''}CLAIM_${claimId}`,
         orderNumber,
         status: 'Returned',
         customerName: this.pickField(claim, ['customerName', 'customer.name', 'customer.fullName', 'buyerName']) || null,

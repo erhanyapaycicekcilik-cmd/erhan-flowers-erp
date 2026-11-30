@@ -218,7 +218,7 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
         : Array.isArray(obj.data) ? obj.data
         : Array.isArray(obj.claims) ? obj.claims : []) as Array<Record<string, unknown>>;
       // Durum alanı yoksa sorgulanan durumu yaz (ekranda doğru bölüme düşsün)
-      all.push(...list.map((c) => (status && !c.status ? { ...c, status } : c)));
+      all.push(...list.map((c) => (status ? { ...c, queriedStatus: status, ...(c.status ? {} : { status }) } : c)));
       const total = Number(obj.totalCount ?? obj.TotalCount ?? 0);
       if (list.length < limit || (total > 0 && offset + limit >= total)) break;
     }

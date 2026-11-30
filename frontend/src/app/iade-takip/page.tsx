@@ -82,7 +82,7 @@ const STATUS_TABS: { key: string; label: string; hint: string; match: (o: Return
     match: (o) => o.claimStatus === 'Bize ulaştı' || (!o.claimId && o.returnStatus === 'WAITING'),
   },
   {
-    key: 'PLATFORM', label: '↩️ İade Durumunda', hint: 'n11, Trendrum, Pazarama, İdefix: platformda iade durumundaki siparişler — paket gelince video çekin',
+    key: 'PLATFORM', label: '↩️ İade Durumunda', hint: 'Platform iade talebi olmayanlar: n11, Trendrum, Pazarama, İdefix iadeleri + teslim edilemeyip geri dönen kargolar — paket gelince video çekin',
     match: (o) => !o.claimId && !o.returnStatus,
   },
 ]
@@ -141,7 +141,13 @@ export default function IadeTakipPage() {
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    // Ekran açılınca platformlardan yeni iadeleri arka planda çek (son 5 dk'da çekildiyse sunucu atlar), sonra listeyi yenile
+    void api<{ skipped?: boolean }>('/returns/sync?days=30&auto=1', { method: 'POST' })
+      .then((r) => { if (!r?.skipped) void load() })
+      .catch(() => undefined)
+  }, [load])
 
   // Platformlardan (Trendyol Erhan + Flora) iade taleplerini çek
   async function syncReturns() {
@@ -171,6 +177,16 @@ export default function IadeTakipPage() {
   const statusCounts = STATUS_TABS.reduce<Record<string, number>>((acc, t) => { acc[t.key] = byPlatform.filter(t.match).length; return acc }, {})
   const visible = tab === 'ALL' ? byStatus : byStatus.filter((o) => platformKey(o) === tab)
   const activeTab = PLATFORM_TABS.find((t) => t.key === tab) ?? PLATFORM_TABS[0]
+  // Seçili bölüm boşsa iadesi olan ilk bölümü aç (iade var ama boş sekmede kalınmasın)
+  const autoPicked = useRef(false)
+  useEffect(() => {
+    if (autoPicked.current || searched || !orders.length) return
+    autoPicked.current = true
+    if (!statusCounts[statusTab]) {
+      const first = STATUS_TABS.find((t) => statusCounts[t.key] > 0)
+      if (first) setStatusTab(first.key)
+    }
+  }, [orders, searched, statusCounts, statusTab])
   const selected = visible.find((o) => o.id === selectedId) ?? null
   const replace = (o: ReturnOrder) => setOrders((prev) => prev.map((x) => (x.id === o.id ? o : x)))
 
