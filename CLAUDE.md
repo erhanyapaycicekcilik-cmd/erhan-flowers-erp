@@ -274,6 +274,7 @@ ssh -i "C:\Users\Erhan Flowers\.ssh\github_actions" root@77.42.122.169
 - Çoklu yükleme: `POST /sales/:id/proof-photos` (FilesInterceptor, max 10 dosya, field adı: `files`)
 - Arşiv arama: `GET /sales/proof-photos/archive?customerName=&saleNumber=&dateFrom=&dateTo=`
 - Fotoğraf çekilince sipariş READY statüsüne geçer → personel ekranında "Kargo Bekleniyor" bölümüne taşınır
+- **Büyük video parça parça** (11.2026): api.erhanflowers.com Cloudflare arkasında, ücretsiz planda **100 MB istek sınırı** → telefon videoları tek istekte reddediliyordu. Personel ekranı toplam > 80 MB ise 40 MB'lık parçalar: `POST /sales/proof-chunks/part` (multipart `uploadId`, `index`, `chunk`; `uploads/tmp-chunks/<uploadId>/`) → `POST /sales/proof-chunks/assemble` (`{uploadId,total,filename,orderId,web,photoType}`) birleştirip `saveProofPhotoAndMarkReady` / `saveWebOrderProofAndMarkReady`'ye verir. 1 günden eski yarım parçalar temizlenir. **Adlar bilerek `proof-upload/complete` değil**: aynı controller'da önce tanımlı `POST :id/complete` onu yutardı (`check-duplicate-routes.js` artık bu gölgelemeyi de yakalar)
 
 ### Stok Kartı Birleştirme
 - `POST /stock-cards/merge` — `{ sourceId, targetId }` — kaynak silinir, stok toplanır
