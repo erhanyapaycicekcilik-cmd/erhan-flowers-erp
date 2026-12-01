@@ -1341,6 +1341,8 @@ model RetailSale {
   remainingTotal        Decimal                   @default(0) @map("remaining_total") @db.Decimal(14, 2)
   customerNote          String?                   @map("customer_note")
   internalNote          String?                   @map("internal_note")
+  /// Teslimattan farklı fatura bilgisi: {companyTitle?, taxNumber?, taxOffice?, address, city?, district?}
+  invoiceInfo           Json?                     @map("invoice_info")
   eventKey              String                    @unique @map("event_key")
   platformOrderNumber   String?                   @map("platform_order_number")
   externalOrderId       String?                   @map("external_order_id")

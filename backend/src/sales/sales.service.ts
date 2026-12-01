@@ -575,6 +575,24 @@ export class SalesService {
     return this.prisma.$transaction(async (tx) => this.ensureAddress(tx, customerId, (payload ?? {}) as SaleAddressPayload, userId));
   }
 
+  /** Teslimattan farklı fatura bilgisi (adres ve/veya şirket). Boşsa null: fatura teslimat adresi + müşteri bilgisiyle kesilir */
+  private invoiceInfo(raw: unknown) {
+    if (!raw || typeof raw !== 'object') return null;
+    const r = raw as Record<string, unknown>;
+    const t = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 500) : null);
+    const info = {
+      companyTitle: t(r.companyTitle),
+      taxNumber: t(r.taxNumber)?.replace(/\D/g, '') || null,
+      taxOffice: t(r.taxOffice),
+      address: t(r.address),
+      city: t(r.city),
+      district: t(r.district),
+    };
+    if (info.taxNumber && ![10, 11].includes(info.taxNumber.length)) throw new BadRequestException('Vergi no 10, TC kimlik no 11 haneli olmalı.');
+    if (info.companyTitle && !info.taxNumber) throw new BadRequestException('Şirket faturası için vergi numarası zorunlu.');
+    return Object.values(info).some(Boolean) ? info : null;
+  }
+
   async createSale(payload: unknown, userId: number) {
     const body = (payload ?? {}) as Record<string, unknown>;
     const clientRequestId = this.text(body.clientRequestId);
@@ -620,6 +638,10 @@ export class SalesService {
         RETURNING id
       `;
       const saleId = saleRows[0].id;
+      const invoiceInfo = this.invoiceInfo(body.invoice);
+      if (invoiceInfo) {
+        await tx.$executeRaw`UPDATE retail_sales SET invoice_info = ${JSON.stringify(invoiceInfo)}::jsonb WHERE id = ${saleId}`;
+      }
       await this.addStatusHistory(tx, saleId, null, initialStatus, 'Satış oluşturuldu.', userId);
 
       for (const item of items) {

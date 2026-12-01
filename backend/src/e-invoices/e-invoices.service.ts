@@ -284,6 +284,8 @@ export class EInvoicesService {
       if (!sale) throw new NotFoundException('Satış bulunamadı.');
       if (sale.status === 'CANCELLED') throw new BadRequestException('Satış iptal edilmiş; fatura kesilemez.');
       const c = sale.customer;
+      // Satışa girilmiş ayrı fatura bilgisi (Telefon Siparişi Gir → Fatura Bilgileri) teslimat adresinin / müşteri kartının önüne geçer
+      const inv = (sale.invoiceInfo && typeof sale.invoiceInfo === 'object' ? sale.invoiceInfo : {}) as Record<string, string | null>;
       const invoiceType = c.isEInvoicePayer ? 'E_FATURA' : 'E_ARSIV';
       const lines = sale.items.map((i) => {
         const qty = Number(i.quantity);
@@ -304,14 +306,14 @@ export class EInvoicesService {
         orderDate: sale.orderDate ?? sale.createdAt,
         currency: sale.currency,
         buyer: {
-          name: c.companyTitle || c.displayName,
-          vknTckn: c.taxNumber || c.nationalId || null,
-          taxOffice: c.taxOffice,
+          name: inv.companyTitle || c.companyTitle || c.displayName,
+          vknTckn: inv.taxNumber || c.taxNumber || c.nationalId || null,
+          taxOffice: inv.taxNumber ? inv.taxOffice ?? null : c.taxOffice,
           email: c.email,
           phone: c.phone,
-          address: sale.address?.fullAddress ?? null,
-          city: sale.address?.city ?? null,
-          district: sale.address?.district ?? null,
+          address: inv.address || (sale.address?.fullAddress ?? null),
+          city: inv.address ? inv.city ?? null : sale.address?.city ?? null,
+          district: inv.address ? inv.district ?? null : sale.address?.district ?? null,
           postalCode: sale.address?.postalCode ?? null,
         },
         internetSale: null,
