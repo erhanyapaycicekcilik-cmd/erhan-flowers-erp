@@ -1543,6 +1543,7 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
         shopCategoryId: true,
         shopCategory: { select: { id: true, name: true } },
         trendyolSalePrice: true,
+        trendyolProductUrl: true,
         stockQuantity: true,
         status: true,
         catalogCategory: true,

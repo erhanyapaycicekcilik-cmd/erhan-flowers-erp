@@ -10,6 +10,7 @@ type Variant = {
   barcode: string
   currentModelCode?: string
   trendyolSalePrice?: string
+  trendyolProductUrl?: string
   images?: string[]
   productCostDraft?: { salePrice?: string; marketplaceSalePrice?: string }
   product?: { catalogCategory?: string | null; shopPrice?: string | null }
@@ -178,12 +179,30 @@ export default function UrunKartiPage() {
     debounceRef.current = setTimeout(() => load(val), 400)
   }
 
+  const [downloading, setDownloading] = useState(false)
+  const [linksOpen, setLinksOpen] = useState(false)
+
   async function handleDownload() {
     if (!cardRef.current || !selected) return
-    // html2canvas yoksa basit ekran yönlendirmesi
-    const url = selected.images?.[0] ? imageUrl(selected.images[0]) : null
-    alert(`Kartı indirmek için sayfayı yazdırın (Ctrl+P) veya ekran görüntüsü alın.\n\nÜrün: ${selected.productName}${url ? `\nGörsel: ${url}` : ''}`)
+    setDownloading(true)
+    try {
+      // @ts-ignore
+      const html2canvas = (await import('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js' as any)).default ?? (window as any).html2canvas
+      const canvas = await html2canvas(cardRef.current, { useCORS: true, scale: 2, backgroundColor: null })
+      const link = document.createElement('a')
+      link.download = `${selected.currentModelCode || selected.barcode || 'urun-karti'}.png`
+      link.href = canvas.toDataURL('image/png')
+      link.click()
+    } catch {
+      // Fallback: ekran görüntüsü yönlendirmesi
+      alert('İndirme için ekran görüntüsü alın (Android: Güç + Ses kısma).')
+    } finally {
+      setDownloading(false)
+    }
   }
+
+  const siteSlug = selected?.currentModelCode?.toLowerCase().replace(/[^a-z0-9]+/g, '-') ?? ''
+  const siteUrl = selected ? `https://www.erhanflowers.com/urun/${siteSlug}` : ''
 
   return (
     <AdminShell>
@@ -252,15 +271,80 @@ export default function UrunKartiPage() {
                 <div ref={cardRef}>
                   <ProductCard variant={selected} />
                 </div>
+
+                {/* İndir butonu */}
                 <button
                   onClick={handleDownload}
-                  className="mt-2 px-5 py-2 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-medium transition-colors"
+                  disabled={downloading}
+                  className="mt-1 w-[320px] py-2.5 rounded-lg bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
                 >
-                  Kaydet / Paylaş
+                  {downloading ? (
+                    <span className="animate-spin text-base">↻</span>
+                  ) : (
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                  )}
+                  {downloading ? 'İndiriliyor...' : 'İndir'}
                 </button>
-                <p className="text-xs text-gray-400 text-center max-w-xs">
-                  Kartı kaydetmek için sağ tık → &quot;Resmi farklı kaydet&quot; veya ekran görüntüsü alın.
-                </p>
+
+                {/* Açılır bağlantılar */}
+                <div className="w-[320px] rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+                  <button
+                    onClick={() => setLinksOpen(o => !o)}
+                    className="w-full flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-gray-800 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                  >
+                    <span>Bağlantılar & Konum</span>
+                    <svg className={`w-4 h-4 transition-transform ${linksOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+                  </button>
+
+                  {linksOpen && (
+                    <div className="divide-y divide-gray-100 dark:divide-gray-700">
+                      {/* Trendyol */}
+                      <a
+                        href={selected.trendyolProductUrl || `https://www.trendyol.com/sr?q=${encodeURIComponent(selected.productName)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-orange-50 dark:hover:bg-orange-900/20 transition-colors"
+                      >
+                        <span className="w-7 h-7 rounded-full bg-orange-100 flex items-center justify-center text-xs font-bold text-orange-600">T</span>
+                        <div>
+                          <div className="text-sm font-medium text-gray-800 dark:text-gray-100">Trendyol&apos;da Gör</div>
+                          <div className="text-xs text-gray-400">{selected.trendyolProductUrl ? 'Ürün sayfasına git' : 'Ürün araması'}</div>
+                        </div>
+                        <svg className="w-3.5 h-3.5 ml-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+                      </a>
+
+                      {/* Site */}
+                      <a
+                        href={siteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-green-50 dark:hover:bg-green-900/20 transition-colors"
+                      >
+                        <span className="w-7 h-7 rounded-full bg-green-100 flex items-center justify-center text-xs font-bold text-green-700">E</span>
+                        <div>
+                          <div className="text-sm font-medium text-gray-800 dark:text-gray-100">Sitede Gör</div>
+                          <div className="text-xs text-gray-400">erhanflowers.com</div>
+                        </div>
+                        <svg className="w-3.5 h-3.5 ml-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+                      </a>
+
+                      {/* Dükkan konumu */}
+                      <a
+                        href="https://www.google.com/maps/search/Erhan+Flowers+yapay+çiçek"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+                      >
+                        <span className="w-7 h-7 rounded-full bg-blue-100 flex items-center justify-center text-base">📍</span>
+                        <div>
+                          <div className="text-sm font-medium text-gray-800 dark:text-gray-100">Dükkan Konumu</div>
+                          <div className="text-xs text-gray-400">Google Maps&apos;te aç</div>
+                        </div>
+                        <svg className="w-3.5 h-3.5 ml-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+                      </a>
+                    </div>
+                  )}
+                </div>
               </>
             ) : (
               <div className="text-gray-400 text-sm py-12">Soldan ürün seçin</div>
