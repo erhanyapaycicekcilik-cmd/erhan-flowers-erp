@@ -330,7 +330,7 @@ export default function UrunKartiPage() {
 
                       {/* Dükkan konumu */}
                       <a
-                        href="https://www.google.com/maps/search/Erhan+Flowers+yapay+çiçek"
+                        href="https://maps.google.com/?q=Erhan+Flowers+Sar%C4%B1lar+Cumhuriyet+Caddesi+Manavgat+Antalya"
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-3 px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
