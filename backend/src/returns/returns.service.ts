@@ -11,8 +11,8 @@ export class ReturnsService {
   constructor(private readonly prisma: PrismaService, private readonly integrations: IntegrationsService) {}
 
   /** Platformlardan (şimdilik Trendyol Erhan + Flora) iade taleplerini hemen çek */
-  syncFromPlatforms(days = 30) {
-    return this.integrations.syncReturnClaims(days)
+  syncFromPlatforms(days = 30, auto = false) {
+    return this.integrations.syncReturnClaims(days, auto)
   }
 
   private readonly include = {
@@ -47,6 +47,15 @@ export class ReturnsService {
           OR: [
             { claimStatus: { in: ['Talep oluşturuldu', 'Bize ulaştı'] } },
             { claimId: null, returnStatus: 'WAITING' },
+            // Platform iade talebi olmayan iadeler: N11, Trendrum, Pazarama, İdefix (iade servisi yok) +
+            // Trendyol/HB'de teslim edilemeyip geri dönen veya durumu iade olan siparişler. Talebi olan (claimId) hariç: çift olmasın
+            {
+              claimId: null,
+              returnStatus: null,
+              updatedAt: { gte: new Date(Date.now() - 45 * 86400000) },
+              OR: [{ orderDate: null }, { orderDate: { gte: new Date(Date.now() - 90 * 86400000) } }],
+              AND: [{ OR: ['return', 'iade', 'claim', 'undeliver', 'refund', 'teslim edilemedi'].map((k) => ({ status: { contains: k, mode: 'insensitive' as const } })) }],
+            },
           ],
         }
     const [items, total] = await Promise.all([

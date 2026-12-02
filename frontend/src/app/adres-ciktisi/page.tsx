@@ -12,8 +12,9 @@ const SENDER_STORAGE_KEY = 'adres-ciktisi-gonderen';
 type LabelSize = '100x150' | 'A5' | 'A4';
 type PaymentType = 'PESIN' | 'ODEMELI';
 
-type Item = { name: string; qty: string; price: string; productId?: number; imageUrl?: string };
-type ProductHit = { id: number; name: string; imageUrl?: string | null; salePrice?: number | null; trendyolSalePrice?: number | null };
+type Item = { name: string; qty: string; price: string; productId?: number; variantId?: number | null; stockCardId?: number | null; imageUrl?: string };
+type ProductHit = { id: number; name?: string; productName?: string; variantId?: number | null; stockCardId?: number | null; imageUrl?: string | null; salePrice?: number | null; trendyolSalePrice?: number | null };
+const hitName = (hit: ProductHit) => hit.productName || hit.name || '';
 
 type Sender = {
   name: string;
@@ -160,6 +161,15 @@ export default function AddressPrintPage() {
   const [msg, setMsg] = useState<Msg>(null);
   const [isOwner, setIsOwner] = useState(false);
   const [note, setNote] = useState('');
+  // Fatura bilgileri (teslimat adresinden farklıysa / şirket faturası)
+  const [invDiffAddr, setInvDiffAddr] = useState(false);
+  const [invAddress, setInvAddress] = useState('');
+  const [invCity, setInvCity] = useState('');
+  const [invDistrict, setInvDistrict] = useState('');
+  const [invCorporate, setInvCorporate] = useState(false);
+  const [invCompany, setInvCompany] = useState('');
+  const [invTaxNo, setInvTaxNo] = useState('');
+  const [invTaxOffice, setInvTaxOffice] = useState('');
   const [cargo, setCargo] = useState('');
   const [payment, setPayment] = useState<PaymentType>('PESIN');
   const [codAmount, setCodAmount] = useState('');
@@ -266,8 +276,11 @@ export default function AddressPrintPage() {
   function pickProduct(index: number, hit: ProductHit) {
     const price = hit.salePrice ?? hit.trendyolSalePrice ?? 0;
     updateItem(index, {
-      name: hit.name,
+      name: hitName(hit),
       productId: hit.id,
+      // Stok düşümü için: varyant (reçete) ve/veya stok kartı
+      variantId: hit.variantId ?? (hit.id > 0 ? hit.id : null),
+      stockCardId: hit.stockCardId ?? null,
       imageUrl: hit.imageUrl ?? undefined,
       price: price > 0 ? String(price) : items[index].price,
     });
@@ -314,8 +327,14 @@ export default function AddressPrintPage() {
     if (onlyDigits(phone).length < 10) return 'Kayıt için geçerli bir telefon zorunlu.';
     if (!address.trim()) return 'Açık adres zorunlu.';
     if (nationalId && onlyDigits(nationalId).length !== 11) return 'TC kimlik no 11 haneli olmalı (bilinmiyorsa boş bırakın).';
+    if (invDiffAddr && !invAddress.trim()) return 'Fatura adresini yazın (veya "Fatura adresi farklı" işaretini kaldırın).';
+    if (invCorporate) {
+      if (!invCompany.trim()) return 'Şirket faturası için şirket ünvanı zorunlu.';
+      if (![10, 11].includes(onlyDigits(invTaxNo).length)) return 'Vergi no 10 haneli (şahıs şirketinde TC 11 haneli) olmalı.';
+      if (!invTaxOffice.trim()) return 'Şirket faturası için vergi dairesi zorunlu.';
+    }
     if (forInvoice) {
-      if (!city.trim() || !district.trim()) return 'Fatura için il ve ilçe zorunlu.';
+      if (invDiffAddr ? !invCity.trim() || !invDistrict.trim() : !city.trim() || !district.trim()) return 'Fatura için il ve ilçe zorunlu.';
       if (!filledItems.length) return 'Fatura için en az bir ürün girin.';
       const bad = filledItems.find((i) => !(Number(i.price.replace(',', '.')) > 0));
       if (bad) return `"${bad.name}" için birim fiyat girin.`;
@@ -334,6 +353,22 @@ export default function AddressPrintPage() {
       nationalId: onlyDigits(nationalId) || undefined,
       source: channel,
     };
+  }
+
+  /** Satışa yazılan fatura bilgisi; boşsa fatura teslimat adresi + alıcı adıyla kesilir */
+  function invoicePayload() {
+    const out: Record<string, string> = {};
+    if (invDiffAddr && invAddress.trim()) {
+      out.address = invAddress.trim();
+      if (invCity.trim()) out.city = invCity.trim();
+      if (invDistrict.trim()) out.district = invDistrict.trim();
+    }
+    if (invCorporate && invCompany.trim()) {
+      out.companyTitle = invCompany.trim();
+      out.taxNumber = onlyDigits(invTaxNo);
+      if (invTaxOffice.trim()) out.taxOffice = invTaxOffice.trim();
+    }
+    return Object.keys(out).length ? out : undefined;
   }
 
   function addressPayload() {
@@ -401,9 +436,13 @@ export default function AddressPrintPage() {
                   discountAmount: 0,
                   stockFulfillmentType: 'READY_STOCK',
                   ...(i.productId ? { productId: i.productId } : {}),
+                  // Backend stok düşümü variantId / stockCardId okur (productId'yi okumaz)
+                  variantId: i.variantId ?? null,
+                  stockCardId: i.stockCardId ?? null,
                 }))
               : [{ productName: 'Sipariş', quantity: 1, unitPrice: 0, discountAmount: 0, stockFulfillmentType: 'READY_STOCK' }],
             customerNote: note.trim() || undefined,
+            invoice: invoicePayload(),
           },
         });
         const saleNo = sale.saleNumber ?? `#${sale.id}`;
@@ -448,6 +487,7 @@ export default function AddressPrintPage() {
             stockFulfillmentType: 'READY_STOCK',
           })),
           customerNote: note.trim() || undefined,
+          invoice: invoicePayload(),
         },
       });
       await api(`/sales/${sale.id}/complete`, { method: 'POST', json: { force: true } });
@@ -486,6 +526,8 @@ export default function AddressPrintPage() {
     setCity('');
     setItems([{ name: '', qty: '1', price: '' }]);
     setNote('');
+    setInvDiffAddr(false); setInvAddress(''); setInvCity(''); setInvDistrict('');
+    setInvCorporate(false); setInvCompany(''); setInvTaxNo(''); setInvTaxOffice('');
     setCargo('');
     setPayment('PESIN');
     setCodAmount('');
@@ -673,7 +715,7 @@ export default function AddressPrintPage() {
                       className="input w-full"
                       value={item.name}
                       onChange={(e) => {
-                        updateItem(index, { name: e.target.value, productId: undefined, imageUrl: undefined });
+                        updateItem(index, { name: e.target.value, productId: undefined, variantId: undefined, stockCardId: undefined, imageUrl: undefined });
                         searchProducts(index, e.target.value);
                       }}
                       onFocus={() => { if ((productSuggestions[index]?.length ?? 0) > 0) setActiveProductSearch(index); }}
@@ -698,7 +740,7 @@ export default function AddressPrintPage() {
                             onMouseDown={() => pickProduct(index, hit)}
                           >
                             {hit.imageUrl && <img src={hit.imageUrl} alt="" className="h-8 w-8 flex-none rounded object-cover" />}
-                            <span className="flex-1 truncate">{hit.name}</span>
+                            <span className="flex-1 truncate">{hitName(hit)}</span>
                             {(hit.salePrice ?? hit.trendyolSalePrice ?? 0) > 0 && (
                               <span className="flex-none text-slate-500">₺{hit.salePrice ?? hit.trendyolSalePrice}</span>
                             )}
@@ -753,6 +795,46 @@ export default function AddressPrintPage() {
             </label>
           </Card>
 
+          <Card title="Fatura Bilgileri">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input type="checkbox" checked={invDiffAddr} onChange={(e) => setInvDiffAddr(e.target.checked)} />
+              Fatura adresi teslimat adresinden farklı
+            </label>
+            {invDiffAddr && (
+              <>
+                <Field label="Fatura Adresi *">
+                  <textarea className="input min-h-[72px]" value={invAddress} onChange={(e) => setInvAddress(e.target.value)} placeholder="Faturada yazacak adres: mahalle, cadde/sokak, no" />
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Fatura İlçe"><input className="input" value={invDistrict} onChange={(e) => setInvDistrict(e.target.value)} /></Field>
+                  <Field label="Fatura İl"><input className="input" value={invCity} onChange={(e) => setInvCity(e.target.value)} /></Field>
+                </div>
+              </>
+            )}
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input type="checkbox" checked={invCorporate} onChange={(e) => setInvCorporate(e.target.checked)} />
+              Şirket adına fatura (kurumsal)
+            </label>
+            {invCorporate && (
+              <>
+                <Field label="Şirket Ünvanı *">
+                  <input className="input" value={invCompany} onChange={(e) => setInvCompany(e.target.value)} placeholder="ABC Ticaret Ltd. Şti." />
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Vergi No / TC *">
+                    <input className="input" value={invTaxNo} onChange={(e) => setInvTaxNo(onlyDigits(e.target.value).slice(0, 11))} inputMode="numeric" placeholder="10 hane" />
+                  </Field>
+                  <Field label="Vergi Dairesi *">
+                    <input className="input" value={invTaxOffice} onChange={(e) => setInvTaxOffice(e.target.value)} placeholder="Manavgat" />
+                  </Field>
+                </div>
+              </>
+            )}
+            <p className="text-xs text-slate-500">
+              İşaretlemezseniz fatura alıcının adı ve teslimat adresiyle kesilir. Şirket e-Fatura mükellefiyse fatura buradan kesilemez, e-Faturam portalından kesilir.
+            </p>
+          </Card>
+
           <Card title="Satış + e-Arşiv Fatura">
             <div className="grid grid-cols-2 gap-3">
               <Field label="Satış Kanalı">
@@ -776,7 +858,7 @@ export default function AddressPrintPage() {
               {busy === 'invoice' ? 'İşleniyor…' : isOwner ? 'Satışı Kaydet + Fatura Kes' : 'Satışı Kaydet (Faturaya Gönder)'}
             </button>
             <p className="text-xs text-slate-500">
-              Müşteri ve adres bu bilgilerle kaydedilir, satış oluşturulur ve e-Arşiv fatura bu ad/TC/adresle kesilir. Ürünler serbest yazıldığı için stok düşmez — stoktan satış için Hızlı Satış’ı kullanın.
+              Müşteri ve adres bu bilgilerle kaydedilir, satış oluşturulur ve e-Arşiv fatura bu ad/TC/adresle (Fatura Bilgileri doluysa onunla) kesilir. Ürünler serbest yazıldığı için stok düşmez — stoktan satış için Hızlı Satış’ı kullanın.
             </p>
           </Card>
 

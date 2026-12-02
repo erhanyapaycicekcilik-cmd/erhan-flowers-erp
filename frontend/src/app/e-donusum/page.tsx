@@ -40,6 +40,7 @@ type PendingRow = {
   date: string;
   lastError: string | null;
   attempts: number;
+  notDelivered?: boolean;
 };
 
 type InvoiceRow = {
@@ -363,7 +364,8 @@ export default function EDonusumPage() {
                 disabled={!canIssue || !isProd || !pending.length || busy !== null}
                 title={!canIssue ? 'Entegrasyon aktif değil' : !isProd ? 'Test ortamında tek tek deneyin' : undefined}
                 onClick={() => run('all', async () => {
-                  if (!confirm(`${pending.length} satış için fatura kesilsin mi?`)) return;
+                  const ready = pending.filter((p) => !p.notDelivered).length;
+                  if (!confirm(`${ready} satış için fatura kesilsin mi?${ready < pending.length ? ` (Teslim edilmemiş ${pending.length - ready} satış hariç)` : ''}`)) return;
                   const r = await api<{ issued: number; failed: number }>('/e-invoices/issue', { method: 'POST', json: { all: true, days } });
                   await Promise.all([loadPending(), loadInvoices()]);
                   return issueResult(r);
@@ -395,6 +397,7 @@ export default function EDonusumPage() {
                       <td className="px-3 py-2"><ChannelBadge channel={r.channel} /></td>
                       <td className="px-3 py-2">
                         {r.customerName}
+                        {r.notDelivered && <div className="mt-1 text-xs font-semibold text-amber-700">Henüz teslim edilmedi — tek tek kesebilirsiniz (toplu/otomatik kesime girmez)</div>}
                         {r.lastError && <div className="mt-1 max-w-md text-xs text-red-600">Son deneme hatası: {r.lastError}</div>}
                       </td>
                       <td className="px-3 py-2">

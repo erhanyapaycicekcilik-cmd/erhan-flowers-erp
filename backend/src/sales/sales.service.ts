@@ -3,10 +3,14 @@ import { Cron } from '@nestjs/schedule';
 import { FinanceDirection, FinanceTransactionType, Prisma } from '../generated/prisma-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from '../products/products.service';
+import { deductWebOrderStock } from '../common/web-order-stock';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { existsSync, unlinkSync, renameSync } from 'fs';
 import { join, extname } from 'path';
+
+// Bu kanalların stoğu pazaryeri sipariş senkronunda düşer; satış ekranından tekrar düşülmez
+const MARKETPLACE_SALE_CHANNELS = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'AMAZON'];
 
 const execFileAsync = promisify(execFile);
 
@@ -575,6 +579,24 @@ export class SalesService {
     return this.prisma.$transaction(async (tx) => this.ensureAddress(tx, customerId, (payload ?? {}) as SaleAddressPayload, userId));
   }
 
+  /** Teslimattan farklı fatura bilgisi (adres ve/veya şirket). Boşsa null: fatura teslimat adresi + müşteri bilgisiyle kesilir */
+  private invoiceInfo(raw: unknown) {
+    if (!raw || typeof raw !== 'object') return null;
+    const r = raw as Record<string, unknown>;
+    const t = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 500) : null);
+    const info = {
+      companyTitle: t(r.companyTitle),
+      taxNumber: t(r.taxNumber)?.replace(/\D/g, '') || null,
+      taxOffice: t(r.taxOffice),
+      address: t(r.address),
+      city: t(r.city),
+      district: t(r.district),
+    };
+    if (info.taxNumber && ![10, 11].includes(info.taxNumber.length)) throw new BadRequestException('Vergi no 10, TC kimlik no 11 haneli olmalı.');
+    if (info.companyTitle && !info.taxNumber) throw new BadRequestException('Şirket faturası için vergi numarası zorunlu.');
+    return Object.values(info).some(Boolean) ? info : null;
+  }
+
   async createSale(payload: unknown, userId: number) {
     const body = (payload ?? {}) as Record<string, unknown>;
     const clientRequestId = this.text(body.clientRequestId);
@@ -620,6 +642,10 @@ export class SalesService {
         RETURNING id
       `;
       const saleId = saleRows[0].id;
+      const invoiceInfo = this.invoiceInfo(body.invoice);
+      if (invoiceInfo) {
+        await tx.$executeRaw`UPDATE retail_sales SET invoice_info = ${JSON.stringify(invoiceInfo)}::jsonb WHERE id = ${saleId}`;
+      }
       await this.addStatusHistory(tx, saleId, null, initialStatus, 'Satış oluşturuldu.', userId);
 
       for (const item of items) {
@@ -692,7 +718,7 @@ export class SalesService {
       }
 
       await this.ensureReadyStock(tx, id, items, userId, opts.force);
-      await this.deductRecipeStock(tx, id, items, userId);
+      affectedStockCardIds.push(...(await this.deductRecipeStock(tx, id, items, userId, !!opts.force)));
       await this.createFinanceForPayments(tx, id, payments, userId);
 
       await tx.$executeRaw`
@@ -718,7 +744,7 @@ export class SalesService {
     const body = (payload ?? {}) as Record<string, unknown>;
     const nextStatus = this.saleStatus(body.status);
     const note = this.text(body.note) || 'Durum güncellendi.';
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM retail_sales WHERE id = ${id} FOR UPDATE`;
       const sale = await this.getSaleWithTx(tx, id);
       const oldStatus = String(sale.status);
@@ -738,6 +764,13 @@ export class SalesService {
       await this.addStatusHistory(tx, id, oldStatus, nextStatus, note, userId);
       return this.getSaleWithTx(tx, id);
     });
+    // Telefon/WhatsApp/dükkan siparişi hazırlandı/yola çıktı/teslim edildi → stok düşer (bir kez)
+    if (['READY', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(nextStatus)) {
+      await this.deductSaleStockOnReady(id, userId).catch((err) =>
+        this.logger.warn(`Satış #${id} stok düşümü hatası: ${String(err)}`),
+      );
+    }
+    return result;
   }
 
   async saveProofPhotoAndMarkReady(id: number, file: { filename: string; path?: string }, userId: number, photoType = 'BARCODE') {
@@ -754,8 +787,8 @@ export class SalesService {
     // Retail sale statüsünü READY yap
     const alreadyReady = exists[0].status === 'READY' || exists[0].status === 'COMPLETED';
     if (!alreadyReady) {
+      // updateStatus READY olunca stoğu da düşer (deductSaleStockOnReady)
       await this.updateStatus(id, { status: 'READY', note: 'Ürün hazırlandı — fotoğraf yüklendi.' }, userId);
-      await this.deductSaleStockOnReady(id, userId);
     }
     return { uploaded: true, photoType: safeType, readyTriggered: !alreadyReady };
   }
@@ -777,6 +810,13 @@ export class SalesService {
         UPDATE web_orders SET status = 'READY'::"WebOrderStatus", updated_at = NOW()
         WHERE id = ${webOrderId} AND status IN ('PENDING', 'CONFIRMED', 'PREPARING')
       `;
+    }
+    // Hazırlanan web siparişinin stoğu düşer (bir kez; zaten düşülmüşse bir şey yapmaz)
+    try {
+      const affected = await deductWebOrderStock(this.prisma, webOrderId, userId);
+      if (affected.length) this.products.broadcastStockCardUpdate(affected).catch(() => {});
+    } catch (err) {
+      this.logger.warn(`Web siparişi #${webOrderId} stok düşümü hatası: ${String(err)}`);
     }
     return { uploaded: true, photoType: safeType, readyTriggered };
   }
@@ -825,10 +865,20 @@ export class SalesService {
     }
   }
 
+  /**
+   * Sipariş hazırlanınca (READY / yola çıktı / teslim) stoğu düşer — telefon, WhatsApp, dükkan siparişleri.
+   * Reçeteli ürün (maliyet reçetesi) → reçetedeki stok kartları; reçetesiz → kalemin stok kartı.
+   * Her satır event_key ile bir kez düşer; sonradan "Tamamla" denirse tekrar düşmez. Stok eksiye düşebilir.
+   * Pazaryeri kanalları hariç (onların stoğu sipariş senkronunda düşer).
+   */
   private async deductSaleStockOnReady(saleId: number, userId: number) {
     const affectedIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM retail_sales WHERE id = ${saleId} FOR UPDATE`;
+      const head = await tx.$queryRaw<Array<{ channel: string; status: string }>>`
+        SELECT channel::text AS channel, status::text AS status FROM retail_sales WHERE id = ${saleId}
+      `;
+      if (!head[0] || head[0].status === 'CANCELLED' || MARKETPLACE_SALE_CHANNELS.includes(head[0].channel)) return;
       const items = await tx.$queryRaw<Array<Record<string, unknown>>>`
         SELECT id, stock_card_id, variant_id, quantity, stock_fulfillment_type, product_name_snapshot
         FROM retail_sale_items WHERE sale_id = ${saleId}
@@ -837,6 +887,8 @@ export class SalesService {
         if (item.stock_fulfillment_type !== 'READY_STOCK') continue;
         const stockCardId = item.stock_card_id ? Number(item.stock_card_id) : null;
         if (!stockCardId) continue;
+        // Reçeteli üründe stok reçeteden düşer (aşağıda); kalemin kartından ayrıca düşülmez
+        if (await this.recipeVariantId(tx, item)) continue;
         const itemId = Number(item.id);
         const quantity = Number(item.quantity);
         const eventKey = `SALE_STOCK_OUT:${saleId}:${itemId}`;
@@ -862,10 +914,44 @@ export class SalesService {
         `;
         affectedIds.push(stockCardId);
       }
+      // Eski sürümde kalemin kartından zaten düşülmüş kalemlere reçeteden ikinci kez düşme
+      const recipeItems: Array<Record<string, unknown>> = [];
+      for (const item of items) {
+        const done = await tx.$queryRaw<Array<{ id: number }>>`
+          SELECT id FROM stock_movements WHERE event_key = ${`SALE_STOCK_OUT:${saleId}:${Number(item.id)}`} LIMIT 1
+        `;
+        if (done.length === 0) recipeItems.push(item);
+      }
+      affectedIds.push(...(await this.deductRecipeStock(tx, saleId, recipeItems, userId, true)));
     });
     if (affectedIds.length > 0) {
-      this.products.broadcastStockCardUpdate(affectedIds).catch(() => {});
+      this.products.broadcastStockCardUpdate([...new Set(affectedIds)]).catch(() => {});
     }
+  }
+
+  /** Kalemin maliyet reçetesi (stok kartlı satırı olan) varsa varyant id'si; yoksa null. */
+  private async recipeVariantId(tx: Prisma.TransactionClient, item: Record<string, unknown>): Promise<number | null> {
+    let variantId = item.variant_id ? Number(item.variant_id) : null;
+    if (!variantId && item.stock_card_id) {
+      const sc = await tx.stockCard.findUnique({
+        where: { id: Number(item.stock_card_id) },
+        select: { barcode: true, sku: true, oldModelCode: true },
+      });
+      const codes = sc ? ([sc.barcode, sc.sku, sc.oldModelCode].filter(Boolean) as string[]) : [];
+      if (codes.length > 0) {
+        const v = await tx.trendyolProductVariant.findFirst({ where: { barcode: { in: codes } }, select: { id: true } });
+        variantId = v?.id ?? null;
+      }
+    }
+    if (!variantId) return null;
+    const draft = await tx.productCostDraft.findUnique({
+      where: { variantId },
+      select: {
+        items: { where: { stockCardId: { not: null }, quantity: { gt: 0 } }, select: { id: true }, take: 1 },
+        pots: { where: { stockCardId: { not: null }, quantity: { gt: 0 } }, select: { id: true }, take: 1 },
+      },
+    });
+    return draft && (draft.items.length > 0 || draft.pots.length > 0) ? variantId : null;
   }
 
   /**
@@ -1319,7 +1405,14 @@ export class SalesService {
       const itemId = Number(item.id);
       const stockCardId = item.stock_card_id ? Number(item.stock_card_id) : null;
       const variantId = item.variant_id ? Number(item.variant_id) : null;
+      // Reçeteli ürün: stok deductRecipeStock ile reçeteden düşer, kalemin kartından ikinci kez düşülmez
+      if ((stockCardId || variantId) && (await this.recipeVariantId(tx, item))) continue;
       if (stockCardId) {
+        // Sipariş hazırlanınca (READY) zaten düşüldüyse tekrar düşme
+        const already = await tx.$queryRaw<Array<{ id: number }>>`
+          SELECT id FROM stock_movements WHERE event_key = ${`SALE_STOCK_OUT:${saleId}:${itemId}`} LIMIT 1
+        `;
+        if (already.length > 0) continue;
         await tx.$queryRaw`SELECT id FROM stock_cards WHERE id = ${stockCardId} FOR UPDATE`;
         const cards = await tx.$queryRaw<Array<Record<string, unknown>>>`SELECT stock_quantity AS "stockQuantity", unit FROM stock_cards WHERE id = ${stockCardId}`;
         const previousStock = Number(cards[0]?.stockQuantity ?? 0);
@@ -1380,7 +1473,8 @@ export class SalesService {
     }
   }
 
-  private async deductRecipeStock(tx: Prisma.TransactionClient, saleId: number, items: Array<Record<string, unknown>>, userId: number) {
+  private async deductRecipeStock(tx: Prisma.TransactionClient, saleId: number, items: Array<Record<string, unknown>>, userId: number, allowNegative = false): Promise<number[]> {
+    const affected: number[] = [];
     for (const item of items) {
       let variantId = item.variant_id ? Number(item.variant_id) : null;
       const saleItemId = Number(item.id);
@@ -1432,7 +1526,7 @@ export class SalesService {
 
         const previousStock = Number(stockCard.stockQuantity);
         const nextStock = previousStock - row.quantity;
-        if (nextStock < 0) {
+        if (nextStock < 0 && !allowNegative) {
           throw new BadRequestException(`${stockCard.name} için reçete stoku yetersiz. Eksik: ${this.quantityText(Math.abs(nextStock))} ${row.unit}`);
         }
 
@@ -1471,8 +1565,10 @@ export class SalesService {
             createdById: userId,
           },
         });
+        affected.push(row.stockCardId);
       }
     }
+    return affected;
   }
 
   private async createFinanceForPayments(tx: Prisma.TransactionClient, saleId: number, payments: Array<Record<string, unknown>>, userId: number) {

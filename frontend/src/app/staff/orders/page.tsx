@@ -70,7 +70,7 @@ const STATUS_TABS = [
   { key: 'all', label: 'Tümü', statuses: [] },
   { key: 'new', label: 'Yeni', statuses: ['CONFIRMED'] },
   { key: 'preparing', label: 'İşleme Alınan', statuses: ['PREPARING', 'IN_PRODUCTION'] },
-  { key: 'shipped', label: 'Kargoda', statuses: SHIPPED_STATUSES },
+  { key: 'shipped', label: 'Kargoya Verildi', statuses: SHIPPED_STATUSES },
 ];
 
 const CATEGORIES = [
@@ -500,7 +500,7 @@ export default function StaffOrdersPage() {
 
         {/* İstatistik */}
         <div className="text-sm text-slate-500">
-          {search ? `${allSearchResults.length} sipariş bulundu` : `${filtered.length} ${showingShipped ? 'kargodaki' : 'aktif'} sipariş gösteriliyor`}
+          {search ? `${allSearchResults.length} sipariş bulundu` : `${filtered.length} ${showingShipped ? 'kargoya verilmiş' : 'aktif'} sipariş gösteriliyor`}
         </div>
 
         {/* Arama sonuçları — tüm siparişlerde */}
@@ -569,7 +569,7 @@ export default function StaffOrdersPage() {
         <div className="w-px h-8 bg-slate-200" />
         <button onClick={() => setStatusTab('shipped')} className="flex flex-col items-center">
           <span className="text-lg font-black text-violet-600">{shippedOrders.length}</span>
-          <span className="text-[10px] text-slate-500 font-semibold">Kargoda</span>
+          <span className="text-[10px] text-slate-500 font-semibold">Kargoya Verildi</span>
         </button>
         <div className="w-px h-8 bg-slate-200" />
         <button onClick={() => void load()} className="flex flex-col items-center text-slate-500 active:text-indigo-600">
@@ -582,7 +582,7 @@ export default function StaffOrdersPage() {
 }
 
 function staffStatusLabel(status: string) {
-  return ({ PAYMENT_PENDING: 'Ödeme Bekliyor', CONFIRMED: 'Yeni', PREPARING: 'İşleme Alındı', IN_PRODUCTION: 'İşleme Alındı', READY: 'Hazır', OUT_FOR_DELIVERY: '🚚 Kargoda', SHIPPED: '🚚 Kargoda', DELIVERED: 'Teslim Edildi' } as Record<string, string>)[status] ?? status;
+  return ({ PAYMENT_PENDING: 'Ödeme Bekliyor', CONFIRMED: 'Yeni', PREPARING: 'İşleme Alındı', IN_PRODUCTION: 'İşleme Alındı', READY: 'Hazır', OUT_FOR_DELIVERY: '🚚 Kargoya Verildi', SHIPPED: '🚚 Kargoya Verildi', DELIVERED: 'Teslim Edildi' } as Record<string, string>)[status] ?? status;
 }
 
 function itemImageSrc(item: OrderItem): string | null {
@@ -705,7 +705,84 @@ function OrderCard({ order, onStatusChange, readySection, shippedSection, catego
     }
   }
 
-  function uploadProofFiles(files: File[]): Promise<void> {
+  // Tek istekle gönderilebilecek en büyük toplam boyut (Cloudflare 100 MB istek sınırı, pay bırakıldı)
+  const SINGLE_UPLOAD_MAX = 80 * 1024 * 1024;
+  const CHUNK_SIZE = 40 * 1024 * 1024;
+
+  function postForm(url: string, form: FormData, onProgress?: (loaded: number) => void): Promise<void> {
+    const token = getStoredToken();
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      xhr.withCredentials = true;
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && onProgress) onProgress(ev.loaded); };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve();
+        let msg = `Sunucu hatası (${xhr.status})`;
+        if (xhr.status === 413) msg = 'Dosya sunucu sınırını aştı.';
+        else if (xhr.status === 401) msg = 'Oturum süresi dolmuş, tekrar giriş yapın.';
+        else {
+          try { const body = JSON.parse(xhr.responseText); if (body?.message) msg = String(body.message); } catch { /* yoksay */ }
+        }
+        reject(new Error(msg));
+      };
+      xhr.onerror = () => reject(new Error('Bağlantı koptu. İnternet bağlantısını kontrol edin.'));
+      xhr.ontimeout = () => reject(new Error('Yükleme zaman aşımına uğradı.'));
+      xhr.send(form);
+    });
+  }
+
+  function postJson(url: string, json: unknown): Promise<void> {
+    return api(url.replace(apiBaseUrl, ''), { method: 'POST', json }).then(() => undefined);
+  }
+
+  // Büyük video: 40 MB'lık parçalar → sunucuda birleştirilir (tek istekte 100 MB üstü Cloudflare'de reddediliyordu)
+  async function uploadChunked(file: File, doneBytes: number, totalBytes: number) {
+    const uploadId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const total = Math.ceil(file.size / CHUNK_SIZE);
+    for (let i = 0; i < total; i++) {
+      const part = file.slice(i * CHUNK_SIZE, Math.min(file.size, (i + 1) * CHUNK_SIZE));
+      const form = new FormData();
+      form.append('uploadId', uploadId);
+      form.append('index', String(i));
+      form.append('chunk', part, `${file.name}.part${i}`);
+      // Parça hata verirse 2 kez daha dene (zayıf mobil bağlantı)
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await postForm(`${apiBaseUrl}/sales/proof-chunks/part`, form, (loaded) => {
+            setUploadPct(Math.min(99, Math.round(((doneBytes + i * CHUNK_SIZE + loaded) / totalBytes) * 100)));
+          });
+          break;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+        }
+      }
+    }
+    await postJson(`${apiBaseUrl}/sales/proof-chunks/assemble`, {
+      uploadId, total, filename: file.name, orderId: order.id, web: isWebOrder, photoType: 'PACKAGE',
+    });
+  }
+
+  async function uploadProofFiles(files: File[]): Promise<void> {
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes > SINGLE_UPLOAD_MAX) {
+      let done = 0;
+      for (const f of files) {
+        if (f.size > SINGLE_UPLOAD_MAX) {
+          await uploadChunked(f, done, totalBytes);
+        } else {
+          await uploadSingle([f]);
+        }
+        done += f.size;
+        setUploadPct(Math.round((done / totalBytes) * 100));
+      }
+      return;
+    }
+    return uploadSingle(files);
+  }
+
+  function uploadSingle(files: File[]): Promise<void> {
     const form = new FormData();
     files.forEach((f) => form.append('files', f));
     const url = isWebOrder
@@ -723,7 +800,7 @@ function OrderCard({ order, onStatusChange, readySection, shippedSection, catego
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) return resolve();
         let msg = `Sunucu hatası (${xhr.status})`;
-        if (xhr.status === 413) msg = 'Video çok büyük (en fazla 200 MB). Daha kısa çekin.';
+        if (xhr.status === 413) msg = 'Video sunucu sınırını aştı; tekrar deneyin (büyük videolar parça parça gönderilir).';
         else if (xhr.status === 401) msg = 'Oturum süresi dolmuş, tekrar giriş yapın.';
         else {
           try { const body = JSON.parse(xhr.responseText); if (body?.message) msg = String(body.message); } catch { /* yoksay */ }

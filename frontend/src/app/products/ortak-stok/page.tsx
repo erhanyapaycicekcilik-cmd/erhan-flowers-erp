@@ -1,16 +1,17 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Layers, RefreshCw, Send } from 'lucide-react';
+import { ImageOff, Layers, RefreshCw, Send } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
-import { api } from '@/lib/api';
+import { api, apiFileUrl } from '@/lib/api';
 
 type Mode = 'OFF' | 'PREVIEW' | 'ON';
-type Card = { id: number; name: string; stock: number; need: number };
+type Card = { id: number; name: string; stock: number; need: number; imageUrl?: string | null };
 type Row = {
   variantId: number;
   store: 'ERHAN' | 'FLORA' | string;
   productName: string;
+  imageUrl?: string | null;
   barcode: string;
   modelCode: string | null;
   currentStock: number;
@@ -31,6 +32,18 @@ type Preview = {
 
 const MODE_LABEL: Record<Mode, string> = { OFF: 'Kapalı', PREVIEW: 'Önizleme (gönderme yok)', ON: 'Açık (pazaryerine gönder)' };
 const STORE_LABEL: Record<string, string> = { ERHAN: 'Erhan Flowers', FLORA: 'Flora Yapay Çiçek' };
+const imgSrc = (path?: string | null) => (!path ? '' : /^https?:\/\//i.test(path) ? path : apiFileUrl(path));
+
+function Thumb({ src, alt, size = 'h-12 w-12' }: { src?: string | null; alt: string; size?: string }) {
+  const [failed, setFailed] = useState(false);
+  const url = imgSrc(src);
+  if (!url || failed) {
+    return <div className={`${size} flex shrink-0 items-center justify-center rounded-md border border-line bg-slate-50 text-slate-300`}><ImageOff size={16} /></div>;
+  }
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={url} alt={alt} loading="lazy" onError={() => setFailed(true)} className={`${size} shrink-0 rounded-md border border-line bg-white object-cover`} />;
+}
+
 const num = (v: number) => Number(v || 0).toLocaleString('tr-TR', { maximumFractionDigits: 2 });
 
 export default function SharedStockPage() {
@@ -201,8 +214,13 @@ export default function SharedStockPage() {
                     <span className={`rounded px-2 py-0.5 text-xs ${r.store === 'FLORA' ? 'bg-pink-50 text-pink-800' : 'bg-green-50 text-green-800'}`}>{STORE_LABEL[r.store] ?? r.store}</span>
                   </td>
                   <td className="p-2">
-                    <p className="font-medium">{r.productName}</p>
-                    <p className="text-xs text-slate-500">{r.modelCode ?? '—'} · {r.barcode}</p>
+                    <div className="flex items-start gap-2">
+                      <Thumb src={r.imageUrl} alt={r.productName} size="h-14 w-14" />
+                      <div className="min-w-0">
+                        <p className="font-medium">{r.productName}</p>
+                        <p className="text-xs text-slate-500">{r.modelCode ?? '—'} · {r.barcode}</p>
+                      </div>
+                    </div>
                   </td>
                   <td className="p-2 text-right">{r.currentStock}</td>
                   <td className="p-2 text-right">{r.capacity}</td>
@@ -210,12 +228,19 @@ export default function SharedStockPage() {
                     {r.listed}{r.change !== 0 && <span className="ml-1 text-xs">({r.change > 0 ? '+' : ''}{r.change})</span>}
                   </td>
                   <td className="p-2">
-                    <p>{r.limitingCard.name}</p>
-                    <p className="text-xs text-slate-500">stok {num(r.limitingCard.stock)} · ürün başına {num(r.limitingCard.need)}</p>
+                    <div className="flex items-start gap-2">
+                      <Thumb src={r.limitingCard.imageUrl} alt={r.limitingCard.name} size="h-10 w-10" />
+                      <div className="min-w-0">
+                        <p>{r.limitingCard.name}</p>
+                        <p className="text-xs text-slate-500">stok {num(r.limitingCard.stock)} · ürün başına {num(r.limitingCard.need)}</p>
+                      </div>
+                    </div>
                     {r.components.length > 1 && (
                       <details className="text-xs text-slate-500">
                         <summary className="cursor-pointer">Tüm malzemeler ({r.components.length})</summary>
-                        <ul className="list-disc pl-4">{r.components.map((c) => <li key={c.id}>{c.name}: stok {num(c.stock)} / {num(c.need)}</li>)}</ul>
+                        <ul className="mt-1 space-y-1">{r.components.map((c) => (
+                          <li key={c.id} className="flex items-center gap-2"><Thumb src={c.imageUrl} alt={c.name} size="h-8 w-8" /><span>{c.name}: stok {num(c.stock)} / {num(c.need)}</span></li>
+                        ))}</ul>
                       </details>
                     )}
                   </td>

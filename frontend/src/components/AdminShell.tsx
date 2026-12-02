@@ -96,6 +96,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/adres-ciktisi', label: 'Telefon Siparişi Gir · Adres', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/staff/photo-archive', label: 'Fotoğraf Arşivi', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/iade-takip', label: 'İadeler (video)', icon: ShoppingCart, roles: ['STAFF'] },
+      { href: '/iade-takip', label: 'İadeler (tüm platformlar)', icon: ShoppingCart, roles: ['OWNER', 'MANAGER'] },
       { href: '/sales', label: 'Satış Merkezi', icon: ShoppingCart, roles: OWNER_MANAGER, enabled: process.env.NEXT_PUBLIC_ENABLE_SALES_CENTER === 'true' },
       { href: '/crm', label: 'CRM', icon: Users, roles: OWNER_MANAGER },
       { href: '/musteri-sorulari', label: 'Müşteri Soruları', icon: MessageSquare, roles: OWNER_MANAGER },
@@ -587,7 +588,7 @@ export function AdminShell({ title, children }: { title: string; children: React
           <div className="mb-5">
             <h1 className="text-xl font-bold text-ink">{title}</h1>
           </div>
-          {user?.role === 'OWNER' && <PaymentAlertBanner />}
+          {user?.role === 'OWNER' && !pathname?.startsWith('/staff') && <PaymentAlertBanner />}
           {children}
         </main>
       </div>
@@ -597,7 +598,7 @@ export function AdminShell({ title, children }: { title: string; children: React
         <MobileTopBar title={title} user={user} />
 
         <main className="px-4 py-4 pb-24">
-          {user?.role === 'OWNER' && <PaymentAlertBanner />}
+          {user?.role === 'OWNER' && !pathname?.startsWith('/staff') && <PaymentAlertBanner />}
           {children}
         </main>
 

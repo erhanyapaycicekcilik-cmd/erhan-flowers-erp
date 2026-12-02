@@ -21,6 +21,8 @@ export type PendingInvoiceRow = {
   date: Date;
   lastError: string | null;
   attempts: number;
+  /** Telefon/dükkan satışı henüz teslim edilmedi: listede görünür, elle kesilebilir; otomatik / "Hepsini Faturala" kesmez */
+  notDelivered?: boolean;
 };
 
 const SETTINGS_KEY = 'einvoice_settings';
@@ -154,13 +156,14 @@ export class EInvoicesService {
       this.prisma.retailSale.findMany({
         where: {
           channel: { in: OWN_CHANNELS },
-          status: { in: this.retailStatuses(settings.issueOn) },
+          // Teslim edilmemiş (onaylı / hazırlanıyor…) satışlar da listelenir: Telefon Siparişi Gir'den kaydedilen müşteri faturaya düşsün
+          status: { notIn: ['DRAFT', 'CANCELLED'] },
           invoiceStatus: 'WAITING',
           grandTotal: { gt: 0 },
           OR: [{ completedAt: { gte: since } }, { completedAt: null, createdAt: { gte: since } }],
         },
         select: {
-          id: true, saleNumber: true, channel: true, grandTotal: true, completedAt: true, createdAt: true,
+          id: true, saleNumber: true, channel: true, grandTotal: true, completedAt: true, createdAt: true, status: true,
           customer: { select: { displayName: true, companyTitle: true, isEInvoicePayer: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -198,6 +201,7 @@ export class EInvoicesService {
     const skipped = new Set(existing.filter((e) => e.status === 'SKIPPED').map((e) => `${e.sourceType}:${e.sourceId}`));
     const rows: PendingInvoiceRow[] = [];
 
+    const deliveredRetail: string[] = this.retailStatuses(settings.issueOn);
     for (const s of sales) {
       if (skipped.has(`RETAIL_SALE:${s.id}`)) continue;
       const inv = byKey.get(`RETAIL_SALE:${s.id}`);
@@ -213,6 +217,7 @@ export class EInvoicesService {
         date: s.completedAt ?? s.createdAt,
         lastError: inv?.errorMessage ?? null,
         attempts: inv?.attempts ?? 0,
+        ...(deliveredRetail.includes(s.status) ? {} : { notDelivered: true }),
       });
     }
     for (const w of webOrders) {
@@ -284,6 +289,8 @@ export class EInvoicesService {
       if (!sale) throw new NotFoundException('Satış bulunamadı.');
       if (sale.status === 'CANCELLED') throw new BadRequestException('Satış iptal edilmiş; fatura kesilemez.');
       const c = sale.customer;
+      // Satışa girilmiş ayrı fatura bilgisi (Telefon Siparişi Gir → Fatura Bilgileri) teslimat adresinin / müşteri kartının önüne geçer
+      const inv = (sale.invoiceInfo && typeof sale.invoiceInfo === 'object' ? sale.invoiceInfo : {}) as Record<string, string | null>;
       const invoiceType = c.isEInvoicePayer ? 'E_FATURA' : 'E_ARSIV';
       const lines = sale.items.map((i) => {
         const qty = Number(i.quantity);
@@ -304,14 +311,14 @@ export class EInvoicesService {
         orderDate: sale.orderDate ?? sale.createdAt,
         currency: sale.currency,
         buyer: {
-          name: c.companyTitle || c.displayName,
-          vknTckn: c.taxNumber || c.nationalId || null,
-          taxOffice: c.taxOffice,
+          name: inv.companyTitle || c.companyTitle || c.displayName,
+          vknTckn: inv.taxNumber || c.taxNumber || c.nationalId || null,
+          taxOffice: inv.taxNumber ? inv.taxOffice ?? null : c.taxOffice,
           email: c.email,
           phone: c.phone,
-          address: sale.address?.fullAddress ?? null,
-          city: sale.address?.city ?? null,
-          district: sale.address?.district ?? null,
+          address: inv.address || (sale.address?.fullAddress ?? null),
+          city: inv.address ? inv.city ?? null : sale.address?.city ?? null,
+          district: inv.address ? inv.district ?? null : sale.address?.district ?? null,
           postalCode: sale.address?.postalCode ?? null,
         },
         internetSale: null,
@@ -428,7 +435,7 @@ export class EInvoicesService {
     );
     if (body.all) {
       const pending = await this.listPending(body.days);
-      refs = pending.rows.map((r) => ({ sourceType: r.sourceType, sourceId: r.sourceId }));
+      refs = pending.rows.filter((r) => !r.notDelivered).map((r) => ({ sourceType: r.sourceType, sourceId: r.sourceId }));
     }
     if (!refs.length) throw new BadRequestException('Faturalanacak satış seçilmedi.');
     return this.issueMany(refs, settings);
@@ -661,7 +668,7 @@ export class EInvoicesService {
       const pending = await this.listPending(7);
       // Aynı satışı sürekli denememek için 3 başarısız denemeden sonra otomatik kesim durur (elle "Tekrar Dene")
       const refs = pending.rows
-        .filter((r) => r.attempts < 3)
+        .filter((r) => r.attempts < 3 && !r.notDelivered)
         .map((r) => ({ sourceType: r.sourceType, sourceId: r.sourceId }));
       if (!refs.length) return;
       const result = await this.issueMany(refs, settings);

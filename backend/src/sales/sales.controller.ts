@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UploadedFile, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
+import { diskStorage, memoryStorage } from 'multer';
 import { extname, join } from 'path';
 import * as fs from 'fs';
 import { Request } from 'express';
@@ -196,6 +196,74 @@ export class SalesController {
       results.push(result);
     }
     return { uploaded: results.length, results };
+  }
+
+  /**
+   * Büyük kanıt videosu parça parça (Cloudflare 100 MB istek sınırı: telefon videoları tek seferde reddediliyordu).
+   * 1) /proof-chunks/part ile parçalar (≤ 60 MB) → uploads/tmp-chunks/<uploadId>/<index>
+   * 2) /proof-chunks/assemble ile birleştirilir ve normal kanıt akışına (kaydet + Hazır) verilir.
+   */
+  @Post('proof-chunks/part')
+  @UseInterceptors(FileInterceptor('chunk', { storage: memoryStorage(), limits: { fileSize: 60 * 1024 * 1024 } }))
+  async uploadProofChunk(@UploadedFile() chunk: Express.Multer.File, @Body() body: { uploadId?: string; index?: string }) {
+    const uploadId = String(body?.uploadId ?? '');
+    const index = Number(body?.index);
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(uploadId)) throw new BadRequestException('Geçersiz yükleme kimliği.');
+    if (!Number.isInteger(index) || index < 0 || index > 200) throw new BadRequestException('Geçersiz parça sırası.');
+    if (!chunk?.buffer?.length) throw new BadRequestException('Parça boş geldi.');
+    const dir = join(process.cwd(), 'uploads', 'tmp-chunks', uploadId);
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(join(dir, String(index).padStart(4, '0')), chunk.buffer);
+    return { ok: true, index };
+  }
+
+  @Post('proof-chunks/assemble')
+  async completeProofUpload(
+    @Body() body: { uploadId?: string; total?: number; filename?: string; orderId?: number; web?: boolean; photoType?: string },
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const uploadId = String(body?.uploadId ?? '');
+    const total = Number(body?.total);
+    const orderId = Number(body?.orderId);
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(uploadId)) throw new BadRequestException('Geçersiz yükleme kimliği.');
+    if (!Number.isInteger(total) || total < 1 || total > 200) throw new BadRequestException('Geçersiz parça sayısı.');
+    if (!orderId) throw new BadRequestException('Sipariş belirtilmedi.');
+    const dir = join(process.cwd(), 'uploads', 'tmp-chunks', uploadId);
+    const parts = Array.from({ length: total }, (_, i) => join(dir, String(i).padStart(4, '0')));
+    const missing = parts.filter((p) => !fs.existsSync(p)).length;
+    if (missing) throw new BadRequestException(`${missing} parça eksik geldi; videoyu tekrar gönderin.`);
+
+    const destDir = join(process.cwd(), 'uploads', 'proof-photos');
+    await fs.promises.mkdir(destDir, { recursive: true });
+    const ext = (extname(String(body?.filename ?? '')) || '.mp4').toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 6) || '.mp4';
+    const filename = `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
+    const target = join(destDir, filename);
+    const out = fs.createWriteStream(target);
+    try {
+      for (const part of parts) {
+        await new Promise<void>((resolve, reject) => {
+          const rs = fs.createReadStream(part);
+          rs.on('error', reject);
+          rs.on('end', () => resolve());
+          rs.pipe(out, { end: false });
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => out.end(() => resolve()));
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    // Yarım kalmış eski yüklemeleri temizle (1 günden eski)
+    const tmpRoot = join(process.cwd(), 'uploads', 'tmp-chunks');
+    for (const d of await fs.promises.readdir(tmpRoot).catch(() => [] as string[])) {
+      const st = await fs.promises.stat(join(tmpRoot, d)).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 86400000) await fs.promises.rm(join(tmpRoot, d), { recursive: true, force: true }).catch(() => undefined);
+    }
+
+    const file = { filename, path: target };
+    const result = body?.web
+      ? await this.sales.saveWebOrderProofAndMarkReady(orderId, file, request.user!.id, body?.photoType)
+      : await this.sales.saveProofPhotoAndMarkReady(orderId, file, request.user!.id, body?.photoType);
+    return { uploaded: 1, results: [result] };
   }
 
   /** Web sitesi siparişi (web_orders.id) için kanıt videosu/fotoğrafı */

@@ -1099,6 +1099,11 @@ export class StockCardsService {
       .replace(/[\u0300-\u036f]/g, '');
   }
 
+  // Diğer servislerin (ör. Ortak Stok) stok kartı görselini ekrandaki ile aynı adrese çevirmesi için
+  publicImagePath(path?: unknown) {
+    return this.normalizePublicImagePath(path) ?? null;
+  }
+
   private normalizePublicImagePath(path?: unknown) {
     const value = this.optionalString(path);
     if (!value) return value;

@@ -1,3 +1,4 @@
+import { fetchHbPackagedIds } from '../adapters/hepsiburada.adapter';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as XLSX from 'xlsx';
@@ -320,7 +321,7 @@ export class OrderSyncService {
       },
     });
 
-    const fetchedTyIds = orders.map((o) => this.text(o.shipmentPackageId ?? o.orderNumber ?? o.id)).filter(Boolean);
+    const fetchedTyIds = this.candidateIds(orders as unknown as Array<Record<string, unknown>>);
     await this.markMissingAsDelivered('TRENDYOL', fetchedTyIds);
 
     this.logger.log(`Sync tamamlandi: ${newOrders} yeni siparis, ${stockDeductions} stok dusumu.`);
@@ -584,7 +585,9 @@ export class OrderSyncService {
       create: { platform: 'N11', displayName: 'N11', status: 'CONNECTED', lastSyncAt: new Date() },
     });
 
-    const fetchedN11Ids = allOrders.map((o) => String(o.id ?? o.shipmentPackageId ?? '')).filter(Boolean);
+    // ERP kaydı paket no (packageNumber) ile tutuluyor; önceden sadece id karşılaştırılıyordu →
+    // açık N11 siparişleri "listede yok" sanılıp 1 gün sonra personel ekranından düşüyordu
+    const fetchedN11Ids = this.candidateIds(allOrders);
     await this.markMissingAsDelivered('N11', fetchedN11Ids);
 
     this.logger.log(`N11 sync tamamlandi: ${newOrders} yeni siparis, ${stockDeductions} stok dusumu.`);
@@ -740,8 +743,14 @@ export class OrderSyncService {
       create: { platform: 'HEPSIBURADA', displayName: 'Hepsiburada', status: 'CONNECTED', lastSyncAt: new Date() },
     });
 
-    // HB satır listesi: hem satır id'si hem sipariş no "listede var" sayılır (ERP kaydı sipariş no ile tutulur)
-    const fetchedHbIds = Array.from(new Set(allOrders.flatMap((o) => [o.id, o.orderNumber, o.packageNumber].map((v) => String(v ?? '')).filter(Boolean))));
+    // HB satır listesi: hem satır id'si hem sipariş no "listede var" sayılır (ERP kaydı sipariş no ile tutulur).
+    // Paketlenmiş (etiketi yazdırılmış, kargoya verilmemiş) siparişler de açık sayılır; paket listesi alınamazsa temizlik atlanır.
+    const hbPackaged = hbApiSucceeded ? await fetchHbPackagedIds(apiBase, merchantId, headers) : null;
+    if (hbPackaged === null) hbApiSucceeded = false;
+    const fetchedHbIds = Array.from(new Set([
+      ...allOrders.flatMap((o) => [o.id, o.orderNumber, o.packageNumber].map((v) => String(v ?? '')).filter(Boolean)),
+      ...(hbPackaged ?? []),
+    ]));
     await this.markMissingAsDelivered('HEPSIBURADA', fetchedHbIds, hbApiSucceeded);
 
     // Doğrudan temizleme: external_order_id NULL olan veya API'de görünmeyen 2+ günlük HB siparişleri → DELIVERED
@@ -767,6 +776,23 @@ export class OrderSyncService {
 
   // store: ERHAN = FLORA_ önekli siparişlere dokunmaz; FLORA = sadece FLORA_ önekli marketplace_orders
   // (fetchedIds ham platform id'leridir; FLORA'da önek burada eklenir)
+  /**
+   * Platformdan gelen siparişin ERP'de kayıtlı olabileceği tüm kimlikleri (paket no, sipariş no, id…).
+   * "Listede yok → kargoya verilmiş" kararı tek bir alanla verilirse, ERP başka alanla kaydettiğinde
+   * açık sipariş yanlışlıkla ekrandan düşer.
+   */
+  private candidateIds(rows: Array<Record<string, unknown>>): string[] {
+    const keys = ['id', 'shipmentPackageId', 'packageNumber', 'packageId', 'orderNumber', 'orderNo', 'orderId', 'orderCode'];
+    const out = new Set<string>();
+    for (const r of rows) {
+      for (const k of keys) {
+        const v = r?.[k];
+        if (v !== undefined && v !== null && String(v).trim()) out.add(String(v).trim());
+      }
+    }
+    return Array.from(out);
+  }
+
   private async markMissingAsDelivered(platform: string, fetchedIds: string[], forceCleanup = false, store: 'ERHAN' | 'FLORA' = 'ERHAN'): Promise<void> {
     // fetchedIds boşsa ve API başarılı değilse temizleme yapma (API hatası olabilir)
     if (fetchedIds.length === 0 && !forceCleanup) return;
@@ -1465,8 +1491,12 @@ export class OrderSyncService {
         if (barcode) await this.deductFloraProductStock(barcode, qty, `FLORA_HB_ORDER_${saved.id}`, `Flora Hepsiburada siparis: ${saved.orderNumber}`);
       }
     }
-    if (hbOk) {
-      const ids = Array.from(new Set(allOrders.flatMap((o) => [o.id, o.orderNumber].map((v) => String(v ?? '')).filter(Boolean))));
+    const floraPackaged = hbOk ? await fetchHbPackagedIds(apiBase, merchantId, headers) : null;
+    if (hbOk && floraPackaged !== null) {
+      const ids = Array.from(new Set([
+        ...allOrders.flatMap((o) => [o.id, o.orderNumber, o.packageNumber].map((v) => String(v ?? '')).filter(Boolean)),
+        ...floraPackaged,
+      ]));
       await this.markMissingAsDelivered('HEPSIBURADA', ids, true, 'FLORA');
     }
     if (allOrders.length || newOrders) this.logger.log(`FLORA Hepsiburada: ${allOrders.length} siparis, ${newOrders} yeni.`);
@@ -1529,7 +1559,7 @@ export class OrderSyncService {
       });
       newOrders++;
     }
-    await this.markMissingAsDelivered('TRENDRUM', allOrders.map((o) => String(o.id ?? o.orderId ?? o.orderNumber ?? '')), false, 'FLORA');
+    await this.markMissingAsDelivered('TRENDRUM', this.candidateIds(allOrders), false, 'FLORA');
     if (allOrders.length || newOrders) this.logger.log(`FLORA Trendrum: ${allOrders.length} siparis, ${newOrders} yeni.`);
     return { processed: allOrders.length, newOrders };
   }
@@ -1629,7 +1659,7 @@ export class OrderSyncService {
       newOrders++;
     }
 
-    await this.markMissingAsDelivered('TRENDRUM', allOrders.map((o) => String(o.id ?? o.orderId ?? o.orderNumber ?? '')));
+    await this.markMissingAsDelivered('TRENDRUM', this.candidateIds(allOrders));
 
     this.logger.log(`Trendrum sync tamamlandi: ${newOrders} yeni siparis.`);
     return { processed: allOrders.length, newOrders };
@@ -1805,7 +1835,7 @@ export class OrderSyncService {
       }
     }
 
-    await this.markMissingAsDelivered('PAZARAMA', allOrders.map((o) => String(o.id ?? o.orderId ?? o.orderNumber ?? o.orderCode ?? '')));
+    await this.markMissingAsDelivered('PAZARAMA', this.candidateIds(allOrders));
 
     this.logger.log(`Pazarama sync tamamlandi: ${newOrders} yeni siparis.`);
     return { processed: allOrders.length, newOrders };
@@ -1947,7 +1977,7 @@ export class OrderSyncService {
       }
     }
 
-    await this.markMissingAsDelivered('IDEFIX', allOrders.map((o) => String(o.id ?? o.orderId ?? o.orderNumber ?? '')));
+    await this.markMissingAsDelivered('IDEFIX', this.candidateIds(allOrders));
 
     this.logger.log(`Idefix sync tamamlandi: ${newOrders} yeni siparis.`);
     return { processed: allOrders.length, newOrders };

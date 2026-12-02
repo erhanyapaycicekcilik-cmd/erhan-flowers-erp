@@ -4,6 +4,38 @@ import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.in
 
 const HB_ORDERS_URL = 'https://oms-external.hepsiburada.com';
 
+/**
+ * Paketlenmiş (kargo etiketi yazdırılmış) ama henüz kargoya verilmemiş HB siparişleri: GET /packages/merchantid/{id}.
+ * /openorders etiketi yazdırılan siparişi listeden çıkarır; bu liste olmadan sistem onu "kargoya verildi" sanıp
+ * personel ekranından düşürüyordu. Dönüş: sipariş no + paket no + satır id'leri; liste alınamazsa null
+ * (o turda "listede yok" kararı verilmemeli).
+ */
+export async function fetchHbPackagedIds(apiBase: string, merchantId: string, headers: Record<string, string>): Promise<string[] | null> {
+  const ids = new Set<string>();
+  const add = (v: unknown) => { if (v !== undefined && v !== null && String(v).trim()) ids.add(String(v).trim()); };
+  const limit = 100;
+  try {
+    for (let offset = 0; offset < 3000; offset += limit) {
+      const url = `${apiBase.replace(/\/+$/, '')}/packages/merchantid/${encodeURIComponent(merchantId)}?offset=${offset}&limit=${limit}`;
+      const res = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(20000) });
+      if (!res.ok) return null;
+      const json = await res.json().catch(() => null) as unknown;
+      const obj = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>;
+      const rows = (Array.isArray(json) ? json : Array.isArray(obj.items) ? obj.items : Array.isArray(obj.data) ? obj.data : []) as Array<Record<string, unknown>>;
+      for (const r of rows) {
+        add(r.orderNumber ?? r.OrderNumber);
+        add(r.packageNumber ?? r.PackageNumber);
+        const lines = (['items', 'lines', 'lineItems', 'orderLines'].map((k) => r[k]).find(Array.isArray) ?? []) as Array<Record<string, unknown>>;
+        for (const l of lines) { add(l.orderNumber); add(l.id); add(l.lineItemId); }
+      }
+      if (rows.length < limit) break;
+    }
+    return Array.from(ids);
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
   constructor(@Optional() @Inject('HEPSIBURADA_RUNTIME_CREDENTIALS') runtimeCredentials?: Record<string, string>) {
@@ -49,6 +81,8 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
 
   /** Son fetchOrders tüm sayfaları hatasız aldı mı? (Eksik listeyle "kargoya verildi" kararı verilmesin) */
   lastFetchComplete = false;
+  /** Paketlenmiş ama kargoya verilmemiş siparişlerin kimlikleri (fetchOrders içinde dolar) */
+  packagedIds: string[] = [];
   /** Önceden satır id'siyle (ürünsüz) kaydedilmiş HB siparişleri: satır id → sipariş no (çift kayıt temizliği için) */
   regroupedLineIds = new Map<string, string>();
 
@@ -120,6 +154,10 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
       if (items.length < pageSize) { reachedEnd = true; break; }
     }
     this.lastFetchComplete = complete && reachedEnd;
+    // Etiketi yazdırılmış (paketlenmiş) siparişler de açık sayılır; liste alınamazsa "kargoya verildi" kararı verilmez
+    const packaged = await fetchHbPackagedIds(apiBase, merchantId, headers);
+    this.packagedIds = packaged ?? [];
+    if (packaged === null) this.lastFetchComplete = false;
 
     // Satır biçimindeki kayıtları sipariş numarasıyla grupla
     this.regroupedLineIds = new Map();
@@ -180,7 +218,7 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
         : Array.isArray(obj.data) ? obj.data
         : Array.isArray(obj.claims) ? obj.claims : []) as Array<Record<string, unknown>>;
       // Durum alanı yoksa sorgulanan durumu yaz (ekranda doğru bölüme düşsün)
-      all.push(...list.map((c) => (status && !c.status ? { ...c, status } : c)));
+      all.push(...list.map((c) => (status ? { ...c, queriedStatus: status, ...(c.status ? {} : { status }) } : c)));
       const total = Number(obj.totalCount ?? obj.TotalCount ?? 0);
       if (list.length < limit || (total > 0 && offset + limit >= total)) break;
     }

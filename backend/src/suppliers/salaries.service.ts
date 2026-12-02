@@ -8,6 +8,19 @@ const TRACKING_START = new Date('2026-11-17T00:00:00+03:00');
 type Employee = { id: number; fullName: string; position: string | null; netSalary: number | null; iban: string | null; hireDate: string; terminationDate: string | null };
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
+/** Günlük ücret = aylık net / 30 (iş hukukundaki gibi); tam ay çalışan her ay tam maaş alır */
+const MONTH_DAYS = 30;
+
+/** O ay çalıştığı gün: işe giriş / çıkış ayın içindeyse sadece o günler (iki uç dahil). Tam ay → 30 */
+export function workedDaysInMonth(year: number, month: number, hireDate: string | null, endDate: string | null) {
+  const last = new Date(year, month, 0).getDate();
+  const ym = `${year}-${String(month).padStart(2, '0')}`;
+  const start = hireDate && hireDate.slice(0, 7) === ym ? Number(hireDate.slice(8, 10)) : hireDate && hireDate.slice(0, 7) > ym ? last + 1 : 1;
+  const end = endDate && endDate.slice(0, 7) === ym ? Number(endDate.slice(8, 10)) : endDate && endDate.slice(0, 7) < ym ? 0 : last;
+  if (end < start) return 0;
+  if (start === 1 && end === last) return MONTH_DAYS;
+  return Math.min(end - start + 1, MONTH_DAYS);
+}
 
 @Injectable()
 export class SalariesService {
@@ -66,13 +79,22 @@ export class SalariesService {
     const rows = emps.map((e) => {
       const adv = advances.filter((a) => a.employeeId === e.id);
       const advTotal = r2(adv.reduce((s, a) => s + a.amount, 0));
-      const net = e.netSalary ?? 0;
+      const fullNet = e.netSalary ?? 0;
+      const dailyRate = r2(fullNet / MONTH_DAYS);
+      // Ay içinde işe giren / işten çıkan: çalıştığı gün × günlük ücret
+      const workedDays = workedDaysInMonth(year, month, e.hireDate, e.terminationDate);
+      const net = workedDays >= MONTH_DAYS ? fullNet : r2(dailyRate * workedDays);
       const pay = payments.find((p) => p.employeeId === e.id);
       return {
         employeeId: e.id,
         fullName: e.fullName,
         position: e.position,
         iban: e.iban,
+        hireDate: e.hireDate,
+        terminationDate: e.terminationDate,
+        fullNetSalary: fullNet,
+        dailyRate,
+        workedDays,
         netSalary: net,
         advances: adv,
         advanceTotal: advTotal,
