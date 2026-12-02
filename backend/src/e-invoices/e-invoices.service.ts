@@ -610,6 +610,51 @@ export class EInvoicesService {
     }
   }
 
+  // ─── İade → otomatik fatura iptali (her 30 dk) ─────────────────────────
+
+  /** İade/iptal olan pazaryeri siparişlerinin ISSUED faturalarını otomatik iptal eder */
+  @Cron('*/30 * * * *')
+  async cancelReturnedInvoices() {
+    const settings = await this.loadSettings();
+    if (!settings.active || settings.environment !== 'PROD') return;
+    const platforms = settings.marketplacePlatforms ?? [];
+    if (!platforms.length) return;
+
+    const RETURN_STATUSES = ['Returned', 'RETURNED', 'Return', 'RETURN', 'Cancelled', 'CANCELLED'];
+
+    // ISSUED faturası olan iade/iptal siparişleri bul
+    const issuedInvoices = await this.prisma.eInvoice.findMany({
+      where: { sourceType: 'MARKETPLACE_ORDER', status: 'ISSUED', provider: providerTag(settings) },
+      select: { id: true, sourceId: true, providerRef: true, sourceNumber: true },
+    });
+    if (!issuedInvoices.length) return;
+
+    const orderIds = issuedInvoices.map((i) => i.sourceId);
+    const returnedOrders = await this.prisma.marketplaceOrder.findMany({
+      where: { id: { in: orderIds }, platform: { in: platforms }, status: { in: RETURN_STATUSES } },
+      select: { id: true, orderNumber: true, platform: true },
+    });
+    if (!returnedOrders.length) return;
+
+    const returnedIds = new Set(returnedOrders.map((o) => o.id));
+    for (const inv of issuedInvoices) {
+      if (!returnedIds.has(inv.sourceId)) continue;
+      if (!inv.providerRef) {
+        await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { status: 'CANCELLED', errorMessage: 'İade nedeniyle iptal (providerRef yok)' } });
+        continue;
+      }
+      const result = await this.provider.cancel(settings, inv.providerRef);
+      await this.prisma.eInvoice.update({
+        where: { id: inv.id },
+        data: {
+          status: 'CANCELLED',
+          errorMessage: result.ok ? null : `İptal yanıtı: ${result.message}`,
+        },
+      });
+      this.logger.log(`Fatura iptal edildi: ${inv.sourceNumber} (${result.ok ? 'başarılı' : 'portal yanıtı: ' + result.message})`);
+    }
+  }
+
   // ─── Otomatik kesim (15 dk) ─────────────────────────────────────────────
 
   @Cron('*/15 * * * *')

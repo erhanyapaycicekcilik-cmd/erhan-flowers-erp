@@ -265,6 +265,19 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
     return { invoiceNumber: j.invoiceId || `ETTN ${j.invoiceUuid ?? documentUuid}`, providerRef: j.invoiceUuid ?? documentUuid };
   }
 
+  async cancel(s: EInvoiceSettings, documentUuid: string): Promise<{ ok: boolean; message: string }> {
+    try {
+      const res = await this.call(s, 'PUT', `/api/invoice/documents/earchive/${encodeURIComponent(documentUuid)}/cancel`, {
+        cancelReason: 'İade nedeniyle iptal',
+      });
+      if (res.status >= 200 && res.status < 300) return { ok: true, message: 'Fatura iptal edildi.' };
+      if (res.status === 404) return { ok: false, message: 'Fatura portalda bulunamadı (zaten iptal veya silinmiş olabilir).' };
+      return { ok: false, message: `İptal başarısız: ${this.errorText(res)}` };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  }
+
   async pdfUrl(s: EInvoiceSettings, documentUuid: string, invoiceType: 'E_ARSIV' | 'E_FATURA'): Promise<string> {
     const session = await this.login(s);
     const res = await this.call(s, 'POST', '/api/invoice/documents/download/permanent-url', {
