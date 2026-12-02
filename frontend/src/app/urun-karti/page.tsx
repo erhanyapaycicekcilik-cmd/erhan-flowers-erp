@@ -26,10 +26,41 @@ function imageUrl(img: string) {
   return `https://api.erhanflowers.com${img.startsWith('/') ? '' : '/'}${img}`
 }
 
-function ProductCard({ variant, ref: _ref }: { variant: Variant; ref?: React.Ref<HTMLDivElement> }) {
+const MAPS_URL = 'https://maps.google.com/?q=Erhan+Flowers+Sar%C4%B1lar+Cumhuriyet+Caddesi+Manavgat+Antalya'
+
+function PriceRow({
+  href, color, dot, label, price,
+}: {
+  href: string; color: string; dot: string; label: string; price: number
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      style={{
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+        padding: '8px 12px', borderRadius: 8,
+        background: color, border: `1px solid ${dot}22`,
+        textDecoration: 'none', cursor: 'pointer',
+      }}
+    >
+      <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase' as const, color: dot }}>
+        <span style={{ width: 6, height: 6, borderRadius: '50%', background: dot, display: 'inline-block' }} />
+        {label}
+      </span>
+      <span style={{ fontSize: 16, fontWeight: 700, color: '#fff', fontVariantNumeric: 'tabular-nums' as const }}>
+        {fmt(price)}
+      </span>
+    </a>
+  )
+}
+
+function ProductCard({ variant, trendyolUrl, siteUrl }: { variant: Variant; trendyolUrl: string; siteUrl: string }) {
   const trendyol = Number(variant.trendyolSalePrice ?? variant.productCostDraft?.marketplaceSalePrice ?? 0)
   const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-  const shop = Number(variant.product?.shopPrice ?? variant.productCostDraft?.salePrice ?? 0)
+  // Dükkan fiyatı: maliyet reçetesi satış fiyatı önce (kargo/komisyon öncesi en uygun)
+  const shop = Number(variant.productCostDraft?.salePrice || variant.product?.shopPrice || 0)
   const img = variant.images?.[0] ? imageUrl(variant.images[0]) : null
 
   return (
@@ -60,7 +91,6 @@ function ProductCard({ variant, ref: _ref }: { variant: Variant; ref?: React.Ref
             🌿
           </div>
         )}
-        {/* Logo şeridi */}
         <div style={{
           position: 'absolute', bottom: 0, left: 0, right: 0,
           background: 'linear-gradient(to top, rgba(13,31,20,0.9) 0%, transparent 100%)',
@@ -74,66 +104,40 @@ function ProductCard({ variant, ref: _ref }: { variant: Variant; ref?: React.Ref
 
       {/* Bilgi alanı */}
       <div style={{ padding: '14px 16px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {/* Ürün adı */}
         <div style={{ fontSize: 15, fontWeight: 600, color: '#fff', lineHeight: 1.35, minHeight: 42 }}>
           {variant.productName}
         </div>
 
-        {/* Fiyatlar */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {/* Trendyol */}
           {trendyol > 0 && (
-            <div style={{
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-              padding: '8px 12px', borderRadius: 8,
-              background: 'rgba(242,122,26,0.12)', border: '1px solid rgba(242,122,26,0.2)',
-            }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#f5a855' }}>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f27a1a', display: 'inline-block' }} />
-                Trendyol
-              </span>
-              <span style={{ fontSize: 16, fontWeight: 700, color: '#fff', fontVariantNumeric: 'tabular-nums' }}>
-                {fmt(trendyol)}
-              </span>
-            </div>
+            <PriceRow
+              href={trendyolUrl}
+              color="rgba(242,122,26,0.12)"
+              dot="#f5a855"
+              label="Trendyol"
+              price={trendyol}
+            />
           )}
-
-          {/* Site */}
           {site > 0 && (
-            <div style={{
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-              padding: '8px 12px', borderRadius: 8,
-              background: 'rgba(74,140,92,0.15)', border: '1px solid rgba(74,140,92,0.25)',
-            }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#7ec893' }}>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#4a8c5c', display: 'inline-block' }} />
-                Site
-              </span>
-              <span style={{ fontSize: 16, fontWeight: 700, color: '#a8f5be', fontVariantNumeric: 'tabular-nums' }}>
-                {fmt(site)}
-              </span>
-            </div>
+            <PriceRow
+              href={siteUrl}
+              color="rgba(74,140,92,0.15)"
+              dot="#7ec893"
+              label="Site"
+              price={site}
+            />
           )}
-
-          {/* Dükkan */}
           {shop > 0 && (
-            <div style={{
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-              padding: '8px 12px', borderRadius: 8,
-              background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)',
-            }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#bdbdbd' }}>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#aaa', display: 'inline-block' }} />
-                Dükkan
-              </span>
-              <span style={{ fontSize: 16, fontWeight: 700, color: '#fff', fontVariantNumeric: 'tabular-nums' }}>
-                {fmt(shop)}
-              </span>
-            </div>
+            <PriceRow
+              href={MAPS_URL}
+              color="rgba(255,255,255,0.05)"
+              dot="#aaa"
+              label="Dükkan"
+              price={shop}
+            />
           )}
         </div>
 
-        {/* Alt bilgi */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 4, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
           <span style={{ fontSize: 9, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.3)' }}>
             erhanflowers.com
@@ -154,6 +158,7 @@ export default function UrunKartiPage() {
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<Variant | null>(null)
+  const [downloading, setDownloading] = useState(false)
   const cardRef = useRef<HTMLDivElement>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -179,9 +184,6 @@ export default function UrunKartiPage() {
     debounceRef.current = setTimeout(() => load(val), 400)
   }
 
-  const [downloading, setDownloading] = useState(false)
-  const [linksOpen, setLinksOpen] = useState(false)
-
   async function handleDownload() {
     if (!cardRef.current || !selected) return
     setDownloading(true)
@@ -200,14 +202,15 @@ export default function UrunKartiPage() {
   }
 
   const siteSlug = selected?.currentModelCode?.toLowerCase().replace(/[^a-z0-9]+/g, '-') ?? ''
-  const siteUrl = selected ? `https://www.erhanflowers.com/urun/${siteSlug}` : ''
+  const siteUrl = selected ? `https://www.erhanflowers.com/urun/${siteSlug}` : '#'
+  const trendyolUrl = selected?.trendyolProductUrl || (selected ? `https://www.trendyol.com/sr?q=${encodeURIComponent(selected.productName)}` : '#')
 
   return (
     <AdminShell>
       <div className="p-6 max-w-7xl mx-auto">
         <div className="mb-6">
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Ürün Fiyat Kartı</h1>
-          <p className="text-sm text-gray-500 mt-1">Trendyol, Site ve Dükkan fiyatlarını gösteren ürün kartları</p>
+          <p className="text-sm text-gray-500 mt-1">Fiyat satırına tıklayınca ilgili platforma gider</p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -267,10 +270,9 @@ export default function UrunKartiPage() {
             {selected ? (
               <>
                 <div ref={cardRef}>
-                  <ProductCard variant={selected} />
+                  <ProductCard variant={selected} trendyolUrl={trendyolUrl} siteUrl={siteUrl} />
                 </div>
 
-                {/* İndir butonu */}
                 <button
                   onClick={handleDownload}
                   disabled={downloading}
@@ -283,66 +285,9 @@ export default function UrunKartiPage() {
                   )}
                   {downloading ? 'İndiriliyor...' : 'İndir'}
                 </button>
-
-                {/* Açılır bağlantılar */}
-                <div className="w-[320px] rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-                  <button
-                    onClick={() => setLinksOpen(o => !o)}
-                    className="w-full flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-gray-800 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                  >
-                    <span>Bağlantılar & Konum</span>
-                    <svg className={`w-4 h-4 transition-transform ${linksOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-                  </button>
-
-                  {linksOpen && (
-                    <div className="divide-y divide-gray-100 dark:divide-gray-700">
-                      {/* Trendyol */}
-                      <a
-                        href={selected.trendyolProductUrl || `https://www.trendyol.com/sr?q=${encodeURIComponent(selected.productName)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-3 px-4 py-3 hover:bg-orange-50 dark:hover:bg-orange-900/20 transition-colors"
-                      >
-                        <span className="w-7 h-7 rounded-full bg-orange-100 flex items-center justify-center text-xs font-bold text-orange-600">T</span>
-                        <div>
-                          <div className="text-sm font-medium text-gray-800 dark:text-gray-100">Trendyol&apos;da Gör</div>
-                          <div className="text-xs text-gray-400">{selected.trendyolProductUrl ? 'Ürün sayfasına git' : 'Ürün araması'}</div>
-                        </div>
-                        <svg className="w-3.5 h-3.5 ml-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
-                      </a>
-
-                      {/* Site */}
-                      <a
-                        href={siteUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-3 px-4 py-3 hover:bg-green-50 dark:hover:bg-green-900/20 transition-colors"
-                      >
-                        <span className="w-7 h-7 rounded-full bg-green-100 flex items-center justify-center text-xs font-bold text-green-700">E</span>
-                        <div>
-                          <div className="text-sm font-medium text-gray-800 dark:text-gray-100">Sitede Gör</div>
-                          <div className="text-xs text-gray-400">erhanflowers.com</div>
-                        </div>
-                        <svg className="w-3.5 h-3.5 ml-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
-                      </a>
-
-                      {/* Dükkan konumu */}
-                      <a
-                        href="https://maps.google.com/?q=Erhan+Flowers+Sar%C4%B1lar+Cumhuriyet+Caddesi+Manavgat+Antalya"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-3 px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
-                      >
-                        <span className="w-7 h-7 rounded-full bg-blue-100 flex items-center justify-center text-base">📍</span>
-                        <div>
-                          <div className="text-sm font-medium text-gray-800 dark:text-gray-100">Dükkan Konumu</div>
-                          <div className="text-xs text-gray-400">Google Maps&apos;te aç</div>
-                        </div>
-                        <svg className="w-3.5 h-3.5 ml-auto text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
-                      </a>
-                    </div>
-                  )}
-                </div>
+                <p className="text-xs text-gray-400 text-center max-w-xs">
+                  Trendyol • Site • Dükkan satırlarına tıkla → ilgili sayfaya gider
+                </p>
               </>
             ) : (
               <div className="text-gray-400 text-sm py-12">Soldan ürün seçin</div>
