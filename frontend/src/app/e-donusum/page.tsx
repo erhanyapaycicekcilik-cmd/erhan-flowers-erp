@@ -63,7 +63,7 @@ type InvoiceRow = {
 
 const CHANNEL_LABEL: Record<string, string> = {
   STORE: 'Dükkan', PHONE: 'Telefon', WHATSAPP: 'WhatsApp', INSTAGRAM: 'Instagram', WEBSITE: 'Web (ERP)', OTHER: 'Diğer', WEB: 'Web Sitesi',
-  N11: 'N11', HEPSIBURADA: 'Hepsiburada', IDEFIX: 'Idefix', PAZARAMA: 'Pazarama', TICIMAX: 'Ticimax', AMAZON: 'Amazon',
+  N11: 'N11', HEPSIBURADA: 'Hepsiburada', IDEFIX: 'Idefix', PAZARAMA: 'Pazarama', TICIMAX: 'Ticimax', AMAZON: 'Amazon', TRENDYOL: 'Trendyol',
 };
 
 const CHANNEL_COLOR: Record<string, string> = {
@@ -73,6 +73,7 @@ const CHANNEL_COLOR: Record<string, string> = {
   PAZARAMA: 'bg-pink-100 text-pink-800',
   TICIMAX: 'bg-teal-100 text-teal-800',
   AMAZON: 'bg-yellow-100 text-yellow-800',
+  TRENDYOL: 'bg-orange-100 text-orange-900',
   WEB: 'bg-blue-100 text-blue-800',
   WHATSAPP: 'bg-green-100 text-green-800',
   INSTAGRAM: 'bg-rose-100 text-rose-800',
@@ -279,7 +280,7 @@ export default function EDonusumPage() {
                 <div className="md:col-span-3">
                   <span className="text-xs text-gray-500">Pazaryeri platformları (ERP&apos;den fatura kesilecekler, ör. IDEFIX)</span>
                   <div className="mt-1 flex flex-wrap gap-2">
-                    {['N11', 'HEPSIBURADA', 'IDEFIX', 'PAZARAMA', 'TICIMAX', 'AMAZON'].map((p) => {
+                    {['TRENDYOL', 'N11', 'HEPSIBURADA', 'IDEFIX', 'PAZARAMA', 'TICIMAX', 'AMAZON'].map((p) => {
                       const active = (form.marketplacePlatforms ?? []).includes(p);
                       return (
                         <button
