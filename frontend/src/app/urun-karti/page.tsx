@@ -34,10 +34,8 @@ function PriceRow({
   href: string; color: string; dot: string; label: string; price: number
 }) {
   return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
+    <div
+      onClick={() => { if (href && href !== '#') window.open(href, '_blank', 'noopener,noreferrer') }}
       style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
         padding: '8px 12px', borderRadius: 8,
@@ -52,15 +50,16 @@ function PriceRow({
       <span style={{ fontSize: 16, fontWeight: 700, color: '#fff', fontVariantNumeric: 'tabular-nums' as const }}>
         {fmt(price)}
       </span>
-    </a>
+    </div>
   )
 }
 
 function ProductCard({ variant, trendyolUrl, siteUrl }: { variant: Variant; trendyolUrl: string; siteUrl: string }) {
   const trendyol = Number(variant.trendyolSalePrice ?? variant.productCostDraft?.marketplaceSalePrice ?? 0)
   const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-  // Dükkan fiyatı: maliyet reçetesi satış fiyatı önce (kargo/komisyon öncesi en uygun)
-  const shop = Number(variant.productCostDraft?.salePrice || variant.product?.shopPrice || 0)
+  // Dükkan: maliyet reçetesi → elle girilen → siteden %10 indirim (kargo yok)
+  const shopExplicit = Number(variant.productCostDraft?.salePrice || variant.product?.shopPrice || 0)
+  const shop = shopExplicit > 0 ? shopExplicit : (site > 0 ? Math.round(site * 0.9) : 0)
   const img = variant.images?.[0] ? imageUrl(variant.images[0]) : null
 
   return (
