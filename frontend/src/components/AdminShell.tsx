@@ -67,6 +67,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/excel-export', label: 'Excel İndir / Aktar', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/katalog', label: 'PDF Katalog', icon: Boxes, roles: OWNER_MANAGER },
+      { href: '/urun-karti', label: 'Ürün Fiyat Kartı', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/stock-cards', label: 'Stok Kartları', icon: Warehouse, roles: OWNER_MANAGER },
       { href: '/stock-cards/upload-images', label: 'Toplu Görsel Yükle', icon: Warehouse, roles: OWNER_MANAGER },
       { href: '/stok-raporu', label: 'Stok Hareketleri', icon: Warehouse, roles: OWNER_ONLY },
