@@ -34,8 +34,10 @@ function PriceRow({
   href: string; color: string; dot: string; label: string; price: number
 }) {
   return (
-    <div
-      onClick={() => { if (href && href !== '#') window.open(href, '_blank', 'noopener,noreferrer') }}
+    <a
+      href={href && href !== '#' ? href : undefined}
+      target="_blank"
+      rel="noopener noreferrer"
       style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
         padding: '8px 12px', borderRadius: 8,
@@ -50,7 +52,7 @@ function PriceRow({
       <span style={{ fontSize: 16, fontWeight: 700, color: '#fff', fontVariantNumeric: 'tabular-nums' as const }}>
         {fmt(price)}
       </span>
-    </div>
+    </a>
   )
 }
 
