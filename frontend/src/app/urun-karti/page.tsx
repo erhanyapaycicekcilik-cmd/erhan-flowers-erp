@@ -186,15 +186,13 @@ export default function UrunKartiPage() {
     if (!cardRef.current || !selected) return
     setDownloading(true)
     try {
-      // @ts-ignore
-      const html2canvas = (await import('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js' as any)).default ?? (window as any).html2canvas
-      const canvas = await html2canvas(cardRef.current, { useCORS: true, scale: 2, backgroundColor: null })
+      const { default: html2canvas } = await import('html2canvas')
+      const canvas = await html2canvas(cardRef.current, { useCORS: true, scale: 2, backgroundColor: '#0d1f14' })
       const link = document.createElement('a')
       link.download = `${selected.currentModelCode || selected.barcode || 'urun-karti'}.png`
       link.href = canvas.toDataURL('image/png')
       link.click()
     } catch {
-      // Fallback: ekran görüntüsü yönlendirmesi
       alert('İndirme için ekran görüntüsü alın (Android: Güç + Ses kısma).')
     } finally {
       setDownloading(false)
