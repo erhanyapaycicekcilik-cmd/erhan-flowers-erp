@@ -10,6 +10,11 @@ type Row = {
   fullName: string
   position: string | null
   iban: string | null
+  hireDate: string | null
+  terminationDate: string | null
+  fullNetSalary: number
+  dailyRate: number
+  workedDays: number
   netSalary: number
   advances: Advance[]
   advanceTotal: number
@@ -29,6 +34,27 @@ type Sheet = {
 
 const fmt = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const todayIso = () => new Date().toISOString().slice(0, 10)
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** Ayın başından (veya işe giriş gününden) verilen güne kadar çalışılan gün; tam ay = 30 (günlük ücret = net / 30) */
+function daysUntil(year: number, month: number, untilIso: string, hireDate: string | null) {
+  const ym = `${year}-${pad(month)}`
+  const last = new Date(year, month, 0).getDate()
+  if (untilIso.slice(0, 7) < ym) return 0
+  const end = untilIso.slice(0, 7) > ym ? last : Number(untilIso.slice(8, 10))
+  const start = hireDate && hireDate.slice(0, 7) === ym ? Number(hireDate.slice(8, 10)) : hireDate && hireDate.slice(0, 7) > ym ? last + 1 : 1
+  if (end < start) return 0
+  if (start === 1 && end === last) return 30
+  return Math.min(end - start + 1, 30)
+}
+
+/** Verilen güne kadar hak edilen − o ayın avansları (− ödendiyse ödenen) = kalan alacak */
+function settlement(r: Row, year: number, month: number, untilIso: string) {
+  const days = daysUntil(year, month, untilIso, r.hireDate)
+  const earned = days >= 30 ? r.fullNetSalary : Math.round(r.dailyRate * days * 100) / 100
+  const paid = r.paidAt ? (r.paidAmount ?? r.payable) : 0
+  return { days, earned, remaining: Math.round((earned - r.advanceTotal - paid) * 100) / 100, paid }
+}
 
 /** Personel maaşları: net maaş − ay içindeki avanslar = ödenecek; ödendi işaretleme */
 export function SalariesPanel({ onChange }: { onChange?: () => void }) {
@@ -42,6 +68,7 @@ export function SalariesPanel({ onChange }: { onChange?: () => void }) {
   const [advForm, setAdvForm] = useState({ date: todayIso(), amount: '', note: '' })
   const [payFor, setPayFor] = useState<{ row: Row; amount: string; note: string } | null>(null)
   const [paydayEdit, setPaydayEdit] = useState<string | null>(null)
+  const [exitFor, setExitFor] = useState<{ row: Row; date: string } | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -68,7 +95,7 @@ export function SalariesPanel({ onChange }: { onChange?: () => void }) {
         <div>
           <h2 className="text-lg font-bold">Personel Maaşları</h2>
           <p className="text-sm text-gray-500">
-            Ödenecek = net maaş − o ay verilen avanslar.{' '}
+            Ödenecek = net maaş − o ay verilen avanslar. Günlük ücret = net maaş ÷ 30; ay içinde giren/çıkan çalıştığı gün kadar alır.{' '}
             {sheet && (
               paydayEdit === null ? (
                 <>Maaş günü: <b>her ayın {sheet.payday}.</b> <button className="text-blue-600 underline" onClick={() => setPaydayEdit(String(sheet.payday))}>değiştir</button></>
@@ -116,6 +143,21 @@ export function SalariesPanel({ onChange }: { onChange?: () => void }) {
                 <div className="min-w-[180px] flex-1">
                   <div className="font-semibold">{r.fullName}</div>
                   <div className="text-xs text-gray-500">{[r.position, r.iban ? `IBAN ${r.iban}` : null].filter(Boolean).join(' · ') || '—'}</div>
+                  {r.fullNetSalary > 0 && (
+                    <div className="mt-1 text-xs text-slate-600">
+                      Günlük <b>{fmt(r.dailyRate)} ₺</b> · bu ay <b>{r.workedDays}/30 gün</b>
+                      {r.terminationDate && r.terminationDate.slice(0, 7) === `${year}-${pad(month)}` ? ` · çıkış ${new Date(r.terminationDate).toLocaleDateString('tr-TR')}` : ''}
+                    </div>
+                  )}
+                  {r.fullNetSalary > 0 && year === now.getFullYear() && month === now.getMonth() + 1 && (() => {
+                    const st = settlement(r, year, month, todayIso())
+                    return (
+                      <div className="mt-1 text-xs text-indigo-700">
+                        Bugüne kadar ({st.days} gün) hak edilen <b>{fmt(st.earned)} ₺</b>
+                        {r.advanceTotal > 0 ? ` − avans ${fmt(r.advanceTotal)} ₺` : ''}{st.paid > 0 ? ` − ödenen ${fmt(st.paid)} ₺` : ''} = <b>{fmt(st.remaining)} ₺ alacağı var</b>
+                      </div>
+                    )
+                  })()}
                 </div>
                 <div className="text-right text-sm">
                   <div className="text-gray-500">Net {r.netSalary ? `${fmt(r.netSalary)} ₺` : <span className="text-red-500">tanımlı değil</span>}</div>
@@ -124,6 +166,13 @@ export function SalariesPanel({ onChange }: { onChange?: () => void }) {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button onClick={() => { setAdvFor(r); setAdvForm({ date: todayIso(), amount: '', note: '' }) }} className="rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-gray-50">+ Avans</button>
+                  {r.fullNetSalary > 0 && (
+                    <button onClick={() => {
+                      const t = todayIso()
+                      const ym = `${year}-${pad(month)}`
+                      setExitFor({ row: r, date: t.slice(0, 7) === ym ? t : `${ym}-${pad(new Date(year, month, 0).getDate())}` })
+                    }} className="rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-gray-50">Çıkış / Gün Hesabı</button>
+                  )}
                   {r.paidAt ? (
                     <button onClick={() => void after(api('/salaries/unpay', { method: 'POST', json: { employeeId: r.employeeId, year, month } }))} className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500">✓ Ödendi — Geri Al</button>
                   ) : (
@@ -166,6 +215,41 @@ export function SalariesPanel({ onChange }: { onChange?: () => void }) {
           </div>
         </div>
       )}
+
+      {exitFor && (() => {
+        const st = settlement(exitFor.row, year, month, exitFor.date)
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-5">
+              <div className="flex items-center justify-between"><h3 className="font-bold">Gün hesabı — {exitFor.row.fullName}</h3><button onClick={() => setExitFor(null)}>✕</button></div>
+              <label className="block text-xs text-gray-600">Son çalıştığı gün ({monthLabel})
+                <input type="date" value={exitFor.date} min={`${year}-${pad(month)}-01`} max={`${year}-${pad(month)}-${pad(new Date(year, month, 0).getDate())}`}
+                  onChange={(e) => setExitFor((x) => x && ({ ...x, date: e.target.value }))} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm" />
+              </label>
+              <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-sm">
+                <div className="flex justify-between"><span>Aylık net maaş</span><b>{fmt(exitFor.row.fullNetSalary)} ₺</b></div>
+                <div className="flex justify-between"><span>Günlük ücret (÷30)</span><b>{fmt(exitFor.row.dailyRate)} ₺</b></div>
+                <div className="flex justify-between"><span>Çalıştığı gün</span><b>{st.days} gün</b></div>
+                <div className="flex justify-between"><span>Hak ettiği</span><b>{fmt(st.earned)} ₺</b></div>
+                {exitFor.row.advanceTotal > 0 && <div className="flex justify-between text-amber-700"><span>− Bu ay aldığı avans</span><b>{fmt(exitFor.row.advanceTotal)} ₺</b></div>}
+                {st.paid > 0 && <div className="flex justify-between text-green-700"><span>− Bu ay ödenen</span><b>{fmt(st.paid)} ₺</b></div>}
+                <div className={`flex justify-between border-t pt-1 text-base ${st.remaining < 0 ? 'text-red-600' : 'text-indigo-700'}`}>
+                  <span>{st.remaining < 0 ? 'Fazla almış (borçlu)' : 'Kalan alacağı'}</span><b>{fmt(Math.abs(st.remaining))} ₺</b>
+                </div>
+              </div>
+              <p className="text-xs text-gray-500">Ayın 1&apos;inden (bu ay işe girdiyse giriş gününden) seçilen güne kadar, iki gün dahil. Tam ay = 30 gün = tam maaş. Kıdem/ihbar tazminatı dahil değildir. İşten çıktıysa çıkış tarihini Personel Özlük&apos;e girin; maaş tablosu o güne göre hesaplanır.</p>
+              {!exitFor.row.paidAt && st.remaining > 0 && (
+                <button
+                  onClick={() => { setPayFor({ row: exitFor.row, amount: String(st.remaining), note: `${st.days} gün (${new Date(exitFor.date).toLocaleDateString('tr-TR')}'e kadar)` }); setExitFor(null) }}
+                  className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-semibold text-white"
+                >
+                  Bu tutarı ödendi işaretle
+                </button>
+              )}
+            </div>
+          </div>
+        )
+      })()}
 
       {payFor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
