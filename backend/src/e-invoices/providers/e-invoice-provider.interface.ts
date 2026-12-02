@@ -87,4 +87,6 @@ export interface EInvoiceProvider {
   /** documentUuid: tekrar denemelerde aynı faturanın iki kez kesilmemesi için sabit ETTN */
   issue(settings: EInvoiceSettings, draft: EInvoiceDraft, documentUuid: string): Promise<EInvoiceIssueResult>;
   pdfUrl(settings: EInvoiceSettings, documentUuid: string, invoiceType: 'E_ARSIV' | 'E_FATURA'): Promise<string>;
+  /** İade nedeniyle fatura iptal et. ok=false ise fatura portalda zaten iptal/yok demektir — kayıt yine CANCELLED yapılabilir */
+  cancel(settings: EInvoiceSettings, documentUuid: string): Promise<{ ok: boolean; message: string }>;
 }
