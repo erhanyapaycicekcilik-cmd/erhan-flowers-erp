@@ -12,7 +12,7 @@ type Variant = {
   trendyolSalePrice?: string
   images?: string[]
   productCostDraft?: { salePrice?: string; marketplaceSalePrice?: string }
-  product?: { catalogCategory?: string | null }
+  product?: { catalogCategory?: string | null; shopPrice?: string | null }
 }
 
 function fmt(n: number) {
@@ -28,7 +28,7 @@ function imageUrl(img: string) {
 function ProductCard({ variant, ref: _ref }: { variant: Variant; ref?: React.Ref<HTMLDivElement> }) {
   const trendyol = Number(variant.trendyolSalePrice ?? variant.productCostDraft?.marketplaceSalePrice ?? 0)
   const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-  const shop = Number(variant.productCostDraft?.salePrice ?? variant.productCostDraft?.marketplaceSalePrice ?? trendyol)
+  const shop = Number(variant.product?.shopPrice ?? variant.productCostDraft?.salePrice ?? 0)
   const img = variant.images?.[0] ? imageUrl(variant.images[0]) : null
 
   return (
