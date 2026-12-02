@@ -33,5 +33,17 @@
   "ibanNo": "TR__ ____ ____ ____ ____ ____ __",
   "ibanHesapSahibi": "ERHAN FLOWERS ÇİÇEKÇİLİK ELEKTRONİK TİCARET VE SANAYİ LİMİTED ŞİRKETİ",
   "ibanSwift": "YAPITRISXXX",
-  "iyzicoAktif": false
+  "iyzicoAktif": false,
+  "promoCodes": [
+    {
+      "code": "TAKIPET10",
+      "type": "percent",
+      "value": 10,
+      "active": true,
+      "description": "Instagram takip indirimi",
+      "usageLimit": 0,
+      "usedCount": 0,
+      "expiresAt": null
+    }
+  ]
 }
