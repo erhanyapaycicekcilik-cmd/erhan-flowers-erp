@@ -12,8 +12,9 @@ const SENDER_STORAGE_KEY = 'adres-ciktisi-gonderen';
 type LabelSize = '100x150' | 'A5' | 'A4';
 type PaymentType = 'PESIN' | 'ODEMELI';
 
-type Item = { name: string; qty: string; price: string; productId?: number; imageUrl?: string };
-type ProductHit = { id: number; name: string; imageUrl?: string | null; salePrice?: number | null; trendyolSalePrice?: number | null };
+type Item = { name: string; qty: string; price: string; productId?: number; variantId?: number | null; stockCardId?: number | null; imageUrl?: string };
+type ProductHit = { id: number; name?: string; productName?: string; variantId?: number | null; stockCardId?: number | null; imageUrl?: string | null; salePrice?: number | null; trendyolSalePrice?: number | null };
+const hitName = (hit: ProductHit) => hit.productName || hit.name || '';
 
 type Sender = {
   name: string;
@@ -275,8 +276,11 @@ export default function AddressPrintPage() {
   function pickProduct(index: number, hit: ProductHit) {
     const price = hit.salePrice ?? hit.trendyolSalePrice ?? 0;
     updateItem(index, {
-      name: hit.name,
+      name: hitName(hit),
       productId: hit.id,
+      // Stok düşümü için: varyant (reçete) ve/veya stok kartı
+      variantId: hit.variantId ?? (hit.id > 0 ? hit.id : null),
+      stockCardId: hit.stockCardId ?? null,
       imageUrl: hit.imageUrl ?? undefined,
       price: price > 0 ? String(price) : items[index].price,
     });
@@ -432,6 +436,9 @@ export default function AddressPrintPage() {
                   discountAmount: 0,
                   stockFulfillmentType: 'READY_STOCK',
                   ...(i.productId ? { productId: i.productId } : {}),
+                  // Backend stok düşümü variantId / stockCardId okur (productId'yi okumaz)
+                  variantId: i.variantId ?? null,
+                  stockCardId: i.stockCardId ?? null,
                 }))
               : [{ productName: 'Sipariş', quantity: 1, unitPrice: 0, discountAmount: 0, stockFulfillmentType: 'READY_STOCK' }],
             customerNote: note.trim() || undefined,
@@ -708,7 +715,7 @@ export default function AddressPrintPage() {
                       className="input w-full"
                       value={item.name}
                       onChange={(e) => {
-                        updateItem(index, { name: e.target.value, productId: undefined, imageUrl: undefined });
+                        updateItem(index, { name: e.target.value, productId: undefined, variantId: undefined, stockCardId: undefined, imageUrl: undefined });
                         searchProducts(index, e.target.value);
                       }}
                       onFocus={() => { if ((productSuggestions[index]?.length ?? 0) > 0) setActiveProductSearch(index); }}
@@ -733,7 +740,7 @@ export default function AddressPrintPage() {
                             onMouseDown={() => pickProduct(index, hit)}
                           >
                             {hit.imageUrl && <img src={hit.imageUrl} alt="" className="h-8 w-8 flex-none rounded object-cover" />}
-                            <span className="flex-1 truncate">{hit.name}</span>
+                            <span className="flex-1 truncate">{hitName(hit)}</span>
                             {(hit.salePrice ?? hit.trendyolSalePrice ?? 0) > 0 && (
                               <span className="flex-none text-slate-500">₺{hit.salePrice ?? hit.trendyolSalePrice}</span>
                             )}

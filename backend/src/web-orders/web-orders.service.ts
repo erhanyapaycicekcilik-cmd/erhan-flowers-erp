@@ -6,6 +6,8 @@ import { MailService } from '../mail/mail.service'
 import { CreateWebOrderDto } from './dto/create-web-order.dto'
 import { PublicCatalogService } from '../public-catalog/public-catalog.service'
 import { ProductGroupsService } from '../public-catalog/product-groups.service'
+import { ProductsService } from '../products/products.service'
+import { deductWebOrderStock, restoreWebOrderStock, WEB_ORDER_STOCK_DEDUCT_STATUSES } from '../common/web-order-stock'
 
 const MAX_LINES = 50
 const MAX_QTY = 999
@@ -36,6 +38,7 @@ export class WebOrdersService implements OnApplicationBootstrap {
     private readonly mail: MailService,
     private readonly catalog: PublicCatalogService,
     private readonly groups: ProductGroupsService,
+    private readonly products: ProductsService,
   ) {}
 
   /** Ürün grubu sayfasından eklenen kalem: grubun o varyant için gösterdiği fiyat (priceOverride dahil) */
@@ -286,10 +289,30 @@ export class WebOrdersService implements OnApplicationBootstrap {
   }
 
   async updateStatus(id: number, status: string) {
-    return this.prisma.webOrder.update({
+    const updated = await this.prisma.webOrder.update({
       where: { id },
       data: { status: status as any },
     })
+    // Hazırlandı / kargoya verildi / teslim edildi → stok düşer (bir kez); iptal → düşülen stok geri eklenir
+    await this.syncStock(id, String(updated.status))
+    return updated
+  }
+
+  async syncStock(id: number, status: string, userId: number | null = null) {
+    try {
+      const affected = WEB_ORDER_STOCK_DEDUCT_STATUSES.includes(status)
+        ? await deductWebOrderStock(this.prisma, id, userId)
+        : status === 'CANCELLED'
+          ? await restoreWebOrderStock(this.prisma, id, userId)
+          : []
+      if (affected.length) {
+        this.products.broadcastStockCardUpdate(affected).catch((err) =>
+          this.logger.warn(`Web siparişi stok yayını hatası: ${err instanceof Error ? err.message : String(err)}`),
+        )
+      }
+    } catch (err) {
+      this.logger.error(`Web siparişi #${id} stok düşümü hatası`, err instanceof Error ? err.message : String(err))
+    }
   }
 
   async confirmPayment(orderNumber: string, signature: string, body: { bankAuthCode?: string; amount?: number }) {
