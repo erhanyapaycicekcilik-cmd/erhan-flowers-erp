@@ -202,6 +202,10 @@ export default function UrunKartiPage() {
   const [reel, setReel] = useState<{ url: string; blob: Blob; ext: string; forId: number } | null>(null)
   const [reelProgress, setReelProgress] = useState<number | null>(null)
   const [reelHint, setReelHint] = useState('')
+  const [yt, setYt] = useState<{ connected: boolean; channelTitle: string | null; channelUrl: string | null } | null>(null)
+  const [ytPrivacy, setYtPrivacy] = useState<'public' | 'unlisted' | 'private'>('public')
+  const [ytBusy, setYtBusy] = useState(false)
+  const [ytResult, setYtResult] = useState<{ ok: boolean; text: string; url?: string } | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const load = useCallback(async (q: string) => {
@@ -217,6 +221,12 @@ export default function UrunKartiPage() {
 
   useEffect(() => {
     load('')
+    api<{ connected: boolean; channelTitle: string | null; channelUrl: string | null }>('/integrations/youtube/status').then(setYt).catch(() => setYt(null))
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search).get('youtube')
+      if (q === 'connected') setYtResult({ ok: true, text: 'YouTube kanalı bağlandı.' })
+      if (q === 'error') setYtResult({ ok: false, text: 'YouTube bağlanamadı. Tekrar deneyin.' })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -328,6 +338,33 @@ export default function UrunKartiPage() {
       setReelHint((e as Error)?.message || 'Video oluşturulamadı.')
     } finally {
       setReelProgress(null)
+    }
+  }
+
+  async function uploadYoutube() {
+    if (!reel || !selected || ytBusy) return
+    const yText = texts.youtube
+    setYtBusy(true)
+    setYtResult(null)
+    try {
+      const form = new FormData()
+      form.append('file', reel.blob, `${selected.currentModelCode || selected.barcode || 'urun'}.${reel.ext}`)
+      form.append('title', yText?.title ?? selected.productName)
+      form.append('description', yText?.body ?? '')
+      form.append('tags', (yText?.body.match(/#[\p{L}\p{N}_]+/gu) ?? []).join(' '))
+      form.append('privacy', ytPrivacy)
+      const out = await api<{ url: string; privacy: string }>('/integrations/youtube/upload', { method: 'POST', body: form })
+      setYtResult({
+        ok: true,
+        url: out.url,
+        text: out.privacy === 'public'
+          ? 'YouTube Shorts\'a yüklendi.'
+          : `YouTube'a yüklendi (${out.privacy === 'unlisted' ? 'liste dışı' : 'özel'}).`,
+      })
+    } catch (e) {
+      setYtResult({ ok: false, text: (e as Error)?.message || 'YouTube\'a yüklenemedi.' })
+    } finally {
+      setYtBusy(false)
     }
   }
 
@@ -527,6 +564,51 @@ export default function UrunKartiPage() {
                   )}
                   {reelProgress !== null && <p className="mt-1 text-xs text-gray-500">Kayıt gerçek zamanlı yapılır; bu sekmede kalın.</p>}
                   {reelHint && <p className="mt-1 text-xs text-amber-600">{reelHint}</p>}
+
+                  <div className="mt-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-red-700 dark:text-red-300">YouTube Shorts — otomatik yükleme</div>
+                      {yt?.connected && yt.channelUrl && (
+                        <a href={yt.channelUrl} target="_blank" rel="noopener noreferrer" className="truncate text-[11px] text-red-700 dark:text-red-300 hover:underline">{yt.channelTitle || 'Kanal'}</a>
+                      )}
+                    </div>
+                    {!yt?.connected ? (
+                      <a
+                        href={`${apiBaseUrl}/integrations/gmail/auth?purpose=youtube`}
+                        className="mt-2 block w-full rounded-lg bg-red-600 hover:bg-red-700 py-2 text-center text-sm font-semibold text-white"
+                      >
+                        YouTube kanalını bağla
+                      </a>
+                    ) : (
+                      <>
+                        <div className="mt-2 flex gap-2">
+                          <select
+                            value={ytPrivacy}
+                            onChange={(e) => setYtPrivacy(e.target.value as 'public' | 'unlisted' | 'private')}
+                            className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 text-xs text-gray-900 dark:text-gray-100"
+                          >
+                            <option value="public">Herkese açık</option>
+                            <option value="unlisted">Liste dışı</option>
+                            <option value="private">Özel</option>
+                          </select>
+                          <button
+                            onClick={uploadYoutube}
+                            disabled={!reel || reel.forId !== selected.id || ytBusy}
+                            className="flex-1 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 py-2 text-sm font-semibold text-white"
+                          >
+                            {ytBusy ? 'Yükleniyor…' : 'YouTube\'a Yükle'}
+                          </button>
+                        </div>
+                        {(!reel || reel.forId !== selected.id) && <p className="mt-1 text-[11px] text-gray-500">Önce &quot;Video Oluştur&quot;a basın. Başlık ve açıklama YouTube sekmesindeki metinden alınır.</p>}
+                      </>
+                    )}
+                    {ytResult && (
+                      <p className={`mt-1 text-xs ${ytResult.ok ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-300'}`}>
+                        {ytResult.text}{' '}
+                        {ytResult.url && <a href={ytResult.url} target="_blank" rel="noopener noreferrer" className="font-semibold underline">Videoyu aç</a>}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="w-[320px] mt-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
