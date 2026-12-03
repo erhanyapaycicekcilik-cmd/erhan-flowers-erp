@@ -56,12 +56,21 @@ function PriceRow({
   )
 }
 
-function ProductCard({ variant, trendyolUrl, siteUrl }: { variant: Variant; trendyolUrl: string; siteUrl: string }) {
-  const trendyol = Number(variant.trendyolSalePrice ?? variant.productCostDraft?.marketplaceSalePrice ?? 0)
+// Kart fiyatları. Site = Trendyol −%25 (sitenin kuralı).
+// Dükkan kargosuz olduğu için siteden pahalı olamaz: kayıtlı dükkan fiyatı (reçete / ürün) siteden
+// düşükse o kullanılır, yoksa ya da siteden yüksekse site −%10.
+function cardPrices(v: Variant) {
+  const trendyol = Number(v.trendyolSalePrice ?? v.productCostDraft?.marketplaceSalePrice ?? 0)
   const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-  // Dükkan: maliyet reçetesi → elle girilen → siteden %10 indirim (kargo yok)
-  const shopExplicit = Number(variant.productCostDraft?.salePrice || variant.product?.shopPrice || 0)
-  const shop = shopExplicit > 0 ? shopExplicit : (site > 0 ? Math.round(site * 0.9) : 0)
+  const shopExplicit = Number(v.productCostDraft?.salePrice || v.product?.shopPrice || 0)
+  const shopFromSite = site > 0 ? Math.round(site * 0.9) : 0
+  let shop = shopExplicit > 0 ? Math.round(shopExplicit) : shopFromSite
+  if (site > 0 && shop >= site) shop = shopFromSite
+  return { trendyol, site, shop }
+}
+
+function ProductCard({ variant, trendyolUrl, siteUrl }: { variant: Variant; trendyolUrl: string; siteUrl: string }) {
+  const { trendyol, site, shop } = cardPrices(variant)
   const img = variant.images?.[0] ? imageUrl(variant.images[0]) : null
 
   return (
@@ -289,10 +298,7 @@ export default function UrunKartiPage() {
                   </button>
                   <a
                     href={(() => {
-                      const trendyol = Number(selected?.trendyolSalePrice ?? selected?.productCostDraft?.marketplaceSalePrice ?? 0)
-                      const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-                      const shopEx = Number(selected?.productCostDraft?.salePrice || selected?.product?.shopPrice || 0)
-                      const shop = shopEx > 0 ? shopEx : (site > 0 ? Math.round(site * 0.9) : 0)
+                      const { trendyol, site, shop } = cardPrices(selected)
                       const lines = [
                         `🌿 *${selected?.productName}*`,
                         '',
