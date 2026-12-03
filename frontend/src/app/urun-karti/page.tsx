@@ -242,8 +242,15 @@ export default function UrunKartiPage() {
 
   async function handleShare() {
     if (!preview) return
+    const link = siteUrl !== '#' ? siteUrl : undefined
+    // Instagram Hikâye'de tıklanan şey "Bağlantı" çıkartmasıdır; link panoya kopyalanır, çıkartmaya yapıştırılır
+    let copied = false
+    if (link) {
+      try { navigator.clipboard?.writeText(link).catch(() => undefined); copied = !!navigator.clipboard } catch { /* pano yok */ }
+    }
+    if (copied) setShareHint('Ürün linki kopyalandı. Instagram Hikâye: Çıkartma → Bağlantı → Yapıştır. WhatsApp Durum: açıklamada link hazır.')
     try {
-      const shared = await shareImage(preview.blob, fileName, siteUrl !== '#' ? siteUrl : undefined)
+      const shared = await shareImage(preview.blob, fileName, link)
       if (!shared) {
         downloadBlob(preview.blob, fileName)
         setShareHint('Bu cihaz doğrudan paylaşımı desteklemiyor; görsel indirildi. Telefondan açarsanız Instagram / WhatsApp seçilebilir.')
@@ -353,6 +360,17 @@ export default function UrunKartiPage() {
                   Paylaş — Instagram / WhatsApp Durum
                 </button>
 
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(siteUrl)
+                      .then(() => setShareHint('Ürün linki kopyalandı: ' + siteUrl))
+                      .catch(() => setShareHint(siteUrl))
+                  }}
+                  className="w-[320px] py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-semibold text-gray-700 dark:text-gray-200"
+                >
+                  Ürün Linkini Kopyala
+                </button>
+
                 <div className="flex gap-2 w-[320px]">
                   <button
                     onClick={() => preview && downloadBlob(preview.blob, fileName)}
@@ -378,9 +396,9 @@ export default function UrunKartiPage() {
                     WhatsApp Link
                   </a>
                 </div>
-                {shareHint && <p className="text-xs text-amber-600 text-center max-w-xs">{shareHint}</p>}
+                {shareHint && <p className="text-xs text-green-700 dark:text-green-400 text-center max-w-xs">{shareHint}</p>}
                 <p className="text-xs text-gray-400 text-center max-w-xs">
-                  Telefonda &quot;Paylaş&quot; → Instagram (Hikâye) veya WhatsApp (Durum) seçin. Bilgisayarda görsel indirilir.
+                  Telefonda &quot;Paylaş&quot; → Instagram (Hikâye) veya WhatsApp (Durum). Hikâyede tıklanabilir olması için: Çıkartma → Bağlantı → Yapıştır (link otomatik kopyalanır).
                 </p>
 
                 <div className="mt-4 text-xs font-semibold text-gray-500">Linkli kart (tıklanınca ilgili sayfaya gider)</div>
