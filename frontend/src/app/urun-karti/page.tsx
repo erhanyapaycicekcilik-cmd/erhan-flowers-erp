@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { AdminShell } from '@/components/AdminShell'
-import { api } from '@/lib/api'
+import { api, apiBaseUrl, getStoredToken } from '@/lib/api'
 import { buildPlatformTexts, HOOKS, PLATFORMS, type Platform, type PlatformText } from './caption'
 import { loadReelAssets, recordReel } from './reel'
 import { downloadBlob, renderShareImage, shareImage, type ShareFormat } from './share-image'
@@ -301,12 +301,29 @@ export default function UrunKartiPage() {
         images: selected.images ?? [],
         trendyol, site, shop,
       })
-      const out = await recordReel(assets, setReelProgress)
+      const recorded = await recordReel(assets, (p) => setReelProgress(p * 0.85))
+      // Tarayıcı kaydı parçalı MP4/WebM → Instagram yarıda kesiyor; sunucuda standart MP4'e çevrilir
+      setReelProgress(0.9)
+      let out: { blob: Blob; ext: 'mp4' | 'webm' } = recorded
+      try {
+        const form = new FormData()
+        form.append('file', recorded.blob, `reel.${recorded.ext}`)
+        const token = getStoredToken()
+        const res = await fetch(`${apiBaseUrl}/product-center/reel-normalize`, {
+          method: 'POST',
+          body: form,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          credentials: 'include',
+        })
+        if (!res.ok) throw new Error('normalize')
+        out = { blob: await res.blob(), ext: 'mp4' }
+      } catch {
+        setReelHint('Video sunucuda Instagram formatına çevrilemedi; ham kayıt kullanılıyor (Instagram\'da kesilebilir).')
+      }
       setReel((old) => {
         if (old) URL.revokeObjectURL(old.url)
         return { url: URL.createObjectURL(out.blob), blob: out.blob, ext: out.ext, forId: selected.id }
       })
-      if (out.ext !== 'mp4') setReelHint('Bu tarayıcı WebM kaydetti; Instagram kabul etmezse Chrome\'un güncel sürümüyle tekrar oluşturun.')
     } catch (e) {
       setReelHint((e as Error)?.message || 'Video oluşturulamadı.')
     } finally {
@@ -495,7 +512,7 @@ export default function UrunKartiPage() {
                     disabled={reelProgress !== null}
                     className="mt-2 w-full py-2.5 rounded-lg bg-gray-900 hover:bg-black disabled:opacity-70 text-white text-sm font-semibold"
                   >
-                    {reelProgress !== null ? `Video hazırlanıyor… %${Math.round(reelProgress * 100)}` : (reel && reel.forId === selected.id ? 'Videoyu Yeniden Oluştur' : 'Video Oluştur')}
+                    {reelProgress !== null ? (reelProgress >= 0.9 ? 'Instagram formatına çevriliyor…' : `Video hazırlanıyor… %${Math.round(reelProgress * 100)}`) : (reel && reel.forId === selected.id ? 'Videoyu Yeniden Oluştur' : 'Video Oluştur')}
                   </button>
                   {reel && reel.forId === selected.id && (
                     <div className="mt-2 flex gap-2">

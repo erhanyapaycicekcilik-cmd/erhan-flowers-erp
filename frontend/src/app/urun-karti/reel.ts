@@ -56,7 +56,7 @@ export function drawReelFrame(ctx: CanvasRenderingContext2D, t: number, assets: 
 
   // 1) Fotoğraflar: arka planda bulanık büyük hali, üstte kutu içinde yavaş yakınlaşma (Ken Burns) + geçişli değişim
   const photoEnd = 7
-  const box = { x: 114, y: 250, w: 852, h: 852 }
+  const box = { x: 160, y: 240, w: 760, h: 760 }
   const photoAt = (i: number) => {
     const seg = photoEnd / photos.length
     const s = i * seg
@@ -141,14 +141,14 @@ export function drawReelFrame(ctx: CanvasRenderingContext2D, t: number, assets: 
     ctx.fillStyle = '#ffffff'
     ctx.font = `800 54px ${FONT}`
     const nameLines = wrapLines(ctx, data.productName.replace(/^[\s\-–•.]+/, ''), width, 2)
-    let y = 1178 + (1 - nameIn) * 40
+    let y = 1078 + (1 - nameIn) * 40
     for (const line of nameLines) {
       ctx.fillText(line, left, y)
       y += 64
     }
     ctx.globalAlpha = 1
 
-    let rowY = 1178 + nameLines.length * 64 - 20
+    let rowY = 1078 + nameLines.length * 64 - 20
     const row = (start: number, label: string, price: number, opts: { color: string; fill: string; big?: boolean; strike?: boolean; note?: string }) => {
       const p = phase(t, start, 0.5)
       if (p <= 0) return
