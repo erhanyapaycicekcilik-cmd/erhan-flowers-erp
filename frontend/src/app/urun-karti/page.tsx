@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import { AdminShell } from '@/components/AdminShell'
 import { api } from '@/lib/api'
 import { buildCaption, HOOKS } from './caption'
+import { loadReelAssets, recordReel } from './reel'
 import { downloadBlob, renderShareImage, shareImage, type ShareFormat } from './share-image'
 
 type Variant = {
@@ -195,6 +196,9 @@ export default function UrunKartiPage() {
   const [hookIndex, setHookIndex] = useState(0)
   const [caption, setCaption] = useState('')
   const [captionHint, setCaptionHint] = useState('')
+  const [reel, setReel] = useState<{ url: string; blob: Blob; ext: string; forId: number } | null>(null)
+  const [reelProgress, setReelProgress] = useState<number | null>(null)
+  const [reelHint, setReelHint] = useState('')
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const load = useCallback(async (q: string) => {
@@ -282,6 +286,47 @@ export default function UrunKartiPage() {
     }))
     setCaptionHint('')
   }, [selected, hookIndex])
+
+  async function makeReel() {
+    if (!selected || reelProgress !== null) return
+    const { trendyol, site, shop } = cardPrices(selected)
+    setReelHint('')
+    setReelProgress(0)
+    try {
+      const assets = await loadReelAssets({
+        productName: selected.productName,
+        images: selected.images ?? [],
+        trendyol, site, shop,
+      })
+      const out = await recordReel(assets, setReelProgress)
+      setReel((old) => {
+        if (old) URL.revokeObjectURL(old.url)
+        return { url: URL.createObjectURL(out.blob), blob: out.blob, ext: out.ext, forId: selected.id }
+      })
+      if (out.ext !== 'mp4') setReelHint('Bu tarayıcı WebM kaydetti; Instagram kabul etmezse Chrome\'un güncel sürümüyle tekrar oluşturun.')
+    } catch (e) {
+      setReelHint((e as Error)?.message || 'Video oluşturulamadı.')
+    } finally {
+      setReelProgress(null)
+    }
+  }
+
+  async function shareReel() {
+    if (!reel || !selected) return
+    const name = `${selected.currentModelCode || selected.barcode || 'urun'}-reels.${reel.ext}`
+    try {
+      if (caption) navigator.clipboard?.writeText(caption).catch(() => undefined)
+      const shared = await shareImage(reel.blob, name)
+      if (!shared) {
+        downloadBlob(reel.blob, name)
+        setReelHint('Video indirildi. Telefondan açarsanız doğrudan Instagram Reels\'e paylaşabilirsiniz.')
+      } else if (caption) {
+        setReelHint('Açıklama kopyalandı — Reels açıklamasına yapıştırın. Müziği Instagram\'da ekleyin.')
+      }
+    } catch {
+      setReelHint('Paylaşım açılamadı; "Videoyu İndir" ile kaydedip paylaşın.')
+    }
+  }
 
   async function copyCaption() {
     try {
@@ -430,6 +475,34 @@ export default function UrunKartiPage() {
                 <p className="text-xs text-gray-400 text-center max-w-xs">
                   Telefonda &quot;Paylaş&quot; → Instagram (Hikâye) veya WhatsApp (Durum). Hikâyede tıklanabilir olması için: Çıkartma → Bağlantı → Yapıştır (link otomatik kopyalanır).
                 </p>
+
+                <div className="w-[320px] mt-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                  <div className="text-sm font-bold text-gray-900 dark:text-white">Reels videosu (hareketli, 10 sn)</div>
+                  <p className="mt-1 text-xs text-gray-500">Ürün fotoğrafları yakınlaşarak döner, fiyatlar sırayla gelir, sonda site linki. Müziği Instagram&apos;da ekleyin.</p>
+                  {reel && reel.forId === selected.id && (
+                    <video src={reel.url} controls playsInline loop className="mt-2 w-full rounded-lg bg-black" style={{ aspectRatio: '9 / 16' }} />
+                  )}
+                  <button
+                    onClick={makeReel}
+                    disabled={reelProgress !== null}
+                    className="mt-2 w-full py-2.5 rounded-lg bg-gray-900 hover:bg-black disabled:opacity-70 text-white text-sm font-semibold"
+                  >
+                    {reelProgress !== null ? `Video hazırlanıyor… %${Math.round(reelProgress * 100)}` : (reel && reel.forId === selected.id ? 'Videoyu Yeniden Oluştur' : 'Reels Videosu Oluştur')}
+                  </button>
+                  {reel && reel.forId === selected.id && (
+                    <div className="mt-2 flex gap-2">
+                      <button onClick={shareReel} className="flex-1 py-2.5 rounded-lg bg-gradient-to-r from-[#f58529] to-[#dd2a7b] text-white text-sm font-semibold">Reels&apos;e Paylaş</button>
+                      <button
+                        onClick={() => downloadBlob(reel.blob, `${selected.currentModelCode || selected.barcode || 'urun'}-reels.${reel.ext}`)}
+                        className="flex-1 py-2.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold"
+                      >
+                        Videoyu İndir
+                      </button>
+                    </div>
+                  )}
+                  {reelProgress !== null && <p className="mt-1 text-xs text-gray-500">Kayıt gerçek zamanlı yapılır; bu sekmede kalın.</p>}
+                  {reelHint && <p className="mt-1 text-xs text-amber-600">{reelHint}</p>}
+                </div>
 
                 <div className="w-[320px] mt-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
                   <div className="flex items-center justify-between gap-2 mb-2">

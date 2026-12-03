@@ -15,14 +15,14 @@ export type ShareCardData = {
   shop: number
 }
 
-const BG = '#0d1f14'
-const FONT = "'DM Sans', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+export const BG = '#0d1f14'
+export const FONT = "'DM Sans', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
 
 function fmt(n: number) {
   return '₺' + Math.round(n).toLocaleString('tr-TR')
 }
 
-async function loadProductImage(src: string | null | undefined): Promise<HTMLImageElement | null> {
+export async function loadProductImage(src: string | null | undefined): Promise<HTMLImageElement | null> {
   if (!src) return null
   try {
     const token = getStoredToken()
@@ -44,7 +44,7 @@ async function loadProductImage(src: string | null | undefined): Promise<HTMLIma
   }
 }
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+export function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath()
   ctx.moveTo(x + r, y)
   ctx.arcTo(x + w, y, x + w, y + h, r)
@@ -55,7 +55,7 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
 }
 
 /** Görseli kutuya "cover" gibi yerleştirir (taşanı kırpar). */
-function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, x: number, y: number, w: number, h: number) {
+export function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, x: number, y: number, w: number, h: number) {
   const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight)
   const sw = w / scale
   const sh = h / scale
@@ -64,7 +64,7 @@ function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, x: numb
   ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h)
 }
 
-function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
+export function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
   const words = text.split(/\s+/).filter(Boolean)
   const lines: string[] = []
   let line = ''
@@ -258,7 +258,7 @@ export async function renderShareImage(data: ShareCardData, format: ShareFormat)
 
 /** Telefonda paylaş menüsünü açar (Instagram, WhatsApp...). Desteklenmiyorsa false döner. */
 export async function shareImage(blob: Blob, fileName: string, text?: string): Promise<boolean> {
-  const file = new File([blob], fileName, { type: 'image/png' })
+  const file = new File([blob], fileName, { type: blob.type || 'image/png' })
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean }
   if (!nav.share || !nav.canShare?.({ files: [file] })) return false
   try {
