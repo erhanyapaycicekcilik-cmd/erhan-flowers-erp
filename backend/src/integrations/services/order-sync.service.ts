@@ -409,6 +409,37 @@ export class OrderSyncService {
       page++;
     }
 
+    // Tarih filtresinden bağımsız: Created/Picking/Invoiced statüsündeki TÜM açık siparişleri ayrıca çek.
+    // Böylece sayfa limiti (10×50=500) veya tarih aralığı dışında kalan eski açık siparişler kaçırılmaz.
+    const seenIds = new Set(allOrders.map((o) => String(o.id ?? o.shipmentPackageId ?? '')));
+    for (const status of ['Created', 'Picking', 'Invoiced']) {
+      let statusPage = 0;
+      let statusTotalPages = 1;
+      while (statusPage < statusTotalPages && statusPage < 10) {
+        const url = new URL(`${apiBase}/order/sellers/${supplierId}/v2/orders`);
+        url.searchParams.set('status', status);
+        url.searchParams.set('orderByField', 'PackageLastModifiedDate');
+        url.searchParams.set('orderByDirection', 'DESC');
+        url.searchParams.set('page', String(statusPage));
+        url.searchParams.set('size', '50');
+
+        const response = await fetch(url.toString(), { method: 'GET', headers });
+        if (!response.ok) break;
+        const data = (await response.json()) as { content?: TrendyolOrder[]; totalPages?: number };
+        if (statusPage === 0) statusTotalPages = Math.min(Number(data.totalPages ?? 1), 10);
+        if (Array.isArray(data.content)) {
+          for (const order of data.content) {
+            const oid = String(order.id ?? order.shipmentPackageId ?? '');
+            if (oid && !seenIds.has(oid)) {
+              seenIds.add(oid);
+              allOrders.push(order);
+            }
+          }
+        }
+        statusPage++;
+      }
+    }
+
     return allOrders;
   }
 
