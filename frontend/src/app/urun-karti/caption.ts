@@ -99,3 +99,68 @@ export function buildCaption(input: {
   ]
   return lines.filter((l): l is string => l !== null).join('\n')
 }
+
+export type Platform = 'instagram' | 'tiktok' | 'youtube' | 'pinterest'
+export type PlatformText = { title?: string; body: string; link?: string }
+
+export const PLATFORMS: Array<{ key: Platform; label: string; uploadUrl: string; uploadLabel: string; tip: string }> = [
+  { key: 'instagram', label: 'Instagram', uploadUrl: 'https://www.instagram.com/', uploadLabel: 'Instagram\'ı aç', tip: 'Reels / gönderi açıklamasına yapıştırın. Hikâyede link için: Çıkartma → Bağlantı.' },
+  { key: 'tiktok', label: 'TikTok', uploadUrl: 'https://www.tiktok.com/tiktokstudio/upload', uploadLabel: 'TikTok yükleme sayfası', tip: 'Videoyu yükleyip açıklamaya yapıştırın. Müziği TikTok\'ta ekleyin. Link profildeki bağlantıdan.' },
+  { key: 'youtube', label: 'YouTube Shorts', uploadUrl: 'https://www.youtube.com/upload', uploadLabel: 'YouTube yükleme sayfası', tip: '9:16 ve 60 sn altı olduğu için otomatik Shorts olur. Başlık ve açıklamayı ayrı ayrı yapıştırın.' },
+  { key: 'pinterest', label: 'Pinterest', uploadUrl: 'https://www.pinterest.com/pin-creation-tool/', uploadLabel: 'Pinterest pin oluştur', tip: 'Pinterest\'te link tıklanabilir: "Bağlantı" alanına ürün linkini yapıştırın; pine dokunan satış sayfasına gider.' },
+]
+
+function cleanName(name: string) {
+  return name.replace(/^[\s\-–•.]+/, '').trim()
+}
+
+function clip(text: string, max: number) {
+  return text.length <= max ? text : `${text.slice(0, max - 1).replace(/\s+\S*$/, '')}…`
+}
+
+export function buildPlatformTexts(input: Parameters<typeof buildCaption>[0]): Record<Platform, PlatformText> {
+  const name = cleanName(input.productName)
+  const hook = HOOKS[((input.hookIndex % HOOKS.length) + HOOKS.length) % HOOKS.length]
+  const desc = shortDescription(input.description, 300)
+  const tags = hashtagsFor(input.productName, input.category)
+  const price = input.site > 0 ? `${tl(input.site)}${input.trendyol > input.site ? ` (Trendyol'da ${tl(input.trendyol)})` : ''}` : ''
+  const link = input.siteUrl
+
+  const tiktok = [
+    hook,
+    `${name}${input.site > 0 ? ` — sitede ${tl(input.site)}` : ''}`,
+    'Link profilimizde 🔗 · DM\'den sipariş',
+    '',
+    ['#yapaybitki', ...tags.slice(0, 5), '#keşfet', '#fyp', '#evdekorasyonu'].filter((t, i, a) => a.indexOf(t) === i).join(' '),
+  ].join('\n')
+
+  const youtubeTitle = clip(`${name}${input.site > 0 ? ` | ${tl(input.site)}` : ''} | Erhan Flowers #shorts`, 100)
+  const youtubeBody = [
+    hook,
+    '',
+    name,
+    desc || null,
+    '',
+    price ? `💚 Fiyat: ${price}` : null,
+    input.shop > 0 ? `🏪 Dükkanda: ${tl(input.shop)}` : null,
+    link ? `🛒 Sipariş: ${link}` : null,
+    '📍 Erhan Flowers — Sarılar, Manavgat',
+    '',
+    ['#shorts', ...tags.slice(0, 10)].join(' '),
+  ].filter((l): l is string => l !== null).join('\n')
+
+  const pinterestTitle = clip(`${name}${input.site > 0 ? ` – ${tl(input.site)}` : ''}`, 100)
+  const pinterestBody = clip([
+    `${hook.replace(/\s*[^\p{L}\p{N}\s!?.,'"—-]+\s*$/u, '').replace(/[.!?]*$/, '')}.`,
+    desc || name,
+    price ? `Fiyat: ${price}. Türkiye'nin her yerine kargo.` : 'Türkiye\'nin her yerine kargo.',
+    tags.slice(0, 6).join(' '),
+  ].join(' '), 500)
+
+  return {
+    instagram: { body: buildCaption(input), link },
+    tiktok: { body: tiktok, link },
+    youtube: { title: youtubeTitle, body: youtubeBody, link },
+    pinterest: { title: pinterestTitle, body: pinterestBody, link },
+  }
+}

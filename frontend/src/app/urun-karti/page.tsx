@@ -2,8 +2,8 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { AdminShell } from '@/components/AdminShell'
-import { api } from '@/lib/api'
-import { buildCaption, HOOKS } from './caption'
+import { api, apiBaseUrl, getStoredToken } from '@/lib/api'
+import { buildPlatformTexts, HOOKS, PLATFORMS, type Platform, type PlatformText } from './caption'
 import { loadReelAssets, recordReel } from './reel'
 import { downloadBlob, renderShareImage, shareImage, type ShareFormat } from './share-image'
 
@@ -194,7 +194,10 @@ export default function UrunKartiPage() {
   const [rendering, setRendering] = useState(false)
   const [shareHint, setShareHint] = useState('')
   const [hookIndex, setHookIndex] = useState(0)
-  const [caption, setCaption] = useState('')
+  const [platform, setPlatform] = useState<Platform>('instagram')
+  const [texts, setTexts] = useState<Partial<Record<Platform, PlatformText>>>({})
+  const caption = texts[platform]?.body ?? ''
+  const platformInfo = PLATFORMS.find((p) => p.key === platform)!
   const [captionHint, setCaptionHint] = useState('')
   const [reel, setReel] = useState<{ url: string; blob: Blob; ext: string; forId: number } | null>(null)
   const [reelProgress, setReelProgress] = useState<number | null>(null)
@@ -276,7 +279,7 @@ export default function UrunKartiPage() {
   useEffect(() => {
     if (!selected) return
     const { trendyol, site, shop } = cardPrices(selected)
-    setCaption(buildCaption({
+    setTexts(buildPlatformTexts({
       hookIndex,
       productName: selected.productName,
       description: selected.productDescription,
@@ -298,12 +301,29 @@ export default function UrunKartiPage() {
         images: selected.images ?? [],
         trendyol, site, shop,
       })
-      const out = await recordReel(assets, setReelProgress)
+      const recorded = await recordReel(assets, (p) => setReelProgress(p * 0.85))
+      // Tarayıcı kaydı parçalı MP4/WebM → Instagram yarıda kesiyor; sunucuda standart MP4'e çevrilir
+      setReelProgress(0.9)
+      let out: { blob: Blob; ext: 'mp4' | 'webm' } = recorded
+      try {
+        const form = new FormData()
+        form.append('file', recorded.blob, `reel.${recorded.ext}`)
+        const token = getStoredToken()
+        const res = await fetch(`${apiBaseUrl}/product-center/reel-normalize`, {
+          method: 'POST',
+          body: form,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          credentials: 'include',
+        })
+        if (!res.ok) throw new Error('normalize')
+        out = { blob: await res.blob(), ext: 'mp4' }
+      } catch {
+        setReelHint('Video sunucuda Instagram formatına çevrilemedi; ham kayıt kullanılıyor (Instagram\'da kesilebilir).')
+      }
       setReel((old) => {
         if (old) URL.revokeObjectURL(old.url)
         return { url: URL.createObjectURL(out.blob), blob: out.blob, ext: out.ext, forId: selected.id }
       })
-      if (out.ext !== 'mp4') setReelHint('Bu tarayıcı WebM kaydetti; Instagram kabul etmezse Chrome\'un güncel sürümüyle tekrar oluşturun.')
     } catch (e) {
       setReelHint((e as Error)?.message || 'Video oluşturulamadı.')
     } finally {
@@ -319,19 +339,24 @@ export default function UrunKartiPage() {
       const shared = await shareImage(reel.blob, name)
       if (!shared) {
         downloadBlob(reel.blob, name)
-        setReelHint('Video indirildi. Telefondan açarsanız doğrudan Instagram Reels\'e paylaşabilirsiniz.')
+        setReelHint('Video indirildi. Aşağıdan platformu seçip yükleme sayfasını açın, metinleri kopyalayıp yapıştırın.')
       } else if (caption) {
-        setReelHint('Açıklama kopyalandı — Reels açıklamasına yapıştırın. Müziği Instagram\'da ekleyin.')
+        setReelHint(`${platformInfo.label} açıklaması kopyalandı — yüklerken açıklamaya yapıştırın. Müziği uygulamada ekleyin.`)
       }
     } catch {
       setReelHint('Paylaşım açılamadı; "Videoyu İndir" ile kaydedip paylaşın.')
     }
   }
 
-  async function copyCaption() {
+  function editText(field: 'title' | 'body', value: string) {
+    setTexts((curr) => ({ ...curr, [platform]: { ...(curr[platform] ?? { body: '' }), [field]: value } }))
+  }
+
+  async function copyText(value: string | undefined, what: string) {
+    if (!value) return
     try {
-      await navigator.clipboard.writeText(caption)
-      setCaptionHint('Açıklama kopyalandı — Instagram\'da "Bir açıklama ekle" alanına yapıştırın.')
+      await navigator.clipboard.writeText(value)
+      setCaptionHint(`${what} kopyalandı — ${platformInfo.label}'da ilgili alana yapıştırın.`)
     } catch {
       setCaptionHint('Kopyalanamadı; kutudaki metni seçip kopyalayın.')
     }
@@ -477,8 +502,8 @@ export default function UrunKartiPage() {
                 </p>
 
                 <div className="w-[320px] mt-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
-                  <div className="text-sm font-bold text-gray-900 dark:text-white">Reels videosu (hareketli, 10 sn)</div>
-                  <p className="mt-1 text-xs text-gray-500">Ürün fotoğrafları yakınlaşarak döner, fiyatlar sırayla gelir, sonda site linki. Müziği Instagram&apos;da ekleyin.</p>
+                  <div className="text-sm font-bold text-gray-900 dark:text-white">Video (Reels · TikTok · Shorts · Pinterest, 10 sn)</div>
+                  <p className="mt-1 text-xs text-gray-500">Ürün fotoğrafları yakınlaşarak döner, fiyatlar sırayla gelir, sonda site linki. Aynı video tüm platformlara uyar; müziği uygulamada ekleyin.</p>
                   {reel && reel.forId === selected.id && (
                     <video src={reel.url} controls playsInline loop className="mt-2 w-full rounded-lg bg-black" style={{ aspectRatio: '9 / 16' }} />
                   )}
@@ -487,11 +512,11 @@ export default function UrunKartiPage() {
                     disabled={reelProgress !== null}
                     className="mt-2 w-full py-2.5 rounded-lg bg-gray-900 hover:bg-black disabled:opacity-70 text-white text-sm font-semibold"
                   >
-                    {reelProgress !== null ? `Video hazırlanıyor… %${Math.round(reelProgress * 100)}` : (reel && reel.forId === selected.id ? 'Videoyu Yeniden Oluştur' : 'Reels Videosu Oluştur')}
+                    {reelProgress !== null ? (reelProgress >= 0.9 ? 'Instagram formatına çevriliyor…' : `Video hazırlanıyor… %${Math.round(reelProgress * 100)}`) : (reel && reel.forId === selected.id ? 'Videoyu Yeniden Oluştur' : 'Video Oluştur')}
                   </button>
                   {reel && reel.forId === selected.id && (
                     <div className="mt-2 flex gap-2">
-                      <button onClick={shareReel} className="flex-1 py-2.5 rounded-lg bg-gradient-to-r from-[#f58529] to-[#dd2a7b] text-white text-sm font-semibold">Reels&apos;e Paylaş</button>
+                      <button onClick={shareReel} className="flex-1 py-2.5 rounded-lg bg-gradient-to-r from-[#f58529] to-[#dd2a7b] text-white text-sm font-semibold">Paylaş ({platformInfo.label})</button>
                       <button
                         onClick={() => downloadBlob(reel.blob, `${selected.currentModelCode || selected.barcode || 'urun'}-reels.${reel.ext}`)}
                         className="flex-1 py-2.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold"
@@ -506,7 +531,7 @@ export default function UrunKartiPage() {
 
                 <div className="w-[320px] mt-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
                   <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="text-sm font-bold text-gray-900 dark:text-white">Gönderi açıklaması</div>
+                    <div className="text-sm font-bold text-gray-900 dark:text-white">Paylaşım metni</div>
                     <button
                       onClick={() => setHookIndex((i) => (i + 1) % HOOKS.length)}
                       className="text-xs font-semibold text-green-700 dark:text-green-400 hover:underline"
@@ -514,18 +539,66 @@ export default function UrunKartiPage() {
                       Başka kanca ↻
                     </button>
                   </div>
+                  <div className="mb-2 grid grid-cols-4 gap-1 rounded-lg bg-gray-100 dark:bg-gray-800 p-1 text-[11px] font-semibold">
+                    {PLATFORMS.map((p) => (
+                      <button
+                        key={p.key}
+                        onClick={() => { setPlatform(p.key); setCaptionHint('') }}
+                        className={`rounded-md py-1.5 ${platform === p.key ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow' : 'text-gray-500'}`}
+                      >
+                        {p.key === 'youtube' ? 'YouTube' : p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mb-2 text-xs text-gray-500">{platformInfo.tip}</p>
+                  {texts[platform]?.title !== undefined && (
+                    <div className="mb-2">
+                      <div className="flex items-center justify-between text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        <span>Başlık</span>
+                        <button onClick={() => copyText(texts[platform]?.title, 'Başlık')} className="text-green-700 dark:text-green-400 hover:underline">Kopyala</button>
+                      </div>
+                      <input
+                        value={texts[platform]?.title ?? ''}
+                        onChange={(e) => editText('title', e.target.value)}
+                        className="mt-1 w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 p-2 text-xs text-gray-900 dark:text-gray-100"
+                      />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between text-xs font-semibold text-gray-600 dark:text-gray-300">
+                    <span>Açıklama</span>
+                    <button onClick={() => copyText(caption, 'Açıklama')} className="text-green-700 dark:text-green-400 hover:underline">Kopyala</button>
+                  </div>
                   <textarea
                     value={caption}
-                    onChange={(e) => setCaption(e.target.value)}
-                    rows={12}
-                    className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 p-2 text-xs leading-relaxed text-gray-900 dark:text-gray-100"
+                    onChange={(e) => editText('body', e.target.value)}
+                    rows={platform === 'pinterest' ? 6 : 11}
+                    className="mt-1 w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 p-2 text-xs leading-relaxed text-gray-900 dark:text-gray-100"
                   />
-                  <button
-                    onClick={copyCaption}
-                    className="mt-2 w-full py-2.5 rounded-lg bg-[#dd2a7b] hover:bg-[#c41f6c] text-white text-sm font-semibold"
-                  >
-                    Açıklamayı Kopyala (kanca + açıklama + hashtag)
-                  </button>
+                  {platform === 'pinterest' && texts.pinterest?.link && (
+                    <div className="mt-1">
+                      <div className="flex items-center justify-between text-xs font-semibold text-gray-600 dark:text-gray-300">
+                        <span>Bağlantı (tıklanabilir)</span>
+                        <button onClick={() => copyText(texts.pinterest?.link, 'Bağlantı')} className="text-green-700 dark:text-green-400 hover:underline">Kopyala</button>
+                      </div>
+                      <div className="mt-1 truncate rounded-md bg-gray-100 dark:bg-gray-800 p-2 text-xs text-gray-700 dark:text-gray-300">{texts.pinterest.link}</div>
+                    </div>
+                  )}
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      onClick={() => copyText(caption, 'Açıklama')}
+                      className="flex-1 py-2.5 rounded-lg bg-[#dd2a7b] hover:bg-[#c41f6c] text-white text-sm font-semibold"
+                    >
+                      Açıklamayı Kopyala
+                    </button>
+                    <a
+                      href={platformInfo.uploadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 py-2.5 rounded-lg bg-gray-900 hover:bg-black text-white text-center text-sm font-semibold"
+                    >
+                      {platformInfo.uploadLabel} ↗
+                    </a>
+                  </div>
                   {captionHint && <p className="mt-1 text-xs text-green-700 dark:text-green-400">{captionHint}</p>}
                 </div>
 

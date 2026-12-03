@@ -1,6 +1,13 @@
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Request, Response } from 'express';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+const execFileAsync = promisify(execFile);
 import { AuthGuard } from '../auth/auth.guard';
 import { OwnerGuard } from '../auth/owner.guard';
 import { ProductCenterService } from './product-center.service';
@@ -145,6 +152,44 @@ export class ProductCenterController {
     res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.send(buffer);
+  }
+
+  /**
+   * Ürün Fiyat Kartı videosu (tarayıcıda MediaRecorder ile kaydedilen) → Instagram/TikTok/YouTube/Pinterest uyumlu MP4.
+   * Tarayıcı kaydı parçalı (fragmented) MP4/WebM olur: süre bilgisi eksik, kare hızı düzensiz → Instagram videoyu yarıda
+   * kesiyordu. ffmpeg: 1080x1920, sabit 30 fps, H.264 High yuv420p, sessiz AAC ses kanalı, moov başta (faststart).
+   */
+  @Post('reel-normalize')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 80 * 1024 * 1024 } }))
+  async reelNormalize(@UploadedFile() file: Express.Multer.File, @Res() res: Response) {
+    if (!file?.buffer?.length) throw new BadRequestException('Video dosyası gerekli.');
+    const dir = await mkdtemp(join(tmpdir(), 'reel-'));
+    try {
+      const input = join(dir, 'in');
+      const output = join(dir, 'out.mp4');
+      await writeFile(input, file.buffer);
+      await execFileAsync('ffmpeg', [
+        '-y', '-hide_banner', '-loglevel', 'error',
+        '-i', input,
+        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+        '-map', '0:v:0', '-map', '1:a:0',
+        '-vf', 'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x0d1f14,fps=30,format=yuv420p',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level', '4.1', '-crf', '20',
+        '-r', '30', '-g', '60',
+        '-c:a', 'aac', '-b:a', '128k',
+        '-shortest', '-t', '60',
+        '-movflags', '+faststart',
+        output,
+      ], { timeout: 120000, maxBuffer: 10 * 1024 * 1024 });
+      const out = await readFile(output);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Disposition', 'attachment; filename="reel.mp4"');
+      res.send(out);
+    } catch (err) {
+      throw new BadRequestException(`Video dönüştürülemedi: ${(err as Error)?.message?.slice(0, 200) ?? ''}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   @Get('variants')
