@@ -147,6 +147,13 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
       content.push(...(data.content ?? []));
     }
 
+    // Tarih filtresinden bağımsız olarak tüm açık siparişleri çek (Created/Picking/Invoiced)
+    // Böylece 10 günden eski ama hâlâ işlemde olan siparişler de yakalanır
+    for (const status of ['Created', 'Picking', 'Invoiced']) {
+      const statusContent = await this.fetchOrdersByStatus(status);
+      content.push(...statusContent);
+    }
+
     const orders = content.map((order) => this.mapOrder(order));
     return Array.from(new Map(orders.map((order) => [order.externalOrderId, order])).values());
   }
@@ -511,6 +518,40 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
       throw new Error(`Trendyol siparis cekme basarisiz. HTTP ${response.status}: ${await this.safeErrorText(response)}`);
     }
     return response.json().catch(() => ({})) as Promise<{ content?: Array<Record<string, any>>; totalPages?: number }>;
+  }
+
+  private async fetchOrdersByStatus(status: string): Promise<Array<Record<string, any>>> {
+    const size = 50;
+    const content: Array<Record<string, any>> = [];
+    for (let page = 0; page < 10; page += 1) {
+      const response = await this.requestOrdersByStatus({ size, page, status });
+      if (!response.ok) break;
+      const data = await response.json().catch(() => ({}) as { content?: Array<Record<string, any>>; totalPages?: number });
+      content.push(...((data as { content?: Array<Record<string, any>> }).content ?? []));
+      if (page + 1 >= Number((data as { totalPages?: number }).totalPages ?? 1)) break;
+    }
+    return content;
+  }
+
+  private requestOrdersByStatus(options: { size: number; page: number; status: string }) {
+    const supplierId = this.env('SUPPLIER_ID');
+    const apiBaseUrl = this.env('API_URL').replace(/\/+$/, '');
+    const url = new URL(`${apiBaseUrl}/order/sellers/${supplierId}/v2/orders`);
+    url.searchParams.set('orderByField', 'PackageLastModifiedDate');
+    url.searchParams.set('orderByDirection', 'DESC');
+    url.searchParams.set('sortDirection', 'DESC');
+    url.searchParams.set('page', String(options.page));
+    url.searchParams.set('size', String(options.size));
+    url.searchParams.set('status', options.status);
+
+    return fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+        'User-Agent': `${supplierId} - SelfIntegration`,
+        Accept: 'application/json',
+      },
+    });
   }
 
   private async fetchOrderCount(status?: string, attempt = 1): Promise<number> {
