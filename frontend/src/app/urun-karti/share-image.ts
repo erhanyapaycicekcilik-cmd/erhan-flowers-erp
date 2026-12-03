@@ -110,7 +110,7 @@ export async function renderShareImage(data: ShareCardData, format: ShareFormat)
   const photoX = format === 'story' ? pad : pad
   const photoY = format === 'story' ? 150 : pad
   const photoW = format === 'story' ? W - pad * 2 : 520
-  const photoH = format === 'story' ? 900 : H - pad * 2
+  const photoH = format === 'story' ? 800 : H - pad * 2
   ctx.save()
   roundRect(ctx, photoX, photoY, photoW, photoH, 36)
   ctx.clip()
@@ -216,8 +216,23 @@ export async function renderShareImage(data: ShareCardData, format: ShareFormat)
     y += h + gap
   }
 
+  // Hikâye: Instagram "Bağlantı" çıkartmasının konacağı yer (resim tıklanamaz, tıklanan çıkartmadır)
+  if (format === 'story') {
+    const by = Math.max(y + 10, 1660)
+    const bw = 720
+    const bx = (W - bw) / 2
+    roundRect(ctx, bx, by, bw, 96, 48)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill()
+    ctx.fillStyle = BG
+    ctx.font = `800 36px ${FONT}`
+    ctx.textAlign = 'center'
+    ctx.fillText('Satın al → bağlantıya dokun', W / 2, by + 61)
+    ctx.textAlign = 'left'
+  }
+
   // Alt bilgi
-  const footY = format === 'story' ? H - 90 : H - pad
+  const footY = format === 'story' ? H - 70 : H - pad
   ctx.fillStyle = 'rgba(255,255,255,0.55)'
   ctx.font = `600 ${format === 'story' ? 32 : 24}px ${FONT}`
   if (format === 'story') {
