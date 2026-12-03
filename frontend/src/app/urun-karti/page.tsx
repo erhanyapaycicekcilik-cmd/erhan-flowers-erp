@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { AdminShell } from '@/components/AdminShell'
 import { api } from '@/lib/api'
+import { downloadBlob, renderShareImage, shareImage, type ShareFormat } from './share-image'
 
 type Variant = {
   id: number
@@ -56,12 +57,37 @@ function PriceRow({
   )
 }
 
-function ProductCard({ variant, trendyolUrl, siteUrl }: { variant: Variant; trendyolUrl: string; siteUrl: string }) {
-  const trendyol = Number(variant.trendyolSalePrice ?? variant.productCostDraft?.marketplaceSalePrice ?? 0)
+// Kart fiyatları. Site = Trendyol −%25 (sitenin kuralı).
+// Dükkan kargosuz olduğu için siteden pahalı olamaz: kayıtlı dükkan fiyatı (reçete / ürün) siteden
+// düşükse o kullanılır, yoksa ya da siteden yüksekse site −%10.
+function cardPrices(v: Variant) {
+  const trendyol = Number(v.trendyolSalePrice ?? v.productCostDraft?.marketplaceSalePrice ?? 0)
   const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-  // Dükkan: maliyet reçetesi → elle girilen → siteden %10 indirim (kargo yok)
-  const shopExplicit = Number(variant.productCostDraft?.salePrice || variant.product?.shopPrice || 0)
-  const shop = shopExplicit > 0 ? shopExplicit : (site > 0 ? Math.round(site * 0.9) : 0)
+  const shopExplicit = Number(v.productCostDraft?.salePrice || v.product?.shopPrice || 0)
+  const shopFromSite = site > 0 ? Math.round(site * 0.9) : 0
+  let shop = shopExplicit > 0 ? Math.round(shopExplicit) : shopFromSite
+  if (site > 0 && shop >= site) shop = shopFromSite
+  return { trendyol, site, shop }
+}
+
+// Sitenin ürün adresi: /urun/<ad>-<model kodu> (backend public-catalog productSlug ile aynı kural)
+function slugify(value: string) {
+  return value
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/ı/g, 'i')
+    .replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+function siteProductUrl(v: Variant) {
+  const code = v.currentModelCode || v.barcode
+  if (!code) return 'https://www.erhanflowers.com/urunler?q=' + encodeURIComponent(v.productName)
+  return `https://www.erhanflowers.com/urun/${slugify(v.productName)}-${slugify(code)}`
+}
+
+function ProductCard({ variant, trendyolUrl, siteUrl }: { variant: Variant; trendyolUrl: string; siteUrl: string }) {
+  const { trendyol, site, shop } = cardPrices(variant)
   const img = variant.images?.[0] ? imageUrl(variant.images[0]) : null
 
   return (
@@ -159,8 +185,10 @@ export default function UrunKartiPage() {
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<Variant | null>(null)
-  const [downloading, setDownloading] = useState(false)
-  const cardRef = useRef<HTMLDivElement>(null)
+  const [format, setFormat] = useState<ShareFormat>('story')
+  const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(null)
+  const [rendering, setRendering] = useState(false)
+  const [shareHint, setShareHint] = useState('')
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const load = useCallback(async (q: string) => {
@@ -185,25 +213,47 @@ export default function UrunKartiPage() {
     debounceRef.current = setTimeout(() => load(val), 400)
   }
 
-  async function handleDownload() {
-    if (!cardRef.current || !selected) return
-    setDownloading(true)
+  // Seçili ürün / biçim değişince paylaşım görselini yeniden çiz
+  useEffect(() => {
+    if (!selected) return
+    let cancelled = false
+    setRendering(true)
+    setShareHint('')
+    const { trendyol, site, shop } = cardPrices(selected)
+    renderShareImage({
+      productName: selected.productName,
+      modelCode: selected.currentModelCode,
+      image: selected.images?.[0] ?? null,
+      trendyol, site, shop,
+    }, format)
+      .then((blob) => {
+        if (cancelled) return
+        setPreview((old) => {
+          if (old) URL.revokeObjectURL(old.url)
+          return { url: URL.createObjectURL(blob), blob }
+        })
+      })
+      .catch(() => { if (!cancelled) setShareHint('Görsel oluşturulamadı.') })
+      .finally(() => { if (!cancelled) setRendering(false) })
+    return () => { cancelled = true }
+  }, [selected, format])
+
+  const fileName = `${selected?.currentModelCode || selected?.barcode || 'urun-karti'}-${format === 'story' ? 'durum' : 'gonderi'}.png`
+
+  async function handleShare() {
+    if (!preview) return
     try {
-      const { default: html2canvas } = await import('html2canvas')
-      const canvas = await html2canvas(cardRef.current, { useCORS: true, scale: 2, backgroundColor: '#0d1f14' })
-      const link = document.createElement('a')
-      link.download = `${selected.currentModelCode || selected.barcode || 'urun-karti'}.png`
-      link.href = canvas.toDataURL('image/png')
-      link.click()
+      const shared = await shareImage(preview.blob, fileName)
+      if (!shared) {
+        downloadBlob(preview.blob, fileName)
+        setShareHint('Bu cihaz doğrudan paylaşımı desteklemiyor; görsel indirildi. Telefondan açarsanız Instagram / WhatsApp seçilebilir.')
+      }
     } catch {
-      alert('İndirme için ekran görüntüsü alın (Android: Güç + Ses kısma).')
-    } finally {
-      setDownloading(false)
+      setShareHint('Paylaşım açılamadı, "İndir" ile kaydedip galeriden paylaşabilirsiniz.')
     }
   }
 
-  const siteSlug = selected?.currentModelCode?.toLowerCase().replace(/[^a-z0-9]+/g, '-') ?? ''
-  const siteUrl = selected ? `https://www.erhanflowers.com/urun/${siteSlug}` : '#'
+  const siteUrl = selected ? siteProductUrl(selected) : '#'
   const trendyolUrl = selected?.trendyolProductUrl || (selected ? `https://www.trendyol.com/sr?q=${encodeURIComponent(selected.productName)}` : '#')
 
   return (
@@ -211,7 +261,7 @@ export default function UrunKartiPage() {
       <div className="p-6 max-w-7xl mx-auto">
         <div className="mb-6">
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Ürün Fiyat Kartı</h1>
-          <p className="text-sm text-gray-500 mt-1">Fiyat satırına tıklayınca ilgili platforma gider</p>
+          <p className="text-sm text-gray-500 mt-1">Instagram / WhatsApp durumunda paylaşmak için hazır görsel</p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -270,41 +320,64 @@ export default function UrunKartiPage() {
           <div className="flex flex-col items-center gap-4">
             {selected ? (
               <>
-                <div ref={cardRef}>
-                  <ProductCard variant={selected} trendyolUrl={trendyolUrl} siteUrl={siteUrl} />
+                <div className="flex w-[320px] rounded-lg border border-gray-300 dark:border-gray-600 p-1 text-xs font-semibold">
+                  {([['story', 'Durum / Hikâye (9:16)'], ['post', 'Gönderi (kare)']] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setFormat(key)}
+                      className={`flex-1 rounded-md py-2 ${format === key ? 'bg-green-600 text-white' : 'text-gray-600 dark:text-gray-300'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
 
-                <div className="flex gap-2 w-[320px] mt-1">
+                <div
+                  className="relative w-[320px] overflow-hidden rounded-2xl bg-[#0d1f14] shadow-xl"
+                  style={{ aspectRatio: format === 'story' ? '9 / 16' : '1 / 1' }}
+                >
+                  {preview && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={preview.url} alt="Paylaşım görseli" className="h-full w-full object-contain" />
+                  )}
+                  {rendering && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/30 text-sm text-white">Görsel hazırlanıyor…</div>
+                  )}
+                </div>
+
+                <button
+                  onClick={handleShare}
+                  disabled={!preview || rendering}
+                  className="w-[320px] py-3 rounded-lg bg-gradient-to-r from-[#f58529] via-[#dd2a7b] to-[#25D366] disabled:opacity-60 text-white text-sm font-bold"
+                >
+                  Paylaş — Instagram / WhatsApp Durum
+                </button>
+
+                <div className="flex gap-2 w-[320px]">
                   <button
-                    onClick={handleDownload}
-                    disabled={downloading}
+                    onClick={() => preview && downloadBlob(preview.blob, fileName)}
+                    disabled={!preview || rendering}
                     className="flex-1 py-2.5 rounded-lg bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
                   >
-                    {downloading ? (
-                      <span className="animate-spin text-base">↻</span>
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                    )}
-                    {downloading ? '...' : 'İndir'}
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                    Görseli İndir
                   </button>
                   <a
                     href={(() => {
-                      const trendyol = Number(selected?.trendyolSalePrice ?? selected?.productCostDraft?.marketplaceSalePrice ?? 0)
-                      const site = trendyol > 0 ? Math.round(trendyol * 0.75) : 0
-                      const shopEx = Number(selected?.productCostDraft?.salePrice || selected?.product?.shopPrice || 0)
-                      const shop = shopEx > 0 ? shopEx : (site > 0 ? Math.round(site * 0.9) : 0)
+                      const { trendyol, site, shop } = cardPrices(selected)
+                      // WhatsApp önizlemesi mesajdaki İLK linkten yapılır → ilk link sitenin ürün sayfası olmalı
+                      // (ürün resmi + ad + fiyat kartı çıkar, tıklayınca satış sayfası açılır).
+                      // Emoji kullanılmaz: WhatsApp masaüstü wa.me linkindeki emojileri � gösteriyor.
+                      const tl = (n: number) => '₺' + Math.round(n).toLocaleString('tr-TR')
                       const lines = [
-                        `🌿 *${selected?.productName}*`,
+                        site > 0 ? siteUrl : null,
                         '',
-                        trendyol > 0 ? `🟠 Trendyol: ₺${Math.round(trendyol).toLocaleString('tr-TR')}` : '',
-                        trendyol > 0 ? trendyolUrl : '',
+                        `*${selected.productName}*`,
+                        site > 0 ? `Sitede: *${tl(site)}*${trendyol > site ? ` (Trendyol'da ${tl(trendyol)})` : ''}` : null,
+                        shop > 0 ? `Dükkanda: ${tl(shop)}` : null,
                         '',
-                        site > 0 ? `🟢 Site: ₺${Math.round(site).toLocaleString('tr-TR')}` : '',
-                        site > 0 ? siteUrl : '',
-                        '',
-                        shop > 0 ? `🏪 Dükkan: ₺${Math.round(shop).toLocaleString('tr-TR')}` : '',
-                        shop > 0 ? MAPS_URL : '',
-                      ].filter(Boolean).join('\n')
+                        site > 0 ? 'Satın almak için linke dokunun.' : null,
+                      ].filter((l) => l !== null).join('\n')
                       return `https://wa.me/?text=${encodeURIComponent(lines)}`
                     })()}
                     target="_blank"
@@ -312,12 +385,16 @@ export default function UrunKartiPage() {
                     className="flex-1 py-2.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
                   >
                     <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
-                    WhatsApp
+                    WhatsApp (resimli link)
                   </a>
                 </div>
+                {shareHint && <p className="text-xs text-amber-600 text-center max-w-xs">{shareHint}</p>}
                 <p className="text-xs text-gray-400 text-center max-w-xs">
-                  Fiyat satırına tıkla → ilgili sayfaya gider
+                  Telefonda &quot;Paylaş&quot; → Instagram (Hikâye) veya WhatsApp (Durum) seçin. Bilgisayarda görsel indirilir.
                 </p>
+
+                <div className="mt-4 text-xs font-semibold text-gray-500">Linkli kart (tıklanınca ilgili sayfaya gider)</div>
+                <ProductCard variant={selected} trendyolUrl={trendyolUrl} siteUrl={siteUrl} />
               </>
             ) : (
               <div className="text-gray-400 text-sm py-12">Soldan ürün seçin</div>
