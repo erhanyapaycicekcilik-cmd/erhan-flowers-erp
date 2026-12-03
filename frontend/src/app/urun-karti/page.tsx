@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { AdminShell } from '@/components/AdminShell'
 import { api } from '@/lib/api'
+import { buildCaption, HOOKS } from './caption'
 import { downloadBlob, renderShareImage, shareImage, type ShareFormat } from './share-image'
 
 type Variant = {
@@ -12,6 +13,8 @@ type Variant = {
   currentModelCode?: string
   trendyolSalePrice?: string
   trendyolProductUrl?: string
+  productDescription?: string | null
+  catalogCategory?: string | null
   images?: string[]
   productCostDraft?: { salePrice?: string; marketplaceSalePrice?: string }
   product?: { catalogCategory?: string | null; shopPrice?: string | null }
@@ -189,6 +192,9 @@ export default function UrunKartiPage() {
   const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(null)
   const [rendering, setRendering] = useState(false)
   const [shareHint, setShareHint] = useState('')
+  const [hookIndex, setHookIndex] = useState(0)
+  const [caption, setCaption] = useState('')
+  const [captionHint, setCaptionHint] = useState('')
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const load = useCallback(async (q: string) => {
@@ -261,6 +267,30 @@ export default function UrunKartiPage() {
   }
 
   const siteUrl = selected ? siteProductUrl(selected) : '#'
+
+  // Hazır açıklama (kanca + açıklama + fiyat + link + hashtag); ürün/kanca değişince yeniden yazılır, elle düzenlenebilir
+  useEffect(() => {
+    if (!selected) return
+    const { trendyol, site, shop } = cardPrices(selected)
+    setCaption(buildCaption({
+      hookIndex,
+      productName: selected.productName,
+      description: selected.productDescription,
+      category: selected.catalogCategory ?? selected.product?.catalogCategory,
+      trendyol, site, shop,
+      siteUrl: site > 0 ? siteProductUrl(selected) : undefined,
+    }))
+    setCaptionHint('')
+  }, [selected, hookIndex])
+
+  async function copyCaption() {
+    try {
+      await navigator.clipboard.writeText(caption)
+      setCaptionHint('Açıklama kopyalandı — Instagram\'da "Bir açıklama ekle" alanına yapıştırın.')
+    } catch {
+      setCaptionHint('Kopyalanamadı; kutudaki metni seçip kopyalayın.')
+    }
+  }
   const trendyolUrl = selected?.trendyolProductUrl || (selected ? `https://www.trendyol.com/sr?q=${encodeURIComponent(selected.productName)}` : '#')
 
   return (
@@ -400,6 +430,31 @@ export default function UrunKartiPage() {
                 <p className="text-xs text-gray-400 text-center max-w-xs">
                   Telefonda &quot;Paylaş&quot; → Instagram (Hikâye) veya WhatsApp (Durum). Hikâyede tıklanabilir olması için: Çıkartma → Bağlantı → Yapıştır (link otomatik kopyalanır).
                 </p>
+
+                <div className="w-[320px] mt-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="text-sm font-bold text-gray-900 dark:text-white">Gönderi açıklaması</div>
+                    <button
+                      onClick={() => setHookIndex((i) => (i + 1) % HOOKS.length)}
+                      className="text-xs font-semibold text-green-700 dark:text-green-400 hover:underline"
+                    >
+                      Başka kanca ↻
+                    </button>
+                  </div>
+                  <textarea
+                    value={caption}
+                    onChange={(e) => setCaption(e.target.value)}
+                    rows={12}
+                    className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 p-2 text-xs leading-relaxed text-gray-900 dark:text-gray-100"
+                  />
+                  <button
+                    onClick={copyCaption}
+                    className="mt-2 w-full py-2.5 rounded-lg bg-[#dd2a7b] hover:bg-[#c41f6c] text-white text-sm font-semibold"
+                  >
+                    Açıklamayı Kopyala (kanca + açıklama + hashtag)
+                  </button>
+                  {captionHint && <p className="mt-1 text-xs text-green-700 dark:text-green-400">{captionHint}</p>}
+                </div>
 
                 <div className="mt-4 text-xs font-semibold text-gray-500">Linkli kart (tıklanınca ilgili sayfaya gider)</div>
                 <ProductCard variant={selected} trendyolUrl={trendyolUrl} siteUrl={siteUrl} />
