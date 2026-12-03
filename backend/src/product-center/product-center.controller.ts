@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import { OwnerGuard } from '../auth/owner.guard';
 import { ProductCenterService } from './product-center.service';
@@ -114,6 +114,39 @@ export class ProductCenterController {
   }
 
   // Ürün düzenleme endpoint'leri
+  /**
+   * Ürün Fiyat Kartı (Instagram / WhatsApp durum görseli) için ürün fotoğrafını aynı kaynaktan verir.
+   * Trendyol CDN gibi dış adresler CORS izni vermediği için tarayıcı tuvale çizemiyor.
+   * Sadece bilinen görsel sunucuları (SSRF koruması) ve kendi /uploads, /stock-images yolları.
+   */
+  @Get('card-image')
+  async cardImage(@Query('url') url: string, @Res() res: Response) {
+    const raw = String(url ?? '').trim();
+    if (!raw) throw new BadRequestException('Görsel adresi gerekli.');
+    let target: URL;
+    if (raw.startsWith('/')) {
+      if (!/^\/(uploads|stock-images)\//.test(raw) || raw.includes('..') || /\/\.personel(\/|$)/i.test(raw)) {
+        throw new BadRequestException('Görsel yolu geçersiz.');
+      }
+      target = new URL(raw, `http://127.0.0.1:${process.env.PORT || 8001}`);
+    } else {
+      try { target = new URL(raw); } catch { throw new BadRequestException('Görsel adresi geçersiz.'); }
+      const host = target.hostname.toLowerCase();
+      const allowed = ['dsmcdn.com', 'erhanflowers.com', 'florayapaycicek.com', 'hepsiburada.net', 'n11scdn.com', 'googleusercontent.com'];
+      if (target.protocol !== 'https:' || !allowed.some((h) => host === h || host.endsWith(`.${h}`))) {
+        throw new BadRequestException('Bu görsel sunucusuna izin verilmiyor.');
+      }
+    }
+    const response = await fetch(target, { signal: AbortSignal.timeout(15000), redirect: 'error' }).catch(() => null);
+    const type = response?.headers.get('content-type') ?? '';
+    if (!response?.ok || !type.startsWith('image/')) throw new BadRequestException('Görsel alınamadı.');
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > 15 * 1024 * 1024) throw new BadRequestException('Görsel çok büyük.');
+    res.setHeader('Content-Type', type);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buffer);
+  }
+
   @Get('variants')
   listVariants(@Query('search') search?: string) {
     return this.productCenter.listVariantsForEdit(search);
