@@ -110,7 +110,7 @@ const TRENDYOL_POT_HEIGHT_BUCKETS: SizeBucket[] = [
 @Injectable()
 export class TrendyolAdapter extends BaseIntegrationAdapter {
   platform: IntegrationPlatform = 'TRENDYOL';
-  private readonly defaultLookbackDays = 3;
+  private readonly defaultLookbackDays = 10;
   private readonly summaryRetryDelayMs = 800;
   private readonly defaultBrandId = 1354823;
 
