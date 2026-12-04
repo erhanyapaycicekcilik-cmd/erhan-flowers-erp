@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, ImageOff, RefreshCw } from 'lucide-react';
+import Link from 'next/link';
+import { Camera, Copy, ImageOff, RefreshCw, Send, X } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { api, apiFileUrl } from '@/lib/api';
 
@@ -25,8 +26,11 @@ type Row = {
   floraPrice: number;
   ready: boolean;
   warnings: string[];
-  existingCopy: { variantId: number; modelCode: string | null; productName: string; status: string } | null;
+  existingCopy: { variantId: number; modelCode: string | null; barcode?: string | null; productName: string; status: string; images?: string[] } | null;
 };
+type SendResult = { platform: string; ok: boolean; errorMessage?: string; message?: string };
+const FLORA_SEND_PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'];
+const PLATFORM_LABEL: Record<string, string> = { TRENDYOL: 'Trendyol', TRENDYOL_FLORA: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', TRENDRUM: 'Trendrum' };
 type Result = { sourceVariantId: number; ok: boolean; skipped?: boolean; modelCode?: string; barcode?: string; productName?: string; price?: number; error?: string; message?: string };
 
 const tl = (n: number) => `${Math.round(n || 0).toLocaleString('tr-TR')} TL`;
@@ -42,6 +46,62 @@ export default function FloraPotlessCopyPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [results, setResults] = useState<Result[] | null>(null);
+  const [busy, setBusy] = useState<Record<number, string>>({});
+  const [sendOut, setSendOut] = useState<Record<number, SendResult[] | string>>({});
+
+  function patchCopy(sourceVariantId: number, images: string[]) {
+    setRows((curr) => curr.map((r) => (r.sourceVariantId === sourceVariantId && r.existingCopy ? { ...r, existingCopy: { ...r.existingCopy, images } } : r)));
+  }
+
+  // Saksısız fotoğraflar Flora ürününün kendi görsellerine eklenir (Ürün Merkezi ile aynı uç nokta)
+  async function uploadPhotos(row: Row, files: FileList | null) {
+    const copy = row.existingCopy;
+    if (!copy || !files?.length) return;
+    setBusy((b) => ({ ...b, [row.sourceVariantId]: 'Fotoğraf yükleniyor…' }));
+    let images = copy.images ?? [];
+    try {
+      const list = Array.from(files).filter((f) => f.type.startsWith('image/')).slice(0, 8);
+      // sırayla yükle; ilk seçilen kapak olsun diye tersten (uç nokta yeni görseli başa ekler)
+      for (const file of list.reverse()) {
+        const data = new FormData();
+        data.append('file', file);
+        const out = await api<{ variant: { images: unknown } }>(`/production-costs/variants/${copy.variantId}/image`, { method: 'POST', body: data });
+        images = Array.isArray(out.variant?.images) ? (out.variant.images as string[]) : images;
+        patchCopy(row.sourceVariantId, images);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy((b) => { const n = { ...b }; delete n[row.sourceVariantId]; return n; });
+    }
+  }
+
+  async function removePhoto(row: Row, imagePath: string) {
+    const copy = row.existingCopy;
+    if (!copy || !window.confirm('Bu fotoğraf silinsin mi?')) return;
+    try {
+      const out = await api<{ variant: { images: unknown } }>(`/production-costs/variants/${copy.variantId}/image/delete`, { method: 'POST', json: { imagePath } });
+      patchCopy(row.sourceVariantId, Array.isArray(out.variant?.images) ? (out.variant.images as string[]) : []);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function sendToFlora(row: Row) {
+    const copy = row.existingCopy;
+    if (!copy) return;
+    if (!(copy.images ?? []).length) { setError(`${copy.modelCode}: önce saksısız fotoğraf ekleyin.`); return; }
+    if (!window.confirm(`${copy.modelCode} Flora Yapay Çiçek mağazasında Trendyol, Hepsiburada, N11 ve Trendrum'a gönderilsin mi?`)) return;
+    setBusy((b) => ({ ...b, [row.sourceVariantId]: 'Gönderiliyor…' }));
+    try {
+      const out = await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: [copy.variantId], platforms: FLORA_SEND_PLATFORMS } });
+      setSendOut((s) => ({ ...s, [row.sourceVariantId]: out.results }));
+    } catch (e) {
+      setSendOut((s) => ({ ...s, [row.sourceVariantId]: (e as Error).message }));
+    } finally {
+      setBusy((b) => { const n = { ...b }; delete n[row.sourceVariantId]; return n; });
+    }
+  }
 
   async function load() {
     setLoading(true);
@@ -97,7 +157,7 @@ export default function FloraPotlessCopyPage() {
           <p className="mt-1 text-sm text-slate-600">
             Seçilen her ürün Flora Yapay Çiçek&apos;te <b>ayrı yeni ürün</b> olarak açılır: kendi FL- model kodu ve barkodu, adı &quot;… Saksısız&quot;,
             reçetesi Erhan reçetesinden saksı kalemleri çıkarılarak, fiyatı saksısız reçeteden (maliyet + %kâr + KDV + kargo + %35) hesaplanır.
-            <b> Fotoğraf kopyalanmaz</b> — saksısız çekimi Flora Ürün Yükleme ekranından ekleyip reçeteyi onaylayınca pazaryerine gönderilir.
+            <b> Fotoğraf kopyalanmaz</b> — açılan ürünün satırındaki <b>Ekle</b> kutusundan saksısız fotoğrafı yükleyin (soldaki saksılı fotoğraf referans), sonra <b>Flora&apos;ya gönder</b> ile Flora&apos;nın Trendyol, Hepsiburada, N11 ve Trendrum mağazalarına gönderin.
           </p>
           <div className="mt-3 flex flex-wrap items-end gap-3">
             <label className="text-xs font-semibold text-slate-600">
@@ -137,7 +197,7 @@ export default function FloraPotlessCopyPage() {
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-xs text-slate-500">Sıradaki adım: Flora → Flora Ürün Yükleme&apos;de model koduyla arayın, saksısız fotoğrafları ekleyin, reçeteyi kontrol edip onaylayın, pazaryerlerine gönderin.</p>
+            <p className="mt-2 text-xs text-slate-500">Sıradaki adım: aşağıda açılan ürünün satırında <b>Ekle</b> ile saksısız fotoğrafı yükleyin, sonra <b>Flora&apos;ya gönder</b>. Ürünler ERP&apos;de açılır; pazaryerinde görünmeleri için gönderilmeleri gerekir.</p>
           </div>
         )}
 
@@ -203,7 +263,42 @@ export default function FloraPotlessCopyPage() {
                     </td>
                     <td className="p-2 text-xs">
                       {r.existingCopy ? (
-                        <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">Açıldı: {r.existingCopy.modelCode}</span>
+                        <div className="w-64 space-y-2">
+                          <Link href={`/flora/urunler?variantId=${r.existingCopy.variantId}`} className="inline-block rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800 hover:underline">
+                            Açıldı: {r.existingCopy.modelCode} ↗
+                          </Link>
+                          <div className="flex flex-wrap gap-1">
+                            {(r.existingCopy.images ?? []).map((img) => (
+                              <div key={img} className="relative">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={imgSrc(img)} alt="" className="h-14 w-14 rounded object-cover" />
+                                <button type="button" title="Sil" onClick={() => removePhoto(r, img)} className="absolute -right-1 -top-1 rounded-full bg-white p-0.5 text-red-600 shadow">
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            ))}
+                            <label className="flex h-14 w-14 cursor-pointer flex-col items-center justify-center rounded border-2 border-dashed border-emerald-300 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50">
+                              <Camera size={16} />
+                              Ekle
+                              <input type="file" accept="image/*" multiple className="hidden" disabled={Boolean(busy[r.sourceVariantId])} onChange={(e) => { void uploadPhotos(r, e.target.files); e.target.value = ''; }} />
+                            </label>
+                          </div>
+                          {!(r.existingCopy.images ?? []).length && <div className="text-amber-700">Saksısız fotoğraf yok — gönderilemez</div>}
+                          <button type="button" className="btn btn-primary !px-2 !py-1 text-xs" disabled={Boolean(busy[r.sourceVariantId]) || !(r.existingCopy.images ?? []).length} onClick={() => sendToFlora(r)}>
+                            <Send size={13} /> Flora&apos;ya gönder
+                          </button>
+                          {busy[r.sourceVariantId] && <div className="text-slate-500">{busy[r.sourceVariantId]}</div>}
+                          {typeof sendOut[r.sourceVariantId] === 'string' && <div className="text-red-700">{sendOut[r.sourceVariantId] as string}</div>}
+                          {Array.isArray(sendOut[r.sourceVariantId]) && (
+                            <ul className="space-y-0.5">
+                              {(sendOut[r.sourceVariantId] as SendResult[]).map((x, i) => (
+                                <li key={i} className={x.ok ? 'text-emerald-700' : 'text-red-700'}>
+                                  {x.ok ? '✓' : '✗'} {PLATFORM_LABEL[x.platform] ?? x.platform}{!x.ok && x.errorMessage ? `: ${x.errorMessage}` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       ) : r.warnings.length ? (
                         <ul className="space-y-0.5 text-amber-700">{r.warnings.map((w) => <li key={w}>• {w}</li>)}</ul>
                       ) : (
