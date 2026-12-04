@@ -1232,10 +1232,22 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const prices = (b.prices && typeof b.prices === 'object' ? b.prices : {}) as Record<string, unknown>;
     const only = Array.isArray(b.keys) ? new Set((b.keys as unknown[]).map(String)) : null;
     const categoryId = Math.trunc(Number(b.categoryId)) || null;
+    // Sabit maliyet listesi: saksı boyu → TL, bambu boyu → TL (adet başı), ilan başı genel gider. Stok kartı fiyatından bağımsız.
+    const money = (v: unknown) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null; };
+    const costMap = (v: unknown) => Object.fromEntries(Object.entries((v && typeof v === 'object' ? v : {}) as Record<string, unknown>)
+      .map(([k, x]) => [String(Math.trunc(Number(k))), money(x)]).filter(([, x]) => x !== null)) as Record<string, number>;
+    const fixed = b.fixed && typeof b.fixed === 'object' && (b.fixed as any).enabled !== false
+      ? {
+        potCosts: costMap((b.fixed as any).potCosts),
+        bambooCosts: costMap((b.fixed as any).bambooCosts),
+        overhead: money((b.fixed as any).overhead) ?? 0,
+        defaultStock: Math.max(0, Math.trunc(Number((b.fixed as any).defaultStock) || 0)),
+      }
+      : null;
     if (!pots.length || !colors.length || !heights.length) throw new BadRequestException('Saksı boyu/adet, renk ve bambu boyu girilmelidir.');
     const total = pots.reduce((n: number, p: any) => n + p.counts.length, 0) * colors.length * heights.length;
     if (total > 400) throw new BadRequestException(`Çok fazla kombinasyon (${total}); en fazla 400.`);
-    return { sourceCode, baseName, pots, colors, heights, bambooCards, prices, only, categoryId };
+    return { sourceCode, baseName, pots, colors, heights, bambooCards, prices, only, categoryId, fixed };
   }
 
   async matrixPlan(body: unknown) {
@@ -1266,9 +1278,24 @@ export class ProductCenterService implements OnApplicationBootstrap {
       const bambooId = Number(input.bambooCards[String(height)] || 0);
       const potId = Number(color.potCards[String(pot.length)] || 0);
       const warnings: string[] = [];
-      if (!bambooId || !cardById.has(bambooId)) warnings.push(`${height} cm bambu stok kartı seçilmedi`);
-      if (!potId || !cardById.has(potId)) warnings.push(`${pot.length} cm ${color.name} saksı kartı seçilmedi`);
-      const cost = Math.round(((unitCost.get(bambooId) ?? 0) * count + (unitCost.get(potId) ?? 0) + extrasCost) * 100) / 100;
+      const fixed = input.fixed;
+      const hasCards = Boolean(bambooId && cardById.has(bambooId) && potId && cardById.has(potId));
+      let cost: number;
+      let bambooUnit = unitCost.get(bambooId) ?? 0;
+      let potUnit = unitCost.get(potId) ?? 0;
+      if (fixed) {
+        const b = fixed.bambooCosts[String(height)];
+        const p = fixed.potCosts[String(pot.length)];
+        if (b == null) warnings.push(`${height} cm bambu maliyeti girilmedi`);
+        if (p == null) warnings.push(`${pot.length} cm saksı maliyeti girilmedi`);
+        bambooUnit = b ?? 0;
+        potUnit = p ?? 0;
+        cost = Math.round((bambooUnit * count + potUnit + fixed.overhead) * 100) / 100;
+      } else {
+        if (!bambooId || !cardById.has(bambooId)) warnings.push(`${height} cm bambu stok kartı seçilmedi`);
+        if (!potId || !cardById.has(potId)) warnings.push(`${pot.length} cm ${color.name} saksı kartı seçilmedi`);
+        cost = Math.round((bambooUnit * count + potUnit + extrasCost) * 100) / 100;
+      }
       const calc = priceFromRecipe({ cost, profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping });
       const manual = Number(input.prices[key]);
       const bambooStock = cardById.get(bambooId)?.stockQuantity ?? 0;
@@ -1279,8 +1306,9 @@ export class ProductCenterService implements OnApplicationBootstrap {
         productName: `${input.baseName} ${height} Cm ${count} Adet Bambulu ${pot.length} Cm ${color.name} Saksılı`.replace(/\s+/g, ' ').trim(),
         bambooCardId: bambooId || null, potCardId: potId || null,
         bambooCardName: cardById.get(bambooId)?.name ?? null, potCardName: cardById.get(potId)?.name ?? null,
-        cost, shopPrice: calc.shop, sitePrice: calc.site, price: manual > 0 ? Math.round(manual) : calc.marketplace,
-        stock: bambooId && potId ? Math.max(0, Math.min(Math.floor(Number(bambooStock) / count), Math.floor(Number(potStock)))) : 0,
+        cost, bambooUnitCost: bambooUnit, potUnitCost: potUnit, overhead: fixed ? fixed.overhead : extrasCost,
+        shopPrice: calc.shop, sitePrice: calc.site, price: manual > 0 ? Math.round(manual) : calc.marketplace,
+        stock: hasCards ? Math.max(0, Math.min(Math.floor(Number(bambooStock) / count), Math.floor(Number(potStock)))) : fixed ? fixed.defaultStock : 0,
         warnings,
       });
     }
@@ -1300,7 +1328,9 @@ export class ProductCenterService implements OnApplicationBootstrap {
       summary: {
         variantId: source.id, modelCode: prefix, productName: source.productName, store,
         imageCount: Array.isArray(source.images) ? source.images.length : 0,
-        extrasCost, extrasItems: extras.map((e) => e.name), profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping,
+        extrasCost: input.fixed ? input.fixed.overhead : extrasCost,
+        extrasItems: input.fixed ? ['Genel gider (sabit liste)'] : extras.map((e) => e.name),
+        fixedCosts: Boolean(input.fixed), profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping,
         category: category ? { id: category.id, name: category.name, trendyolCategoryId: category.trendyolCategoryId, hepsiburadaCategoryId: category.hepsiburadaCategoryId, n11CategoryId: category.n11CategoryId } : null,
       },
       rows,
@@ -1319,7 +1349,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const categoryId = input.categoryId ?? source.product?.categoryId ?? null;
     if (!categoryId) throw new BadRequestException('Kategori seçilmeli (şablon ürünün kategorisi yok).');
     const blocked = plan.rows.filter((r) => !r.exists && r.warnings.length);
-    if (blocked.length) throw new BadRequestException(`Stok kartı eksik: ${Array.from(new Set(blocked.flatMap((r) => r.warnings))).slice(0, 6).join('; ')}`);
+    if (blocked.length) throw new BadRequestException(`Eksik bilgi: ${Array.from(new Set(blocked.flatMap((r) => r.warnings))).slice(0, 6).join('; ')}`);
     const results: Array<Record<string, unknown>> = [];
     for (const row of plan.rows) {
       if (row.exists) { results.push({ key: row.key, modelCode: row.modelCode, variantId: row.variantId, barcode: row.barcode, created: false }); continue; }
@@ -1364,7 +1394,12 @@ export class ProductCenterService implements OnApplicationBootstrap {
           profitMarginPercent: Number(draft?.profitMarginPercent ?? 45), commissionPercent: Number(draft?.commissionPercent ?? source.commissionPercent ?? 21),
           vatPercent: Number(draft?.vatPercent ?? 20), shippingCost: Number(draft?.shippingCost ?? 0), desi: Number(draft?.desi ?? 1),
           marketplaceMarkupPercent: Number(draft?.marketplaceMarkupPercent ?? 35), campaignBufferPercent: Number(draft?.campaignBufferPercent ?? 0),
-          items: [
+          items: input.fixed ? [
+            // Sabit maliyet: MANUAL kalemler (stok kartı fiyatı değişse de maliyet değişmez; kart bağlıysa stok takibi için kalır)
+            { name: `Bambu ${row.height} cm${row.bambooCardName ? ` (${row.bambooCardName})` : ''}`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'MANUAL', stockCardId: row.bambooCardId, manualUnitCost: row.bambooUnitCost, isActive: true },
+            { name: `Saksı ${row.potLength} cm ${row.color}${row.potCardName ? ` (${row.potCardName})` : ''}`, group: 'POT', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: row.potCardId, manualUnitCost: row.potUnitCost, isActive: true },
+            ...(input.fixed.overhead > 0 ? [{ name: 'Genel gider', group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: input.fixed.overhead, isActive: true }] : []),
+          ] : [
             { name: row.bambooCardName ?? `Bambu ${row.height} cm`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'AUTO', stockCardId: row.bambooCardId, manualUnitCost: 0, isActive: true },
             { name: row.potCardName ?? `Saksı ${row.potLength} cm ${row.color}`, group: 'POT', quantity: 1, unit: 'adet', source: 'AUTO', stockCardId: row.potCardId, manualUnitCost: 0, isActive: true },
             ...extras.map((it) => ({

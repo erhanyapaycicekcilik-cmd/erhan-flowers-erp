@@ -17,7 +17,7 @@ type PotRow = { length: number; counts: string };
 type ColorRow = { name: string; code: string; potCards: Record<string, number> };
 type Row = {
   key: string; potLength: number; color: string; count: number; height: number; modelCode: string; productName: string;
-  cost: number; price: number; stock: number; warnings: string[]; exists: boolean; variantId: number | null;
+  cost: number; price: number; stock: number; bambooUnitCost?: number; potUnitCost?: number; overhead?: number; shopPrice?: number; sitePrice?: number; warnings: string[]; exists: boolean; variantId: number | null;
 };
 type Summary = {
   modelCode: string; productName: string; store: string; imageCount: number; extrasCost: number; extrasItems: string[];
@@ -43,6 +43,14 @@ const DEFAULT = {
   ] as ColorRow[],
   heights: '100, 120, 140, 160, 180, 200',
   bambooCards: {} as Record<string, number>,
+  // Sabit maliyet listesi (stok kartı fiyatından bağımsız)
+  fixedEnabled: true,
+  potCosts: { '50': 750, '70': 900, '100': 1250, '120': 1500 } as Record<string, number>,
+  bambooBase: 55,
+  bambooStep: 5,
+  bambooCostOverride: {} as Record<string, number>,
+  overhead: 300,
+  defaultStock: 10,
 };
 const PLATFORMS = [
   { key: 'TRENDYOL', label: 'Trendyol' },
@@ -112,6 +120,15 @@ export default function CombinationListingPage() {
   const heights = useMemo(() => nums(cfg.heights), [cfg.heights]);
   const total = cfg.pots.reduce((n, p) => n + nums(p.counts).length, 0) * cfg.colors.length * heights.length;
   const category = categories.find((c) => c.id === cfg.categoryId);
+  // Bambu adet maliyeti: ilk boy = başlangıç fiyatı, her 20 cm için +artış (boy başına elle değiştirilebilir)
+  const bambooCosts = useMemo(() => {
+    const first = heights.length ? Math.min(...heights) : 0;
+    return Object.fromEntries(heights.map((h) => {
+      const auto = Number(cfg.bambooBase || 0) + Number(cfg.bambooStep || 0) * Math.round((h - first) / 20);
+      const o = cfg.bambooCostOverride?.[String(h)];
+      return [String(h), o != null && Number(o) > 0 ? Number(o) : auto];
+    }));
+  }, [heights, cfg.bambooBase, cfg.bambooStep, cfg.bambooCostOverride]);
 
   function patch(next: Partial<typeof DEFAULT>) {
     setCfg((c) => ({ ...c, ...next }));
@@ -127,6 +144,7 @@ export default function CombinationListingPage() {
       colors: cfg.colors,
       heights,
       bambooCards: cfg.bambooCards,
+      fixed: cfg.fixedEnabled ? { potCosts: cfg.potCosts, bambooCosts, overhead: cfg.overhead, defaultStock: cfg.defaultStock } : undefined,
       prices: Object.fromEntries(Object.entries(prices).filter(([, v]) => Number(v) > 0).map(([k, v]) => [k, Number(v)])),
       ...extra,
     };
@@ -226,22 +244,48 @@ export default function CombinationListingPage() {
           )}
         </div>
 
+        <div className="panel p-4">
+          <label className="flex items-center gap-2 font-bold">
+            <input type="checkbox" checked={cfg.fixedEnabled} onChange={(e) => patch({ fixedEnabled: e.target.checked })} />
+            Sabit maliyet listesi kullan (önerilen)
+          </label>
+          {cfg.fixedEnabled ? (
+            <>
+              <p className="mt-1 text-sm text-slate-600">
+                Maliyet = <b>bambu adet fiyatı × bambu adedi + saksı maliyeti + genel gider</b>. Stok kartı fiyatı değişse de maliyet sabit kalır (reçeteye elle kalem olarak yazılır).
+                Saksı maliyetleri aşağıdaki tabloda, bambu fiyatları bambu boylarının yanında.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-3 text-sm">
+                <label>İlk boy bambu (adet, TL)<input className="field mt-1 w-24" type="number" value={cfg.bambooBase} onChange={(e) => patch({ bambooBase: Number(e.target.value) })} /></label>
+                <label>Her 20 cm için + (TL)<input className="field mt-1 w-24" type="number" value={cfg.bambooStep} onChange={(e) => patch({ bambooStep: Number(e.target.value) })} /></label>
+                <label>Genel gider (ilan başı, TL)<input className="field mt-1 w-28" type="number" value={cfg.overhead} onChange={(e) => patch({ overhead: Number(e.target.value) })} /></label>
+                <label>Stok (kart seçilmezse)<input className="field mt-1 w-24" type="number" value={cfg.defaultStock} onChange={(e) => patch({ defaultStock: Number(e.target.value) })} /></label>
+              </div>
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-slate-600">Maliyet stok kartlarının birim maliyetinden + şablon reçetenin sarf/işçilik kalemlerinden hesaplanır; her satırda kart seçilmeli.</p>
+          )}
+        </div>
+
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="panel p-4">
             <div className="mb-2 font-bold">Saksı boyları ve bambu adetleri</div>
             <table className="w-full text-sm">
-              <thead><tr className="text-left text-xs text-slate-500"><th className="pb-1">Saksı (cm)</th><th>Bambu adetleri</th>{cfg.colors.map((c) => <th key={c.code}>{c.name} saksı kartı</th>)}<th></th></tr></thead>
+              <thead><tr className="text-left text-xs text-slate-500"><th className="pb-1">Saksı (cm)</th><th>Bambu adetleri</th>{cfg.fixedEnabled && <th>Saksı maliyeti (TL)</th>}{cfg.colors.map((c) => <th key={c.code}>{c.name} saksı kartı</th>)}<th></th></tr></thead>
               <tbody>
                 {cfg.pots.map((p, i) => (
                   <tr key={i} className="border-t">
                     <td className="py-1 pr-2"><input className="field w-16 !py-1" type="number" value={p.length} onChange={(e) => patch({ pots: cfg.pots.map((x, j) => (j === i ? { ...x, length: Number(e.target.value) } : x)) })} /></td>
                     <td className="pr-2"><input className="field w-24 !py-1" value={p.counts} onChange={(e) => patch({ pots: cfg.pots.map((x, j) => (j === i ? { ...x, counts: e.target.value } : x)) })} /></td>
+                    {cfg.fixedEnabled && (
+                      <td className="pr-2"><input className="field w-20 !py-1" type="number" value={cfg.potCosts[String(p.length)] ?? ''} onChange={(e) => patch({ potCosts: { ...cfg.potCosts, [String(p.length)]: Number(e.target.value) } })} /></td>
+                    )}
                     {cfg.colors.map((c, ci) => (
                       <td key={c.code} className="pr-2">
                         <CardPicker
                           cards={cards}
                           value={c.potCards[String(p.length)]}
-                          placeholder={`${p.length} cm ${c.name.toLowerCase()} saksı`}
+                          placeholder={`${p.length} cm ${c.name.toLowerCase()} saksı${cfg.fixedEnabled ? ' (stok için, isteğe bağlı)' : ''}`}
                           onChange={(id) => patch({ colors: cfg.colors.map((x, k) => (k === ci ? { ...x, potCards: { ...x.potCards, [String(p.length)]: id } } : x)) })}
                         />
                       </td>
@@ -272,7 +316,14 @@ export default function CombinationListingPage() {
                 {heights.map((h) => (
                   <tr key={h} className="border-t">
                     <td className="w-20 py-1 font-semibold">{h} cm</td>
-                    <td><CardPicker cards={cards} value={cfg.bambooCards[String(h)]} placeholder={`${h} cm bambu stok kartı`} onChange={(id) => patch({ bambooCards: { ...cfg.bambooCards, [String(h)]: id } })} /></td>
+                    {cfg.fixedEnabled && (
+                      <td className="w-28 pr-2">
+                        <input className="field w-24 !py-1" type="number" placeholder={String(bambooCosts[String(h)])} value={cfg.bambooCostOverride?.[String(h)] ?? ''}
+                          onChange={(e) => patch({ bambooCostOverride: { ...cfg.bambooCostOverride, [String(h)]: Number(e.target.value) || (undefined as unknown as number) } })} />
+                        <div className="text-[11px] text-slate-500">adet {bambooCosts[String(h)]} TL</div>
+                      </td>
+                    )}
+                    <td><CardPicker cards={cards} value={cfg.bambooCards[String(h)]} placeholder={`${h} cm bambu stok kartı${cfg.fixedEnabled ? ' (stok için, isteğe bağlı)' : ''}`} onChange={(id) => patch({ bambooCards: { ...cfg.bambooCards, [String(h)]: id } })} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -316,7 +367,11 @@ export default function CombinationListingPage() {
                       <td className="pr-2">{r.height} cm</td>
                       <td className="pr-2 font-mono text-xs">{r.modelCode}</td>
                       <td className="pr-2 text-xs">{r.productName}</td>
-                      <td className="pr-2 text-right">{money(r.cost)}</td>
+                      <td className="pr-2 text-right" title={`Bambu ${r.bambooUnitCost ?? 0} × ${r.count} + saksı ${r.potUnitCost ?? 0} + gider ${r.overhead ?? 0}`}>
+                        {money(r.cost)}
+                        <div className="text-[11px] text-slate-500">{r.bambooUnitCost ?? 0}×{r.count} + {r.potUnitCost ?? 0} + {r.overhead ?? 0}</div>
+                        {r.shopPrice ? <div className="text-[11px] text-slate-500">dükkan {money(r.shopPrice)}</div> : null}
+                      </td>
                       <td className="pr-2">
                         <input className="field w-24 !py-1" type="number" disabled={r.exists} placeholder={String(r.price)} value={prices[r.key] ?? ''} onChange={(e) => setPrices((p) => ({ ...p, [r.key]: e.target.value }))} />
                       </td>
