@@ -147,6 +147,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Bir ürünü farklı boylarda **ayrı ürün / ayrı ilan** olarak kopyalar: `POST /product-center/size-series/preview` ve `POST /product-center/size-series` (`{modelCode,startCm,endCm,stepCm,priceStep,nameFrom,nameTo}`)
 - Kaynak adındaki boy (`150 Cm`) → yeni boy; model kodu `<kaynak>-<boy>`, yeni EAN-13 barkod; görsel/açıklama/kategori/stok kopyalanır; fiyat her adımda ±priceStep. `trendyolProductUrl` ve `trendyolBarcode` kopyalanmaz (kaynak ilan ezilmesin). Var olan model kodu tekrar oluşturulmaz
 - Sayfa oluşturduktan sonra `/publishing/send` ile Trendyol (Erhan+Flora), N11, HB'ye gönderir
+- (12.2026) Boy listesi `sizes: "100,120,…"` (aralık yerine), boy başına `costs: {boy: maliyet}` / `prices: {boy: fiyat}`. Maliyet girilen boyda reçete = tek MANUAL kalem ("Elle girilen maliyet"), fiyat `priceFromRecipe`; girilmeyende kaynak reçete (kalemler + saksılar) TASLAK kopyalanır. Adında boy yoksa (paravan vb.) boy ada eklenir (" 180 Cm"), fiyat farkı ilk boydan. Flora ürünü Flora'da açılır (Flora barkodu)
 
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
