@@ -26,8 +26,10 @@ type Row = {
   floraPrice: number;
   ready: boolean;
   warnings: string[];
-  existingCopy: { variantId: number; modelCode: string | null; barcode?: string | null; productName: string; status: string; images?: string[] } | null;
+  existingCopy: { variantId: number; modelCode: string | null; barcode?: string | null; productName: string; status: string; images?: string[]; stockQuantity?: number; price?: number } | null;
+  sourceStock?: number;
 };
+type StatusRow = { platform: string; ok: boolean; status: string; message?: string; sentAt?: string; batchStatus?: string | null };
 type SendResult = { platform: string; ok: boolean; errorMessage?: string; message?: string };
 const FLORA_SEND_PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'];
 const PLATFORM_LABEL: Record<string, string> = { TRENDYOL: 'Trendyol', TRENDYOL_FLORA: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', TRENDRUM: 'Trendrum' };
@@ -48,6 +50,22 @@ export default function FloraPotlessCopyPage() {
   const [results, setResults] = useState<Result[] | null>(null);
   const [busy, setBusy] = useState<Record<number, string>>({});
   const [sendOut, setSendOut] = useState<Record<number, SendResult[] | string>>({});
+  const [stockEdit, setStockEdit] = useState<Record<number, string>>({});
+  const [statusOut, setStatusOut] = useState<Record<number, StatusRow[] | string>>({});
+
+  async function checkStatus(row: Row) {
+    const copy = row.existingCopy;
+    if (!copy) return;
+    setBusy((b) => ({ ...b, [row.sourceVariantId]: 'Platform sonucu sorgulanıyor…' }));
+    try {
+      const out = await api<{ platforms: StatusRow[] }>(`/product-center/flora-potless/${copy.variantId}/status`);
+      setStatusOut((s) => ({ ...s, [row.sourceVariantId]: out.platforms.length ? out.platforms : 'Bu ürün henüz hiçbir platforma gönderilmemiş.' }));
+    } catch (e) {
+      setStatusOut((s) => ({ ...s, [row.sourceVariantId]: (e as Error).message }));
+    } finally {
+      setBusy((b) => { const n = { ...b }; delete n[row.sourceVariantId]; return n; });
+    }
+  }
 
   function patchCopy(sourceVariantId: number, images: string[]) {
     setRows((curr) => curr.map((r) => (r.sourceVariantId === sourceVariantId && r.existingCopy ? { ...r, existingCopy: { ...r.existingCopy, images } } : r)));
@@ -92,10 +110,18 @@ export default function FloraPotlessCopyPage() {
     if (!copy) return;
     if (!(copy.images ?? []).length) { setError(`${copy.modelCode}: önce saksısız fotoğraf ekleyin.`); return; }
     if (!window.confirm(`${copy.modelCode} Flora Yapay Çiçek mağazasında Trendyol, Hepsiburada, N11 ve Trendrum'a gönderilsin mi?`)) return;
+    const stock = Math.trunc(Number(stockEdit[row.sourceVariantId] ?? copy.stockQuantity ?? 0));
+    if (!(stock > 0) && !window.confirm('Stok 0 — ürün pazaryerinde açılır ama satışa çıkmaz. Yine de gönderilsin mi?')) return;
     setBusy((b) => ({ ...b, [row.sourceVariantId]: 'Gönderiliyor…' }));
     try {
+      if (stock !== (copy.stockQuantity ?? 0)) {
+        await api(`/product-center/flora-potless/${copy.variantId}/stock`, { method: 'POST', json: { quantity: stock } });
+        setRows((curr) => curr.map((r) => (r.sourceVariantId === row.sourceVariantId && r.existingCopy ? { ...r, existingCopy: { ...r.existingCopy, stockQuantity: stock } } : r)));
+      }
       const out = await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: [copy.variantId], platforms: FLORA_SEND_PLATFORMS } });
       setSendOut((s) => ({ ...s, [row.sourceVariantId]: out.results }));
+      // Trendyol ürünü sırayla (asenkron) işler; gerçek sonucu birkaç saniye sonra sor
+      setTimeout(() => { void checkStatus(row); }, 15000);
     } catch (e) {
       setSendOut((s) => ({ ...s, [row.sourceVariantId]: (e as Error).message }));
     } finally {
@@ -284,9 +310,33 @@ export default function FloraPotlessCopyPage() {
                             </label>
                           </div>
                           {!(r.existingCopy.images ?? []).length && <div className="text-amber-700">Saksısız fotoğraf yok — gönderilemez</div>}
+                          <label className="flex items-center gap-2 text-slate-600">
+                            Stok
+                            <input
+                              type="number"
+                              min={0}
+                              className="field w-20 !py-1"
+                              value={stockEdit[r.sourceVariantId] ?? String(r.existingCopy.stockQuantity || r.sourceStock || 0)}
+                              onChange={(e) => setStockEdit((c) => ({ ...c, [r.sourceVariantId]: e.target.value }))}
+                            />
+                            <span className="text-[10px] text-slate-400">Erhan stoğu {r.sourceStock ?? 0}</span>
+                          </label>
                           <button type="button" className="btn btn-primary !px-2 !py-1 text-xs" disabled={Boolean(busy[r.sourceVariantId]) || !(r.existingCopy.images ?? []).length} onClick={() => sendToFlora(r)}>
                             <Send size={13} /> Flora&apos;ya gönder
                           </button>
+                          <button type="button" className="btn btn-secondary ml-1 !px-2 !py-1 text-xs" disabled={Boolean(busy[r.sourceVariantId])} onClick={() => checkStatus(r)}>
+                            Sonucu kontrol et
+                          </button>
+                          {typeof statusOut[r.sourceVariantId] === 'string' && <div className="text-slate-600">{statusOut[r.sourceVariantId] as string}</div>}
+                          {Array.isArray(statusOut[r.sourceVariantId]) && (
+                            <ul className="space-y-0.5 rounded bg-slate-50 p-1.5">
+                              {(statusOut[r.sourceVariantId] as StatusRow[]).map((x) => (
+                                <li key={x.platform} className={x.ok ? (x.batchStatus && x.batchStatus !== 'COMPLETED' ? 'text-amber-700' : 'text-emerald-700') : 'text-red-700'}>
+                                  <b>{PLATFORM_LABEL[x.platform] ?? x.platform}:</b> {x.message || x.status}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                           {busy[r.sourceVariantId] && <div className="text-slate-500">{busy[r.sourceVariantId]}</div>}
                           {typeof sendOut[r.sourceVariantId] === 'string' && <div className="text-red-700">{sendOut[r.sourceVariantId] as string}</div>}
                           {Array.isArray(sendOut[r.sourceVariantId]) && (

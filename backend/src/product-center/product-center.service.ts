@@ -1044,7 +1044,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
 
     const existingIds = Object.values(map).map(Number);
     const existing = existingIds.length
-      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: existingIds } }, select: { id: true, currentModelCode: true, productName: true, status: true, barcode: true, images: true } })
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: existingIds } }, select: { id: true, currentModelCode: true, productName: true, status: true, barcode: true, images: true, stockQuantity: true, trendyolSalePrice: true } })
       : [];
     const existingById = new Map(existing.map((v) => [v.id, v]));
 
@@ -1079,6 +1079,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
         sourceModelCode: v.currentModelCode ?? v.proposedModelCode,
         sourceBarcode: v.barcode,
         sourceStatus: v.status,
+        sourceStock: v.stockQuantity,
         sourceImage: Array.isArray(v.images) ? String((v.images as unknown[])[0] ?? '') || null : null,
         soldQuantity: sale ? Number(sale.quantity) : 0,
         orderCount: sale ? Number(sale.orders) : 0,
@@ -1093,7 +1094,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
         floraShopPrice: price.shop,
         ready: warnings.length === 0 || (warnings.length === 1 && warnings[0] === 'Reçetede saksı kalemi yok'),
         warnings,
-        existingCopy: copy ? { variantId: copy.id, modelCode: copy.currentModelCode, barcode: copy.barcode, productName: copy.productName, status: copy.status, images: this.stringArray(copy.images) } : null,
+        existingCopy: copy ? { variantId: copy.id, modelCode: copy.currentModelCode, barcode: copy.barcode, productName: copy.productName, status: copy.status, images: this.stringArray(copy.images), stockQuantity: copy.stockQuantity, price: Number(copy.trendyolSalePrice ?? 0) } : null,
       });
     }
     rows.sort((a, b) => b.soldQuantity - a.soldQuantity);
@@ -1152,6 +1153,8 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const baseDescription = source.productDescription ?? source.product?.description ?? '';
     const description = `${baseDescription ? `${baseDescription}\n\n` : ''}Ürün saksısız gönderilir; saksı dahil değildir. Kendi saksınıza veya vazonuza yerleştirebilirsiniz.`;
     const sizeVariant = source.productColor || source.detectedSize || 'Saksısız';
+    // Aynı depo: başlangıç stoğu Erhan ürününün stoğu (saksısız hali en az o kadar yapılabilir)
+    const initialStock = Math.max(0, Number(source.stockQuantity) || 0);
 
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
@@ -1162,7 +1165,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
       const product = await tx.product.create({
         data: {
           productName, modelCode, barcode, categoryId,
-          stockQuantity: 0, criticalStockLevel: 0,
+          stockQuantity: initialStock, criticalStockLevel: 0,
           costPrice: cost, desi: Number(draft.desi) || 1, shippingCost: Number(draft.shippingCost) || 0,
           shopPrice: price.shop, sitePrice: price.site, marketPrice, listPrice: marketPrice,
           imageUrls: [], brand, storeCode: 'FLORA', description,
@@ -1176,7 +1179,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
           currentModelCode: modelCode, proposedModelCode: modelCode, supplierStockCode: stockCode,
           brand, storeCode: 'FLORA',
           trendyolCategoryName: source.trendyolCategoryName, productColor: sizeVariant, detectedSize: source.detectedSize,
-          stockQuantity: 0, images: [], productDescription: description,
+          stockQuantity: initialStock, images: [], productDescription: description,
           trendyolSalePrice: new Prisma.Decimal(marketPrice), n11SalePrice: new Prisma.Decimal(marketPrice), hepsiburadaSalePrice: new Prisma.Decimal(marketPrice),
           commissionPercent: source.commissionPercent ?? new Prisma.Decimal(20),
           status: 'ACTIVE',
@@ -1207,6 +1210,64 @@ export class ProductCenterService implements OnApplicationBootstrap {
     await this.saveFloraPotlessMap({ ...(await this.floraPotlessMap()), [String(sourceVariantId)]: created.variantId });
     this.storeLogger.log(`Flora saksısız kopya: ${source.currentModelCode} → ${created.modelCode} (${productName}, ${marketPrice} TL)`);
     return { ...created, productName, price: marketPrice, cost };
+  }
+
+  private async floraPotlessVariant(variantId: number) {
+    const variant = await this.prisma.trendyolProductVariant.findUnique({ where: { id: variantId }, select: { id: true, storeCode: true, stockQuantity: true, productId: true, barcode: true } });
+    if (!variant) throw new NotFoundException('Flora ürünü bulunamadı.');
+    if (normalizeStoreCode(variant.storeCode) !== 'FLORA') throw new BadRequestException('Bu ürün Flora ürünü değil.');
+    return variant;
+  }
+
+  async floraPotlessSetStock(variantId: number, quantityInput: unknown) {
+    const variant = await this.floraPotlessVariant(variantId);
+    const quantity = Math.trunc(Number(quantityInput));
+    if (!Number.isFinite(quantity) || quantity < 0 || quantity > 100000) throw new BadRequestException('Geçerli bir stok adedi girin.');
+    await this.prisma.trendyolProductVariant.update({ where: { id: variant.id }, data: { stockQuantity: quantity } });
+    if (variant.productId) await this.prisma.product.update({ where: { id: variant.productId }, data: { stockQuantity: quantity } }).catch(() => null);
+    return { ok: true, stockQuantity: quantity };
+  }
+
+  /** Son pazaryeri gönderimlerinin sonucu; Trendyol'da asenkron işlem sonucu (batch) da sorgulanır. */
+  async floraPotlessStatus(variantId: number) {
+    const variant = await this.floraPotlessVariant(variantId);
+    const logs = await this.prisma.publishingLog.findMany({
+      where: { variantId: variant.id, actionType: 'LIVE_SEND' },
+      orderBy: { id: 'desc' },
+      take: 40,
+    });
+    const latest = new Map<string, (typeof logs)[number]>();
+    for (const log of logs) {
+      const req = (log.requestPayload ?? {}) as Record<string, unknown>;
+      const res = (log.responseBody ?? {}) as Record<string, unknown>;
+      const platform = String(req.platform ?? res.platform ?? '').toUpperCase();
+      if (platform && !latest.has(platform)) latest.set(platform, log);
+    }
+    const platforms = [];
+    for (const [platform, log] of latest) {
+      const res = (log.responseBody ?? {}) as Record<string, unknown>;
+      const row: Record<string, unknown> = {
+        platform,
+        sentAt: log.createdAt,
+        status: log.status,
+        ok: log.status === 'SUCCESS',
+        message: log.errorMessage || (log.missingFields?.length ? `Eksik alanlar: ${log.missingFields.join(', ')}` : String(res.message ?? '')),
+      };
+      const batchRequestId = String(res.batchRequestId ?? '');
+      if (platform === 'TRENDYOL' && log.status === 'SUCCESS' && batchRequestId) {
+        try {
+          const adapter = new TrendyolAdapter(await this.integrationCenter.storeCredentials('TRENDYOL', 'FLORA'));
+          const check = await adapter.checkBatchStatus(batchRequestId);
+          row.ok = check.ok;
+          row.batchStatus = check.batchStatus ?? null;
+          row.message = check.ok ? check.message : `Trendyol reddetti: ${check.message}`;
+        } catch (error) {
+          row.message = `Trendyol sonucu sorgulanamadı: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      platforms.push(row);
+    }
+    return { variantId: variant.id, stockQuantity: variant.stockQuantity, platforms };
   }
 
   private async floraPotlessMap(): Promise<Record<string, number>> {
