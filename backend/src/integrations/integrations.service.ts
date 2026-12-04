@@ -714,6 +714,45 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
+  // ─── Platform kategori arama (kategori ID'sini bilmeden bulmak için) ───
+  private categoryListCache = new Map<string, { at: number; list: Array<{ id: number; name: string; path: string }> }>();
+
+  async searchPlatformCategories(platformValue: string, query: string) {
+    const platform = this.platform(platformValue);
+    const q = this.text(query);
+    if (q.length < 2) return { platform, items: [] };
+    let cached = this.categoryListCache.get(platform);
+    if (!cached || Date.now() - cached.at > 12 * 60 * 60 * 1000) {
+      const adapter = (await this.adapter(platform)) as unknown as { fetchCategories?: () => Promise<Array<Record<string, any>>> };
+      if (!adapter.fetchCategories) throw new BadRequestException(`${platform} için kategori listesi desteklenmiyor.`);
+      const raw = await adapter.fetchCategories();
+      let list: Array<{ id: number; name: string; path: string }>;
+      if (platform === 'TRENDYOL') {
+        // Trendyol düz liste (parentId) → yol + sadece yapraklar
+        const byId = new Map(raw.map((c) => [Number(c.id), c]));
+        const pathOf = (c: Record<string, any>) => {
+          const names: string[] = [];
+          let cur: Record<string, any> | undefined = c;
+          for (let i = 0; cur && i < 10; i += 1) { names.unshift(String(cur.name)); cur = cur.parentId ? byId.get(Number(cur.parentId)) : undefined; }
+          return names.join(' > ');
+        };
+        list = raw.filter((c) => c.leaf).map((c) => ({ id: Number(c.id), name: String(c.name), path: pathOf(c) }));
+      } else {
+        list = raw.map((c) => ({ id: Number(c.id), name: String(c.name), path: String(c.path ?? c.name) }));
+      }
+      if (!list.length) throw new BadRequestException(`${platform} kategori listesi boş geldi (API bilgilerini kontrol edin).`);
+      cached = { at: Date.now(), list };
+      this.categoryListCache.set(platform, cached);
+    }
+    const fold = (t: string) => t.toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ç/g, 'c');
+    const words = fold(q).split(/\s+/).filter(Boolean);
+    const items = cached.list
+      .filter((c) => { const p = fold(c.path); return words.every((w) => p.includes(w)); })
+      .sort((a, b) => Number(fold(b.name).includes(words[0])) - Number(fold(a.name).includes(words[0])) || a.path.length - b.path.length)
+      .slice(0, 60);
+    return { platform, items };
+  }
+
   // Bir gönderimin (batchRequestId) pazaryerinde gerçekten işlenip işlenmediğini
   // sorgular. "Kuyruğa alındı" mesajı gerçek sonuç değildir; bu asenkron sonucu
   // ayrıca kontrol etmek gerekir.

@@ -17,6 +17,30 @@ export class N11Adapter extends HttpMarketplaceOrderAdapter {
     });
   }
 
+  /** N11 kategori ağacı → yapraklar (kategori ID bulma ekranı için). GET /cdn/categories */
+  async fetchCategories(): Promise<Array<{ id: number; name: string; path: string }>> {
+    const appKey = this.env('API_KEY') || this.env('USERNAME');
+    const appSecret = this.env('API_SECRET') || this.env('PASSWORD');
+    if (!appKey || !appSecret) throw new Error('N11 API bilgileri eksik.');
+    const apiUrl = this.env('API_URL') || 'https://api.n11.com';
+    const res = await fetch(new URL('/cdn/categories', apiUrl), { headers: { Accept: 'application/json', appkey: appKey, appsecret: appSecret }, signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new Error(`N11 kategori listesi alınamadı (HTTP ${res.status}).`);
+    const body = (await res.json().catch(() => ({}))) as any;
+    const roots: any[] = Array.isArray(body) ? body : Array.isArray(body?.categories) ? body.categories : [];
+    const out: Array<{ id: number; name: string; path: string }> = [];
+    const walk = (items: any[], trail: string[]) => {
+      for (const c of items) {
+        const name = String(c?.name ?? '');
+        const sub = Array.isArray(c?.subCategories) ? c.subCategories : [];
+        const path = [...trail, name];
+        if (sub.length) walk(sub, path);
+        else if (Number(c?.id)) out.push({ id: Number(c.id), name, path: path.join(' > ') });
+      }
+    };
+    walk(roots, []);
+    return out;
+  }
+
   override async pushProduct(payload: unknown): Promise<AdapterConnectionResult> {
     const appKey = this.env('API_KEY') || this.env('USERNAME');
     const appSecret = this.env('API_SECRET') || this.env('PASSWORD');
@@ -29,7 +53,8 @@ export class N11Adapter extends HttpMarketplaceOrderAdapter {
     // productMainId = modelCode → N11 gerçek barkodla katalog eşleştirme yapmaz
     // stockCode = modelCode → satıcı stok kodu olarak model kodu
     const modelCode = (p.modelCode || p.barcode || '').toUpperCase();
-    const n11CategoryId = Number(this.env('CATEGORY_ID') || p.n11CategoryId || 1000675);
+    // Ürünün ERP kategorisindeki N11 kategori ID'si önce gelir
+    const n11CategoryId = Number(p.n11CategoryId || this.env('CATEGORY_ID') || 1000675);
     const preparingDay = Number(this.env('PREPARING_DAY') || 2);
     const shipmentTemplate = this.env('DELIVERY_TEMPLATE_NAME') || 'Sürat Kargo';
 
