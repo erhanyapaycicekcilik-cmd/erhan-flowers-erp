@@ -1032,17 +1032,19 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const soldByKey = new Map(sold.map((r) => [r.key, r]));
     const keys = sold.map((r) => r.key);
 
+    const map = await this.floraPotlessMap();
+    // Kopyası açılmış kaynaklar satış listesinden düşse de ekranda kalsın (fotoğraf ekleme / gönderme için)
+    const copiedSourceIds = Object.keys(map).map(Number).filter((n) => Number.isFinite(n) && n > 0);
     const variants = await this.prisma.trendyolProductVariant.findMany({
       where: explicitIds.length
         ? { id: { in: explicitIds } }
-        : { storeCode: 'ERHAN', OR: [{ barcode: { in: keys } }, { currentModelCode: { in: keys } }, { supplierStockCode: { in: keys } }] },
+        : { storeCode: 'ERHAN', OR: [{ barcode: { in: keys } }, { currentModelCode: { in: keys } }, { supplierStockCode: { in: keys } }, { id: { in: copiedSourceIds } }] },
       include: { productCostDraft: { include: { items: true, pots: true } }, product: { select: { categoryId: true } } },
     });
 
-    const map = await this.floraPotlessMap();
     const existingIds = Object.values(map).map(Number);
     const existing = existingIds.length
-      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: existingIds } }, select: { id: true, currentModelCode: true, productName: true, status: true } })
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: existingIds } }, select: { id: true, currentModelCode: true, productName: true, status: true, barcode: true, images: true } })
       : [];
     const existingById = new Map(existing.map((v) => [v.id, v]));
 
@@ -1091,11 +1093,17 @@ export class ProductCenterService implements OnApplicationBootstrap {
         floraShopPrice: price.shop,
         ready: warnings.length === 0 || (warnings.length === 1 && warnings[0] === 'Reçetede saksı kalemi yok'),
         warnings,
-        existingCopy: copy ? { variantId: copy.id, modelCode: copy.currentModelCode, productName: copy.productName, status: copy.status } : null,
+        existingCopy: copy ? { variantId: copy.id, modelCode: copy.currentModelCode, barcode: copy.barcode, productName: copy.productName, status: copy.status, images: this.stringArray(copy.images) } : null,
       });
     }
     rows.sort((a, b) => b.soldQuantity - a.soldQuantity);
-    return { days, items: explicitIds.length ? rows : rows.filter((r) => r.soldQuantity > 0).slice(0, limit) };
+    if (explicitIds.length) return { days, items: rows };
+    const top = rows.filter((r) => r.soldQuantity > 0).slice(0, limit);
+    const topIds = new Set(top.map((r) => r.sourceVariantId));
+    const copied = rows.filter((r) => r.existingCopy && !topIds.has(r.sourceVariantId));
+    // Açılmış kopyalar üstte (fotoğraf/gönderim bekleyenler kolay bulunsun)
+    const items = [...top, ...copied].sort((a, b) => Number(Boolean(b.existingCopy)) - Number(Boolean(a.existingCopy)) || b.soldQuantity - a.soldQuantity);
+    return { days, items };
   }
 
   async floraPotlessCreate(body: { items?: Array<{ sourceVariantId?: unknown; name?: unknown; price?: unknown }> }) {
