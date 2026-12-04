@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Eye, Ruler, Send } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { api } from '@/lib/api';
+import { ProductPicker } from '@/components/ProductPicker';
 
 type PreviewItem = {
   size: number;
@@ -131,9 +132,9 @@ export default function SizeSeriesPage() {
       </div>
 
       <div className="grid gap-3 rounded-md border border-line bg-white p-4 md:grid-cols-4">
-        <label className="text-sm md:col-span-2">Kaynak model kodu / barkod
-          <input className="field mt-1" value={form.modelCode} onChange={(e) => update('modelCode', e.target.value)} />
-        </label>
+        <div className="text-sm md:col-span-2">Kaynak ürün
+          <ProductPicker value={form.modelCode} onChange={(code) => update('modelCode', code)} />
+        </div>
         <label className="text-sm md:col-span-2">Boylar (cm, virgülle)
           <input className="field mt-1" value={form.sizes} onChange={(e) => update('sizes', e.target.value)} placeholder="100, 120, 140, 160, 180, 200" />
           <span className="text-xs text-slate-500">Kaynağın kendi boyu (adında yazıyorsa) atlanır.</span>
