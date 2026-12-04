@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Eye, Grid3x3, Plus, Send, Trash2 } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { api } from '@/lib/api';
+import { ProductPicker } from '@/components/ProductPicker';
 
 // Kombinasyon ilanları (bambu paravan): saksı boyu × bambu adedi × saksı rengi × bambu boyu.
 // Her kombinasyon ayrı ürün / ayrı ilan; maliyet reçeteden otomatik (bambu kartı × adet + saksı kartı + şablonun sarf/işçilik kalemleri).
@@ -172,9 +173,9 @@ export default function CombinationListingPage() {
             Maliyet reçeteden otomatik: <b>bambu kartı × adet + saksı kartı + şablonun sarf/işçilik/paketleme kalemleri</b>; fiyat Ürün Merkezi formülüyle. Stok kartları bir kez seçilir, tarayıcı hatırlar.
           </p>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
-            <label className="text-sm">Şablon ürün (model kodu / barkod)
-              <input className="field mt-1" value={cfg.sourceCode} onChange={(e) => patch({ sourceCode: e.target.value })} placeholder="Bambu paravan ürününün kodu" />
-            </label>
+            <div className="text-sm">Şablon ürün (görsel + açıklama buradan)
+              <ProductPicker value={cfg.sourceCode} onChange={(code) => patch({ sourceCode: code })} />
+            </div>
             <label className="text-sm">İlan adı başı
               <input className="field mt-1" value={cfg.baseName} onChange={(e) => patch({ baseName: e.target.value })} />
             </label>
