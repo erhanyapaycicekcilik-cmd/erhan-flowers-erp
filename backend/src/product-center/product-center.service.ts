@@ -1871,8 +1871,22 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
     const priceStep = Number(input.priceStep ?? 100);
     const nameFrom = String(input.nameFrom ?? '').trim();
     const nameTo = String(input.nameTo ?? '').trim();
-    if (!(start > 0 && end >= start && stepCm > 0)) throw new BadRequestException('Boy aralığı geçersiz.');
-    if ((end - start) / stepCm > 40) throw new BadRequestException('En fazla 40 boy oluşturulabilir.');
+    // Boy listesi ("100,120,140") verilirse aralık yerine o kullanılır
+    const sizeList = (Array.isArray(input.sizes) ? input.sizes : String(input.sizes ?? '').split(/[\s,;]+/))
+      .map((v) => Math.trunc(Number(v))).filter((v) => Number.isFinite(v) && v > 0 && v < 1000);
+    // Boy başına elle maliyet / fiyat: { "100": 450 }
+    const perSize = (value: unknown) => {
+      const out = new Map<number, number>();
+      if (value && typeof value === 'object') for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        const n = Number(v);
+        if (Number(k) > 0 && Number.isFinite(n) && n > 0) out.set(Number(k), n);
+      }
+      return out;
+    };
+    const costBySize = perSize(input.costs);
+    const priceBySize = perSize(input.prices);
+    if (!sizeList.length && !(start > 0 && end >= start && stepCm > 0)) throw new BadRequestException('Boy aralığı geçersiz.');
+    if (sizeList.length > 40 || (!sizeList.length && (end - start) / stepCm > 40)) throw new BadRequestException('En fazla 40 boy oluşturulabilir.');
     if (!Number.isFinite(priceStep)) throw new BadRequestException('Fiyat artışı geçersiz.');
 
     const source = await this.findSizeSeriesSource(sourceCode);
@@ -1888,12 +1902,19 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
       : sourceCode.toUpperCase()).trim();
     const sourceName = source.seoManualProductName ?? source.seoProductName ?? source.productName;
     const sizeMatch = sourceName.match(/(\d{2,3})\s*cm/i) ?? source.productName.match(/(\d{2,3})\s*cm/i);
-    if (!sizeMatch) throw new BadRequestException('Kaynak ürün adında boy bulunamadı (örn. "150 Cm").');
-    const baseSize = Number(sizeMatch[1]);
+    // Adında boy yoksa (ör. "Bambu Paravan Seperatör") boy ada eklenir; fiyat farkı ilk boydan hesaplanır
+    const nameHasSize = Boolean(sizeMatch);
+    const sizes: number[] = [];
+    if (sizeList.length) sizes.push(...Array.from(new Set(sizeList)).sort((a, b) => a - b));
+    else for (let size = start; size <= end; size += stepCm) sizes.push(size);
+    const baseSize = sizeMatch ? Number(sizeMatch[1]) : sizes[0];
+    const stepForPrice = sizeList.length ? (sizes.length > 1 ? Math.max(1, Math.min(...sizes.slice(1).map((v, i) => v - sizes[i]))) : 10) : stepCm;
 
-    const rename = (value: string | null | undefined, size: number) => {
+    const rename = (value: string | null | undefined, size: number, isName = false) => {
       if (value == null) return value ?? null;
-      let text = value.replace(new RegExp(`\\b${baseSize}\\s*cm\\b`, 'gi'), `${size} Cm`);
+      let text = nameHasSize
+        ? value.replace(new RegExp(`\\b${baseSize}\\s*cm\\b`, 'gi'), `${size} Cm`)
+        : (isName ? `${value.trim()} ${size} Cm` : value);
       if (nameFrom) text = text.replace(new RegExp(nameFrom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), nameTo);
       return text;
     };
@@ -1902,20 +1923,24 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
       return number > 0 ? Math.max(1, Math.round((number + delta) * 100) / 100) : number;
     };
 
-    const sizes: number[] = [];
-    for (let size = start; size <= end; size += stepCm) if (size !== baseSize) sizes.push(size);
-
-    const plan = sizes.map((size) => {
-      const delta = ((size - baseSize) / stepCm) * priceStep;
+    const draftSrc = source.productCostDraft;
+    const recipeCost = draftSrc?.items?.length ? await this.productionCosts.costOf([...draftSrc.items, ...(draftSrc.pots ?? [])]) : 0;
+    const plan = sizes.filter((size) => !(nameHasSize && size === baseSize)).map((size) => {
+      const delta = ((size - baseSize) / stepForPrice) * priceStep;
+      const cost = costBySize.get(size) ?? null;
+      const fromCost = cost ? priceFromRecipe({ cost, profitMarginPercent: Number(draftSrc?.profitMarginPercent ?? 45), vatPercent: Number(draftSrc?.vatPercent ?? 20), shippingCost: Number(draftSrc?.shippingCost ?? 0) }) : null;
+      const manualPrice = priceBySize.get(size) ?? fromCost?.marketplace ?? null;
+      const price = (value: unknown) => (manualPrice ? manualPrice : shift(value, delta));
       return {
         size,
         delta,
+        cost,
         modelCode: `${baseModelCode}-${size}`,
-        productName: rename(source.productName, size) as string,
-        trendyolSalePrice: shift(source.trendyolSalePrice, delta),
-        n11SalePrice: shift(source.n11SalePrice, delta),
-        hepsiburadaSalePrice: shift(source.hepsiburadaSalePrice, delta),
-        shopPrice: shift(source.product?.shopPrice, delta),
+        productName: rename(source.productName, size, true) as string,
+        trendyolSalePrice: price(source.trendyolSalePrice),
+        n11SalePrice: price(source.n11SalePrice),
+        hepsiburadaSalePrice: price(source.hepsiburadaSalePrice),
+        shopPrice: fromCost && !priceBySize.has(size) ? fromCost.shop : shift(source.product?.shopPrice, delta),
       };
     });
 
@@ -1939,7 +1964,12 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
       productId: source.productId,
       modelCode: baseModelCode,
       productName: source.productName,
-      baseSize,
+      baseSize: nameHasSize ? baseSize : null,
+      storeCode: normalizeStoreCode((source as any).storeCode),
+      recipeCost,
+      profitMarginPercent: Number(draftSrc?.profitMarginPercent ?? 45),
+      vatPercent: Number(draftSrc?.vatPercent ?? 20),
+      shippingCost: Number(draftSrc?.shippingCost ?? 0),
       trendyolSalePrice: Number(source.trendyolSalePrice),
       stockQuantity: source.stockQuantity,
       imageCount: Array.isArray(source.images) ? source.images.length : 0,
@@ -1954,12 +1984,12 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
 
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
-      const results: Array<{ size: number; modelCode: string; productName: string; barcode: string; variantId: number; productId: number | null; created: boolean; trendyolSalePrice: number }> = [];
+      const results: Array<{ size: number; modelCode: string; productName: string; barcode: string; variantId: number; productId: number | null; created: boolean; trendyolSalePrice: number; cost: number | null }> = [];
 
       for (const row of plan) {
         const existing = existingByCode.get(row.modelCode);
         if (existing) {
-          results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode: existing.barcode, variantId: existing.id, productId: null, created: false, trendyolSalePrice: row.trendyolSalePrice });
+          results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode: existing.barcode, variantId: existing.id, productId: null, created: false, trendyolSalePrice: row.trendyolSalePrice, cost: row.cost });
           continue;
         }
         const barcode = await this.nextEan13Barcode(tx, normalizeStoreCode((source as any).storeCode));
@@ -1978,8 +2008,8 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
               productHeight: `${row.size} cm`,
               shopPrice: row.shopPrice,
               sitePrice: shift(source.product.sitePrice, row.delta),
-              marketPrice: shift(source.product.marketPrice, row.delta),
-              listPrice: shift(source.product.listPrice, row.delta),
+              marketPrice: row.trendyolSalePrice || shift(source.product.marketPrice, row.delta),
+              listPrice: row.trendyolSalePrice || shift(source.product.listPrice, row.delta),
               imageUrls: (source.product.imageUrls ?? []) as Prisma.InputJsonValue,
               status: 'ACTIVE',
             },
@@ -2010,14 +2040,14 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
             suggestedFamilyName: source.suggestedFamilyName,
             detectedSize: `${row.size} cm`,
             detectedPot: rename(source.detectedPot, row.size),
-            seoProductName: rename(source.seoProductName, row.size),
-            seoManualProductName: rename(source.seoManualProductName, row.size),
+            seoProductName: rename(source.seoProductName, row.size, true),
+            seoManualProductName: rename(source.seoManualProductName, row.size, true),
             seoDistinctiveFeature: rename(source.seoDistinctiveFeature, row.size),
-            seoMarketTitle: rename(source.seoMarketTitle, row.size),
-            seoWebTitle: rename(source.seoWebTitle, row.size),
+            seoMarketTitle: rename(source.seoMarketTitle, row.size, true),
+            seoWebTitle: rename(source.seoWebTitle, row.size, true),
             seoShortDescription: rename(source.seoShortDescription, row.size),
             seoLongDescription: rename(source.seoLongDescription, row.size),
-            seoMetaTitle: rename(source.seoMetaTitle, row.size),
+            seoMetaTitle: rename(source.seoMetaTitle, row.size, true),
             seoMetaDescription: rename(source.seoMetaDescription, row.size),
             seoKeywords: source.seoKeywords,
             seoImageAltText: rename(source.seoImageAltText, row.size),
@@ -2056,10 +2086,41 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
           },
         });
 
-        results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode, variantId: variant.id, productId, created: true, trendyolSalePrice: row.trendyolSalePrice });
+        results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode, variantId: variant.id, productId, created: true, trendyolSalePrice: row.trendyolSalePrice, cost: row.cost });
       }
       return results;
     }, { timeout: 60000 });
+
+    // Her boyun kendi maliyet reçetesi (TASLAK): elle maliyet girildiyse tek kalem, yoksa kaynak reçetenin kopyası.
+    // Ürün Merkezi'nde her boy ayrı düzenlenir.
+    for (const row of created) {
+      if (!row.created) continue;
+      const items = row.cost
+        ? [{ name: `Elle girilen maliyet (${row.size} cm)`, group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: row.cost, isActive: true, isDefaultExpense: false, defaultExpenseKey: null, defaultAmount: null }]
+        : (draftSrc?.items ?? []).map((it) => ({
+            name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source, stockCardId: it.stockCardId,
+            manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive, isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey,
+            defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+          }));
+      const pots = row.cost ? [] : (draftSrc?.pots ?? []).map((pt) => ({
+        name: pt.name, potType: pt.potType, color: pt.color, width: Number(pt.width), length: Number(pt.length), height: Number(pt.height),
+        diameter: Number(pt.diameter), quantity: Number(pt.quantity), source: pt.source, stockCardId: pt.stockCardId, manualUnitCost: Number(pt.manualUnitCost),
+      }));
+      if (!items.length && !pots.length) continue;
+      await this.productionCosts.saveVariantCostDraft(row.variantId, {
+        salePrice: row.trendyolSalePrice,
+        marketplaceSalePrice: row.trendyolSalePrice,
+        profitMarginPercent: Number(draftSrc?.profitMarginPercent ?? 45),
+        commissionPercent: Number(draftSrc?.commissionPercent ?? 21),
+        vatPercent: Number(draftSrc?.vatPercent ?? 20),
+        shippingCost: Number(draftSrc?.shippingCost ?? 0),
+        desi: Number(draftSrc?.desi ?? 1),
+        marketplaceMarkupPercent: Number(draftSrc?.marketplaceMarkupPercent ?? 25),
+        campaignBufferPercent: Number(draftSrc?.campaignBufferPercent ?? 10),
+        items,
+        pots,
+      }, false, 'OWNER').catch((error) => this.storeLogger.warn(`Boy serisi reçetesi kaydedilemedi (${row.modelCode}): ${error instanceof Error ? error.message : error}`));
+    }
 
     void revalidateSite();
     return { source: sourceSummary, items: created };
@@ -2067,7 +2128,7 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
   // Kaynak ürünü model kodu / stok kodu / barkod ile (büyük-küçük harf duyarsız) bulur.
   // Önce tam eşleşme, sonra "içerir" araması. Aktif ve ürün kartına bağlı kayıt tercih edilir.
   private async findSizeSeriesSource(code: string) {
-    const include = { product: { include: { mediaFiles: true } }, productCostDraft: true } as const;
+    const include = { product: { include: { mediaFiles: true } }, productCostDraft: { include: { items: true, pots: true } } } as const;
     const exact = (value: string) => ({ equals: value, mode: 'insensitive' as const });
     const contains = (value: string) => ({ contains: value, mode: 'insensitive' as const });
     const pick = <T extends { status: string; productId: number | null }>(rows: T[]) =>
