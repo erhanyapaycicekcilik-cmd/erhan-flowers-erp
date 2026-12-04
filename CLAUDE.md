@@ -149,6 +149,12 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Sayfa oluşturduktan sonra `/publishing/send` ile Trendyol (Erhan+Flora), N11, HB'ye gönderir
 - (12.2026) Boy listesi `sizes: "100,120,…"` (aralık yerine), boy başına `costs: {boy: maliyet}` / `prices: {boy: fiyat}`. Maliyet girilen boyda reçete = tek MANUAL kalem ("Elle girilen maliyet"), fiyat `priceFromRecipe`; girilmeyende kaynak reçete (kalemler + saksılar) TASLAK kopyalanır. Adında boy yoksa (paravan vb.) boy ada eklenir (" 180 Cm"), fiyat farkı ilk boydan. Flora ürünü Flora'da açılır (Flora barkodu)
 
+## Kombinasyon İlan / Bambu Paravan (`/products/kombinasyon`, OWNER)
+
+- `POST /product-center/matrix/preview|create`: saksı boyu × bambu adedi (boya göre liste) × saksı rengi × bambu boyu → her biri ayrı ürün/ilan (model kodu `<şablon>-<saksı><renkKodu>-<adet>-<boy>`, ör. `…-50B-5-100`; yeni barkod, şablonun mağazası). Görsel/açıklama/kategori şablondan; kategori ekrandan seçilebilir (platform ID'leri kategori kaydından)
+- Reçete (TASLAK) otomatik: bambu kartı (LEAF_TRUNK) × adet + saksı kartı (POT kalemi) + şablon reçetenin sarf/işçilik/paketleme kalemleri; fiyat `priceFromRecipe`, elle değiştirilebilir. Stok = min(bambu stoğu / adet, saksı stoğu). Var olan model kodu tekrar açılmaz. Kart eşlemesi tarayıcıda saklanır
+- Trendyol: 2995/2615 dışındaki kategorilerde zorunlu öznitelikler kategori listesinden doldurulur (`adapters/trendyol-catalog.ts`); marka adı Trendyol marka listesinde aranır (Flora ürünü Erhan markasıyla gitmez). Hepsiburada: ürün kendi `hepsiburadaCategoryId`'sine gider, zorunlu özellikler `adapters/hepsiburada-attributes.ts` ile doldurulur
+
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
 - Backend `backend/src/products/bulk-price.service.ts`: `POST /products/bulk-price/preview|apply` (`{mode:'PERCENT'|'AMOUNT', value, search?, minPrice?, maxPrice?, roundTo9?, variantIds?}`), `GET /products/bulk-price/status`, `POST /products/bulk-price/undo`

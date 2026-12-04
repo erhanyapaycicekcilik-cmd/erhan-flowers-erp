@@ -1212,6 +1212,184 @@ export class ProductCenterService implements OnApplicationBootstrap {
     return { ...created, productName, price: marketPrice, cost };
   }
 
+  // ─── Kombinasyon (matris) ilanları: bambu paravan vb. ───
+  // Saksı boyu × bambu adedi × saksı rengi × bambu boyu → her biri ayrı ürün / ayrı ilan (ayrı barkod + model kodu),
+  // aynı görsel/açıklama/kategori (şablon üründen). Reçete otomatik: bambu kartı × adet + saksı kartı (boy+renk) + şablonun
+  // sarf/işçilik/paketleme kalemleri. Fiyat reçeteden (priceFromRecipe). Stok = kartlardan yapılabilecek adet.
+  private matrixInput(body: unknown) {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const sourceCode = this.requiredText(b.sourceCode, 'Şablon ürünün model kodu / barkodu zorunludur.');
+    const baseName = String(b.baseName ?? '').trim() || 'Yapay Bambu Paravan Seperatör';
+    const nums = (v: unknown) => (Array.isArray(v) ? v : String(v ?? '').split(/[\s,;]+/)).map((x) => Math.trunc(Number(x))).filter((x) => Number.isFinite(x) && x > 0);
+    const pots = (Array.isArray(b.pots) ? b.pots : []).map((p: any) => ({ length: Math.trunc(Number(p?.length)), counts: nums(p?.counts) })).filter((p: any) => p.length > 0 && p.counts.length);
+    const colors = (Array.isArray(b.colors) ? b.colors : []).map((c: any) => ({
+      name: String(c?.name ?? '').trim(),
+      code: String(c?.code ?? c?.name ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'X',
+      potCards: Object.fromEntries(Object.entries((c?.potCards ?? {}) as Record<string, unknown>).map(([k, v]) => [String(Math.trunc(Number(k))), Math.trunc(Number(v)) || 0])),
+    })).filter((c: any) => c.name);
+    const heights = nums(b.heights);
+    const bambooCards = Object.fromEntries(Object.entries((b.bambooCards ?? {}) as Record<string, unknown>).map(([k, v]) => [String(Math.trunc(Number(k))), Math.trunc(Number(v)) || 0]));
+    const prices = (b.prices && typeof b.prices === 'object' ? b.prices : {}) as Record<string, unknown>;
+    const only = Array.isArray(b.keys) ? new Set((b.keys as unknown[]).map(String)) : null;
+    const categoryId = Math.trunc(Number(b.categoryId)) || null;
+    if (!pots.length || !colors.length || !heights.length) throw new BadRequestException('Saksı boyu/adet, renk ve bambu boyu girilmelidir.');
+    const total = pots.reduce((n: number, p: any) => n + p.counts.length, 0) * colors.length * heights.length;
+    if (total > 400) throw new BadRequestException(`Çok fazla kombinasyon (${total}); en fazla 400.`);
+    return { sourceCode, baseName, pots, colors, heights, bambooCards, prices, only, categoryId };
+  }
+
+  async matrixPlan(body: unknown) {
+    const input = this.matrixInput(body);
+    const source = await this.findSizeSeriesSource(input.sourceCode);
+    if (!source) throw new NotFoundException(`"${input.sourceCode}" ile eşleşen şablon ürün bulunamadı.`);
+    const store = normalizeStoreCode((source as any).storeCode);
+    const draft = source.productCostDraft;
+    const extras = (draft?.items ?? []).filter((it) => it.group !== 'POT' && it.group !== 'LEAF_TRUNK');
+    const extrasCost = extras.length ? await this.productionCosts.costOf(extras) : 0;
+    const prefix = String(source.currentModelCode || source.proposedModelCode || source.product?.modelCode || input.sourceCode).trim().toUpperCase().replace(/-\d{2,3}$/, '');
+
+    const cardIds = [...Object.values(input.bambooCards), ...input.colors.flatMap((c: any) => Object.values(c.potCards) as number[])].filter((id) => id > 0);
+    const cards = cardIds.length
+      ? await this.prisma.stockCard.findMany({ where: { id: { in: cardIds } }, select: { id: true, name: true, stockQuantity: true } })
+      : [];
+    const cardById = new Map(cards.map((c) => [c.id, c]));
+    const unitCost = new Map<number, number>();
+    for (const id of cardById.keys()) unitCost.set(id, await this.productionCosts.costOf([{ stockCardId: id, quantity: 1, source: 'AUTO' }]));
+
+    const margin = Number(draft?.profitMarginPercent ?? 45);
+    const vat = Number(draft?.vatPercent ?? 20);
+    const shipping = Number(draft?.shippingCost ?? 0);
+    const rows: Array<Record<string, any>> = [];
+    for (const pot of input.pots) for (const count of pot.counts) for (const color of input.colors) for (const height of input.heights) {
+      const key = `${pot.length}-${color.code}-${count}-${height}`;
+      if (input.only && !input.only.has(key)) continue;
+      const bambooId = Number(input.bambooCards[String(height)] || 0);
+      const potId = Number(color.potCards[String(pot.length)] || 0);
+      const warnings: string[] = [];
+      if (!bambooId || !cardById.has(bambooId)) warnings.push(`${height} cm bambu stok kartı seçilmedi`);
+      if (!potId || !cardById.has(potId)) warnings.push(`${pot.length} cm ${color.name} saksı kartı seçilmedi`);
+      const cost = Math.round(((unitCost.get(bambooId) ?? 0) * count + (unitCost.get(potId) ?? 0) + extrasCost) * 100) / 100;
+      const calc = priceFromRecipe({ cost, profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping });
+      const manual = Number(input.prices[key]);
+      const bambooStock = cardById.get(bambooId)?.stockQuantity ?? 0;
+      const potStock = cardById.get(potId)?.stockQuantity ?? 0;
+      rows.push({
+        key, potLength: pot.length, color: color.name, colorCode: color.code, count, height,
+        modelCode: `${prefix}-${pot.length}${color.code}-${count}-${height}`,
+        productName: `${input.baseName} ${height} Cm ${count} Adet Bambulu ${pot.length} Cm ${color.name} Saksılı`.replace(/\s+/g, ' ').trim(),
+        bambooCardId: bambooId || null, potCardId: potId || null,
+        bambooCardName: cardById.get(bambooId)?.name ?? null, potCardName: cardById.get(potId)?.name ?? null,
+        cost, shopPrice: calc.shop, sitePrice: calc.site, price: manual > 0 ? Math.round(manual) : calc.marketplace,
+        stock: bambooId && potId ? Math.max(0, Math.min(Math.floor(Number(bambooStock) / count), Math.floor(Number(potStock)))) : 0,
+        warnings,
+      });
+    }
+    const existing = rows.length
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { OR: [{ currentModelCode: { in: rows.map((r) => r.modelCode) } }, { proposedModelCode: { in: rows.map((r) => r.modelCode) } }] }, select: { id: true, currentModelCode: true, proposedModelCode: true, barcode: true } })
+      : [];
+    const existingByCode = new Map<string, { id: number; barcode: string }>();
+    for (const e of existing) for (const c of [e.currentModelCode, e.proposedModelCode]) if (c) existingByCode.set(c, { id: e.id, barcode: e.barcode });
+    for (const r of rows) { const e = existingByCode.get(r.modelCode); r.exists = Boolean(e); r.variantId = e?.id ?? null; r.barcode = e?.barcode ?? null; }
+
+    const category = await this.prisma.category.findUnique({ where: { id: input.categoryId ?? source.product?.categoryId ?? 0 } }).catch(() => null);
+    return {
+      input,
+      source,
+      store,
+      extras,
+      summary: {
+        variantId: source.id, modelCode: prefix, productName: source.productName, store,
+        imageCount: Array.isArray(source.images) ? source.images.length : 0,
+        extrasCost, extrasItems: extras.map((e) => e.name), profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping,
+        category: category ? { id: category.id, name: category.name, trendyolCategoryId: category.trendyolCategoryId, hepsiburadaCategoryId: category.hepsiburadaCategoryId, n11CategoryId: category.n11CategoryId } : null,
+      },
+      rows,
+    };
+  }
+
+  async matrixPreview(body: unknown) {
+    const plan = await this.matrixPlan(body);
+    return { source: plan.summary, items: plan.rows };
+  }
+
+  async matrixCreate(body: unknown) {
+    const plan = await this.matrixPlan(body);
+    const { source, store, extras, input } = plan;
+    const draft = source.productCostDraft;
+    const categoryId = input.categoryId ?? source.product?.categoryId ?? null;
+    if (!categoryId) throw new BadRequestException('Kategori seçilmeli (şablon ürünün kategorisi yok).');
+    const blocked = plan.rows.filter((r) => !r.exists && r.warnings.length);
+    if (blocked.length) throw new BadRequestException(`Stok kartı eksik: ${Array.from(new Set(blocked.flatMap((r) => r.warnings))).slice(0, 6).join('; ')}`);
+    const results: Array<Record<string, unknown>> = [];
+    for (const row of plan.rows) {
+      if (row.exists) { results.push({ key: row.key, modelCode: row.modelCode, variantId: row.variantId, barcode: row.barcode, created: false }); continue; }
+      try {
+        const description = rename(source.productDescription ?? source.product?.description ?? '', row);
+        const created = await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
+          const barcode = await this.nextEan13Barcode(tx, store);
+          const sizeVariant = `${row.height} Cm / ${row.count} Adet / ${row.potLength} Cm ${row.color}`;
+          const product = await tx.product.create({
+            data: {
+              productName: row.productName, modelCode: row.modelCode, barcode, categoryId,
+              stockQuantity: row.stock, criticalStockLevel: 0,
+              costPrice: row.cost, desi: Number(draft?.desi) || 1, shippingCost: Number(draft?.shippingCost) || 0,
+              shopPrice: row.shopPrice, sitePrice: row.sitePrice, marketPrice: row.price, listPrice: row.price,
+              imageUrls: (source.product?.imageUrls ?? []) as Prisma.InputJsonValue,
+              brand: source.brand ?? source.product?.brand ?? STORE_DEFAULT_BRAND[store], storeCode: store, description,
+              vatRate: Number(draft?.vatPercent) || 20, origin: 'Turkiye', colorVariant: row.color,
+              productHeight: `${row.height} cm`,
+              warrantyMonths: 0, warrantyType: 'Uretici', status: 'ACTIVE',
+            },
+          });
+          const variant = await tx.trendyolProductVariant.create({
+            data: {
+              productId: product.id, barcode, productName: row.productName,
+              currentModelCode: row.modelCode, proposedModelCode: row.modelCode, supplierStockCode: row.modelCode,
+              brand: source.brand ?? STORE_DEFAULT_BRAND[store], storeCode: store,
+              trendyolCategoryName: source.trendyolCategoryName, productColor: row.color, detectedSize: `${row.height} cm`,
+              stockQuantity: row.stock, images: (source.images ?? []) as Prisma.InputJsonValue, productDescription: description,
+              trendyolSalePrice: new Prisma.Decimal(row.price), n11SalePrice: new Prisma.Decimal(row.price), hepsiburadaSalePrice: new Prisma.Decimal(row.price),
+              commissionPercent: source.commissionPercent ?? new Prisma.Decimal(20),
+              familyId: source.familyId, shopCategoryId: source.shopCategoryId, catalogCategory: source.catalogCategory, catalogSubCategory: source.catalogSubCategory,
+              importSource: 'MATRIX', importedAt: new Date(),
+              status: 'ACTIVE',
+            },
+          });
+          void sizeVariant;
+          return { variantId: variant.id, barcode };
+        }, { timeout: 30000 });
+        await this.productionCosts.saveVariantCostDraft(created.variantId, {
+          salePrice: row.price, marketplaceSalePrice: row.price,
+          profitMarginPercent: Number(draft?.profitMarginPercent ?? 45), commissionPercent: Number(draft?.commissionPercent ?? source.commissionPercent ?? 21),
+          vatPercent: Number(draft?.vatPercent ?? 20), shippingCost: Number(draft?.shippingCost ?? 0), desi: Number(draft?.desi ?? 1),
+          marketplaceMarkupPercent: Number(draft?.marketplaceMarkupPercent ?? 35), campaignBufferPercent: Number(draft?.campaignBufferPercent ?? 0),
+          items: [
+            { name: row.bambooCardName ?? `Bambu ${row.height} cm`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'AUTO', stockCardId: row.bambooCardId, manualUnitCost: 0, isActive: true },
+            { name: row.potCardName ?? `Saksı ${row.potLength} cm ${row.color}`, group: 'POT', quantity: 1, unit: 'adet', source: 'AUTO', stockCardId: row.potCardId, manualUnitCost: 0, isActive: true },
+            ...extras.map((it) => ({
+              name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source, stockCardId: it.stockCardId,
+              manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive, isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey,
+              defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+            })),
+          ],
+          pots: [],
+        }, false, 'OWNER');
+        results.push({ key: row.key, modelCode: row.modelCode, variantId: created.variantId, barcode: created.barcode, created: true, price: row.price });
+      } catch (error) {
+        results.push({ key: row.key, modelCode: row.modelCode, created: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    void revalidateSite();
+    this.storeLogger.log(`Matris ilan: ${results.filter((r) => r.created).length} ürün açıldı (${plan.summary.modelCode})`);
+    return { source: plan.summary, items: results };
+
+    function rename(text: string, row: Record<string, any>) {
+      const note = `Ölçü: ${row.height} cm bambu, ${row.count} adet, ${row.potLength} cm ${row.color} saksı.`;
+      return text ? `${text}\n\n${note}` : note;
+    }
+  }
+
   private async floraPotlessVariant(variantId: number) {
     const variant = await this.prisma.trendyolProductVariant.findUnique({ where: { id: variantId }, select: { id: true, storeCode: true, stockQuantity: true, productId: true, barcode: true } });
     if (!variant) throw new NotFoundException('Flora ürünü bulunamadı.');

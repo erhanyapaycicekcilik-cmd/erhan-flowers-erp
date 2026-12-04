@@ -205,6 +205,18 @@ export class ProductCenterController {
     return this.productCenter.floraPotlessCreate(body);
   }
 
+  @Post('matrix/preview')
+  @UseGuards(OwnerGuard)
+  matrixPreview(@Body() body: unknown) {
+    return this.productCenter.matrixPreview(body);
+  }
+
+  @Post('matrix/create')
+  @UseGuards(OwnerGuard)
+  matrixCreate(@Body() body: unknown) {
+    return this.productCenter.matrixCreate(body);
+  }
+
   @Get('flora-potless/:variantId/status')
   @UseGuards(OwnerGuard)
   floraPotlessStatus(@Param('variantId') variantId: string) {
