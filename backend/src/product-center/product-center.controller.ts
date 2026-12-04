@@ -192,6 +192,19 @@ export class ProductCenterController {
     }
   }
 
+  // Erhan çok satanlarının Flora'da saksısız kopyası (önizleme + oluştur)
+  @Get('flora-potless/preview')
+  @UseGuards(OwnerGuard)
+  floraPotlessPreview(@Query('days') days?: string, @Query('limit') limit?: string, @Query('variantIds') variantIds?: string) {
+    return this.productCenter.floraPotlessPreview({ days, limit, variantIds });
+  }
+
+  @Post('flora-potless/create')
+  @UseGuards(OwnerGuard)
+  floraPotlessCreate(@Body() body: { items?: Array<{ sourceVariantId?: unknown; name?: unknown; price?: unknown }> }) {
+    return this.productCenter.floraPotlessCreate(body);
+  }
+
   @Get('variants')
   listVariants(@Query('search') search?: string) {
     return this.productCenter.listVariantsForEdit(search);
