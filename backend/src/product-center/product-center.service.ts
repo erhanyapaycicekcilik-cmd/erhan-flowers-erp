@@ -14,6 +14,7 @@ import { ProductionCostsService } from '../production-costs/production-costs.ser
 import { IntegrationCenterService } from '../integrations/services/integration-center.service';
 import { TrendyolAdapter } from '../integrations/adapters/trendyol.adapter';
 import { resolveGeminiModel } from '../common/gemini-model';
+import { isPotlessName, potlessName, priceFromRecipe } from '../common/potless';
 import { FLORA_SITE_CATEGORY, FLORA_SITE_SUBCATEGORY, STORE_DEFAULT_BRAND, normalizeStoreCode, storeFilter, withFloraPrefix } from '../common/store';
 
 type EntryPayload = {
@@ -1003,6 +1004,218 @@ export class ProductCenterService implements OnApplicationBootstrap {
       stockCode: variant.supplierStockCode || variant.currentModelCode || variant.proposedModelCode || '',
       barcode: variant.barcode || variant.product?.barcode || '',
     };
+  }
+
+  // ─── Erhan çok satanlarının Flora'da SAKSISIZ kopyası ───
+  // Her kaynak ürün için bağımsız yeni Flora ürünü: kendi FL- model kodu + Flora barkodu, ad "… Saksısız",
+  // reçete = kaynak reçetesi − saksı kalemleri (POT grubu ve saksı satırları), fiyat saksısız reçeteden.
+  // Fotoğraf KOPYALANMAZ (Erhan fotoğraflarında saksı var): ürün fotoğrafsız açılır, saksısız çekim Flora
+  // Ürün Merkezi'nden eklenir. Reçete TASLAK kalır; fotoğraf eklenip kontrol edilince onaylanır.
+  // Kaynak → kopya eşlemesi app_settings.flora_potless_map (aynı ürün iki kez kopyalanmaz).
+  async floraPotlessPreview(query: { days?: unknown; limit?: unknown; variantIds?: unknown }) {
+    const days = Math.min(365, Math.max(7, Math.trunc(Number(query.days) || 90)));
+    const limit = Math.min(200, Math.max(1, Math.trunc(Number(query.limit) || 60)));
+    const explicitIds = String(query.variantIds ?? '').split(',').map(Number).filter((n) => Number.isFinite(n) && n > 0);
+
+    const sold = await this.prisma.$queryRaw<Array<{ key: string; quantity: number; orders: number }>>`
+      SELECT COALESCE(NULLIF(i.barcode, ''), i.sku) AS key, SUM(i.quantity)::float AS quantity, COUNT(DISTINCT o.id)::int AS orders
+      FROM marketplace_order_items i
+      JOIN marketplace_orders o ON o.id = i.order_id
+      WHERE COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int)
+        AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+        AND o.external_order_id NOT LIKE 'FLORA\_%'
+        AND COALESCE(NULLIF(i.barcode, ''), i.sku) IS NOT NULL
+      GROUP BY 1
+      ORDER BY 2 DESC
+      LIMIT 600
+    `;
+    const soldByKey = new Map(sold.map((r) => [r.key, r]));
+    const keys = sold.map((r) => r.key);
+
+    const variants = await this.prisma.trendyolProductVariant.findMany({
+      where: explicitIds.length
+        ? { id: { in: explicitIds } }
+        : { storeCode: 'ERHAN', OR: [{ barcode: { in: keys } }, { currentModelCode: { in: keys } }, { supplierStockCode: { in: keys } }] },
+      include: { productCostDraft: { include: { items: true, pots: true } }, product: { select: { categoryId: true } } },
+    });
+
+    const map = await this.floraPotlessMap();
+    const existingIds = Object.values(map).map(Number);
+    const existing = existingIds.length
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: existingIds } }, select: { id: true, currentModelCode: true, productName: true, status: true } })
+      : [];
+    const existingById = new Map(existing.map((v) => [v.id, v]));
+
+    const rows = [];
+    for (const v of variants) {
+      const sale = [v.barcode, v.currentModelCode, v.supplierStockCode].map((k) => (k ? soldByKey.get(k) : undefined)).find(Boolean);
+      const draft = v.productCostDraft;
+      const items = draft?.items ?? [];
+      const keptItems = items.filter((it) => it.group !== 'POT');
+      const potRows = [...items.filter((it) => it.group === 'POT'), ...(draft?.pots ?? [])];
+      const hasTrunk = items.some((it) => it.group === 'LEAF_TRUNK' && it.isActive !== false);
+      const fullCost = draft ? await this.productionCosts.costOf([...items, ...(draft.pots ?? [])]) : 0;
+      const potlessCost = draft ? await this.productionCosts.costOf(keptItems) : 0;
+      const price = priceFromRecipe({
+        cost: potlessCost,
+        profitMarginPercent: Number(draft?.profitMarginPercent ?? 45),
+        vatPercent: Number(draft?.vatPercent ?? 20),
+        shippingCost: Number(draft?.shippingCost ?? 0),
+      });
+      const copyId = map[String(v.id)];
+      const copy = copyId ? existingById.get(Number(copyId)) : undefined;
+      const warnings: string[] = [];
+      if (v.storeCode !== 'ERHAN') warnings.push('Erhan ürünü değil');
+      if (isPotlessName(v.productName)) warnings.push('Zaten saksısız ürün');
+      if (!draft || items.length === 0) warnings.push('Reçete yok — fiyat hesaplanamaz');
+      else if (!hasTrunk) warnings.push('Reçetede gövde/yaprak kalemi yok (saksı ürünü olabilir)');
+      if (draft && potRows.length === 0) warnings.push('Reçetede saksı kalemi yok');
+      if (v.status !== 'ACTIVE') warnings.push('Erhan\'da pasif');
+      rows.push({
+        sourceVariantId: v.id,
+        sourceName: v.productName,
+        sourceModelCode: v.currentModelCode ?? v.proposedModelCode,
+        sourceBarcode: v.barcode,
+        sourceStatus: v.status,
+        sourceImage: Array.isArray(v.images) ? String((v.images as unknown[])[0] ?? '') || null : null,
+        soldQuantity: sale ? Number(sale.quantity) : 0,
+        orderCount: sale ? Number(sale.orders) : 0,
+        erhanPrice: Number(v.trendyolSalePrice ?? 0),
+        fullCost,
+        potCost: this.roundMoney(fullCost - potlessCost),
+        potlessCost,
+        potItems: potRows.map((p) => p.name),
+        newName: potlessName(v.productName),
+        floraPrice: price.marketplace,
+        floraSitePrice: price.site,
+        floraShopPrice: price.shop,
+        ready: warnings.length === 0 || (warnings.length === 1 && warnings[0] === 'Reçetede saksı kalemi yok'),
+        warnings,
+        existingCopy: copy ? { variantId: copy.id, modelCode: copy.currentModelCode, productName: copy.productName, status: copy.status } : null,
+      });
+    }
+    rows.sort((a, b) => b.soldQuantity - a.soldQuantity);
+    return { days, items: explicitIds.length ? rows : rows.filter((r) => r.soldQuantity > 0).slice(0, limit) };
+  }
+
+  async floraPotlessCreate(body: { items?: Array<{ sourceVariantId?: unknown; name?: unknown; price?: unknown }> }) {
+    const items = Array.isArray(body?.items) ? body.items : [];
+    if (!items.length) throw new BadRequestException('Kopyalanacak ürün seçilmedi.');
+    if (items.length > 100) throw new BadRequestException('Tek seferde en fazla 100 ürün.');
+    const results: Array<Record<string, unknown>> = [];
+    for (const item of items) {
+      const sourceVariantId = Math.trunc(Number(item.sourceVariantId));
+      try {
+        results.push({ sourceVariantId, ok: true, ...(await this.createFloraPotlessCopy(sourceVariantId, this.text(item.name), Number(item.price) || 0)) });
+      } catch (error) {
+        results.push({ sourceVariantId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    await this.assignFloraSiteTrees();
+    return { ok: results.every((r) => r.ok), created: results.filter((r) => r.ok && !r.skipped).length, results };
+  }
+
+  private async createFloraPotlessCopy(sourceVariantId: number, nameInput: string | null, priceInput: number) {
+    const map = await this.floraPotlessMap();
+    const existingId = Number(map[String(sourceVariantId)] || 0);
+    if (existingId) {
+      const existing = await this.prisma.trendyolProductVariant.findUnique({ where: { id: existingId }, select: { id: true, currentModelCode: true } });
+      if (existing) return { skipped: true, variantId: existing.id, modelCode: existing.currentModelCode, message: 'Bu ürünün saksısız Flora kopyası zaten var.' };
+    }
+    const source = await this.prisma.trendyolProductVariant.findUnique({
+      where: { id: sourceVariantId },
+      include: { productCostDraft: { include: { items: true, pots: true } }, product: true },
+    });
+    if (!source) throw new NotFoundException('Kaynak ürün bulunamadı.');
+    if (normalizeStoreCode(source.storeCode) !== 'ERHAN') throw new BadRequestException('Kaynak Erhan Flowers ürünü olmalı.');
+    const draft = source.productCostDraft;
+    if (!draft || draft.items.length === 0) throw new BadRequestException('Kaynak ürünün reçetesi yok; saksısız fiyat hesaplanamaz.');
+
+    const keptItems = draft.items.filter((it) => it.group !== 'POT');
+    const cost = await this.productionCosts.costOf(keptItems);
+    const price = priceFromRecipe({ cost, profitMarginPercent: Number(draft.profitMarginPercent), vatPercent: Number(draft.vatPercent), shippingCost: Number(draft.shippingCost) });
+    const marketPrice = priceInput > 0 ? Math.round(priceInput) : price.marketplace;
+    if (!(marketPrice > 0)) throw new BadRequestException('Saksısız fiyat 0 çıktı; reçeteyi kontrol edin.');
+    const productName = (nameInput || potlessName(source.productName)).slice(0, 200);
+    const categoryId = source.product?.categoryId
+      ?? (await this.prisma.category.findFirst({ where: { name: { equals: source.trendyolCategoryName ?? '', mode: 'insensitive' } }, select: { id: true } }))?.id
+      ?? (await this.prisma.category.findFirst({ orderBy: { id: 'asc' }, select: { id: true } }))?.id;
+    if (!categoryId) throw new BadRequestException('Kategori bulunamadı.');
+    const baseDescription = source.productDescription ?? source.product?.description ?? '';
+    const description = `${baseDescription ? `${baseDescription}\n\n` : ''}Ürün saksısız gönderilir; saksı dahil değildir. Kendi saksınıza veya vazonuza yerleştirebilirsiniz.`;
+    const sizeVariant = source.productColor || source.detectedSize || 'Saksısız';
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
+      const modelCode = await this.nextFloraModelCode(tx);
+      const stockCode = await this.nextStockCode(tx, modelCode, sizeVariant);
+      const barcode = await this.nextEan13Barcode(tx, 'FLORA');
+      const brand = STORE_DEFAULT_BRAND.FLORA;
+      const product = await tx.product.create({
+        data: {
+          productName, modelCode, barcode, categoryId,
+          stockQuantity: 0, criticalStockLevel: 0,
+          costPrice: cost, desi: Number(draft.desi) || 1, shippingCost: Number(draft.shippingCost) || 0,
+          shopPrice: price.shop, sitePrice: price.site, marketPrice, listPrice: marketPrice,
+          imageUrls: [], brand, storeCode: 'FLORA', description,
+          vatRate: Number(draft.vatPercent) || 20, origin: 'Turkiye', colorVariant: sizeVariant,
+          warrantyMonths: 0, warrantyType: 'Uretici', status: 'ACTIVE',
+        },
+      });
+      const variant = await tx.trendyolProductVariant.create({
+        data: {
+          productId: product.id, barcode, productName,
+          currentModelCode: modelCode, proposedModelCode: modelCode, supplierStockCode: stockCode,
+          brand, storeCode: 'FLORA',
+          trendyolCategoryName: source.trendyolCategoryName, productColor: sizeVariant, detectedSize: source.detectedSize,
+          stockQuantity: 0, images: [], productDescription: description,
+          trendyolSalePrice: new Prisma.Decimal(marketPrice), n11SalePrice: new Prisma.Decimal(marketPrice), hepsiburadaSalePrice: new Prisma.Decimal(marketPrice),
+          commissionPercent: source.commissionPercent ?? new Prisma.Decimal(20),
+          status: 'ACTIVE',
+        },
+      });
+      return { productId: product.id, variantId: variant.id, modelCode, barcode };
+    });
+
+    // Reçete: kaynak − saksı kalemleri (TASLAK; fotoğraf eklenip kontrol edilince onaylanır)
+    await this.productionCosts.saveVariantCostDraft(created.variantId, {
+      salePrice: marketPrice,
+      marketplaceSalePrice: marketPrice,
+      profitMarginPercent: Number(draft.profitMarginPercent),
+      commissionPercent: Number(source.commissionPercent ?? draft.commissionPercent),
+      vatPercent: Number(draft.vatPercent),
+      shippingCost: Number(draft.shippingCost),
+      desi: Number(draft.desi),
+      marketplaceMarkupPercent: Number(draft.marketplaceMarkupPercent),
+      campaignBufferPercent: Number(draft.campaignBufferPercent),
+      items: keptItems.map((it) => ({
+        name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source,
+        stockCardId: it.stockCardId, manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive,
+        isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey, defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+      })),
+      pots: [],
+    }, false, 'OWNER');
+
+    await this.saveFloraPotlessMap({ ...(await this.floraPotlessMap()), [String(sourceVariantId)]: created.variantId });
+    this.storeLogger.log(`Flora saksısız kopya: ${source.currentModelCode} → ${created.modelCode} (${productName}, ${marketPrice} TL)`);
+    return { ...created, productName, price: marketPrice, cost };
+  }
+
+  private async floraPotlessMap(): Promise<Record<string, number>> {
+    const row = await this.prisma.$queryRaw<Array<{ value: string }>>`SELECT value FROM app_settings WHERE key = 'flora_potless_map' LIMIT 1`;
+    try { return row[0]?.value ? JSON.parse(row[0].value) : {}; } catch { return {}; }
+  }
+
+  private async saveFloraPotlessMap(value: Record<string, number>) {
+    const json = JSON.stringify(value);
+    await this.prisma.$executeRaw`
+      INSERT INTO app_settings (key, value, updated_at) VALUES ('flora_potless_map', ${json}, NOW())
+      ON CONFLICT (key) DO UPDATE SET value = ${json}, updated_at = NOW()
+    `;
+  }
+
+  private roundMoney(n: number) {
+    return Math.round(n * 100) / 100;
   }
 
   // Model kodu prensibi: ERH-XXXX, kategori bazinda ayrilmis numara serisi
