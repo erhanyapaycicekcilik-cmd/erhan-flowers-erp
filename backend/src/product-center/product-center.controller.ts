@@ -205,6 +205,18 @@ export class ProductCenterController {
     return this.productCenter.floraPotlessCreate(body);
   }
 
+  @Get('flora-potless/:variantId/status')
+  @UseGuards(OwnerGuard)
+  floraPotlessStatus(@Param('variantId') variantId: string) {
+    return this.productCenter.floraPotlessStatus(Number(variantId));
+  }
+
+  @Post('flora-potless/:variantId/stock')
+  @UseGuards(OwnerGuard)
+  floraPotlessStock(@Param('variantId') variantId: string, @Body() body: { quantity?: unknown }) {
+    return this.productCenter.floraPotlessSetStock(Number(variantId), body?.quantity);
+  }
+
   @Get('variants')
   listVariants(@Query('search') search?: string) {
     return this.productCenter.listVariantsForEdit(search);
