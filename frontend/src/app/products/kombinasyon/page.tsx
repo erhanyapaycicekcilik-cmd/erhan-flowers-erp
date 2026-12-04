@@ -6,12 +6,13 @@ import { Eye, Grid3x3, Plus, Send, Trash2 } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { api } from '@/lib/api';
 import { ProductPicker } from '@/components/ProductPicker';
+import { PlatformCategoryFinder } from '@/components/PlatformCategoryFinder';
 
 // Kombinasyon ilanları (bambu paravan): saksı boyu × bambu adedi × saksı rengi × bambu boyu.
 // Her kombinasyon ayrı ürün / ayrı ilan; maliyet reçeteden otomatik (bambu kartı × adet + saksı kartı + şablonun sarf/işçilik kalemleri).
 
 type StockCard = { id: number; name: string; stockQuantity?: number | string | null; status?: string };
-type Category = { id: number; name: string; trendyolCategoryId?: number | null; hepsiburadaCategoryId?: number | null; n11CategoryId?: number | null };
+type Category = { id: number; name: string; startCode?: number; trendyolCategoryId?: number | null; hepsiburadaCategoryId?: number | null; n11CategoryId?: number | null };
 type PotRow = { length: number; counts: string };
 type ColorRow = { name: string; code: string; potCards: Record<string, number> };
 type Row = {
@@ -82,12 +83,30 @@ export default function CombinationListingPage() {
   const [sendResults, setSendResults] = useState<SendResult[]>([]);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
+  const [newCat, setNewCat] = useState('');
+
+  function loadCategories() {
+    api<Category[]>('/categories').then(setCategories).catch(() => setCategories([]));
+  }
+
+  // ERP'de paravan kategorisi yoksa buradan açılır (model kodları şablondan geldiği için kod serisi önemsiz)
+  async function createCategory() {
+    const name = newCat.trim();
+    if (!name) return;
+    try {
+      const start = Math.max(9000, ...categories.map((c) => Number(c.startCode) || 0)) + 1000;
+      const cat = await api<Category>('/categories', { method: 'POST', json: { name, codePrefix: 'ERH', startCode: start } });
+      setNewCat('');
+      loadCategories();
+      patch({ categoryId: cat.id });
+    } catch (e) { setMessage((e as Error).message); }
+  }
 
   useEffect(() => {
     try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) setCfg({ ...DEFAULT, ...JSON.parse(raw) }); } catch { /* yok */ }
     api<StockCard[]>('/stock-cards').then((list) => setCards(list.filter((c) => c.status !== 'PASSIVE'))).catch(() => setCards([]));
-    api<Category[]>('/categories').then(setCategories).catch(() => setCategories([]));
-  }, []);
+    loadCategories();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg)); } catch { /* yok */ } }, [cfg]);
 
   const heights = useMemo(() => nums(cfg.heights), [cfg.heights]);
@@ -184,6 +203,10 @@ export default function CombinationListingPage() {
                 <option value={0}>Şablon ürünün kategorisi</option>
                 {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
+              <span className="mt-1 flex gap-1">
+                <input className="field !py-1 text-xs" placeholder="Yoksa yeni kategori adı (ör. Bambu Paravan)" value={newCat} onChange={(e) => setNewCat(e.target.value)} />
+                <button type="button" className="btn btn-secondary !py-1 text-xs" onClick={createCategory} disabled={!newCat.trim()}><Plus size={12} /> Ekle</button>
+              </span>
               {category && (
                 <span className={`mt-1 block text-xs ${category.trendyolCategoryId && category.hepsiburadaCategoryId && category.n11CategoryId ? 'text-emerald-700' : 'text-amber-700'}`}>
                   Trendyol {category.trendyolCategoryId ?? 'YOK'} · HB {category.hepsiburadaCategoryId ?? 'YOK'} · N11 {category.n11CategoryId ?? 'YOK'}
@@ -192,6 +215,15 @@ export default function CombinationListingPage() {
               )}
             </label>
           </div>
+          {category && (
+            <PlatformCategoryFinder
+              categoryId={category.id}
+              categoryName={category.name}
+              current={category}
+              defaultQuery="paravan"
+              onSaved={loadCategories}
+            />
+          )}
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">

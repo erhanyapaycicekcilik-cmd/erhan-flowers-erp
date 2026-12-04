@@ -261,14 +261,14 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
   // gerçekten işlenip işlenmediğini ve varsa hata sebebini sorgular.
   async fetchCategories(): Promise<Array<{ id: number; name: string; parentId: number | null; leaf: boolean }>> {
     const supplierId = this.env('SUPPLIER_ID');
-    const url = `${this.productApiBase()}/product-categories`;
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
-        'User-Agent': `${supplierId} - SelfIntegration`,
-        Accept: 'application/json',
-      },
-    });
+    const headers = {
+      Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+      'User-Agent': `${supplierId} - SelfIntegration`,
+      Accept: 'application/json',
+    };
+    // Güncel yol /integration/product/product-categories; eski yol yedek
+    let response = await fetch(`${this.productApiBase()}/product/product-categories`, { headers });
+    if (!response.ok) response = await fetch(`${this.productApiBase()}/product-categories`, { headers });
     if (!response.ok) return [];
     const body = (await response.json().catch(() => ({}))) as { categories?: Array<Record<string, unknown>> };
     const flat: Array<{ id: number; name: string; parentId: number | null; leaf: boolean }> = [];

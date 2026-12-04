@@ -155,6 +155,8 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Reçete (TASLAK) otomatik: bambu kartı (LEAF_TRUNK) × adet + saksı kartı (POT kalemi) + şablon reçetenin sarf/işçilik/paketleme kalemleri; fiyat `priceFromRecipe`, elle değiştirilebilir. Stok = min(bambu stoğu / adet, saksı stoğu). Var olan model kodu tekrar açılmaz. Kart eşlemesi tarayıcıda saklanır
 - Trendyol: 2995/2615 dışındaki kategorilerde zorunlu öznitelikler kategori listesinden doldurulur (`adapters/trendyol-catalog.ts`); marka adı Trendyol marka listesinde aranır (Flora ürünü Erhan markasıyla gitmez). Hepsiburada: ürün kendi `hepsiburadaCategoryId`'sine gider, zorunlu özellikler `adapters/hepsiburada-attributes.ts` ile doldurulur
 
+- **Kategori numarası bulma**: `GET /integrations/platform-categories/search?platform=TRENDYOL|HEPSIBURADA|N11&q=` (OWNER, 12 saat önbellek; Erhan hesaplarıyla): Trendyol `product/product-categories`, HB `get-all-categories?leaf=true`, N11 `/cdn/categories` → yaprak kategoriler yol ile. UI `components/PlatformCategoryFinder.tsx` (Kombinasyon İlan ekranında): "Bunu kullan" → `PATCH /categories/:id`. N11 de artık ürünün `n11CategoryId`'sini .env `CATEGORY_ID`'den önce kullanır
+
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
 - Backend `backend/src/products/bulk-price.service.ts`: `POST /products/bulk-price/preview|apply` (`{mode:'PERCENT'|'AMOUNT', value, search?, minPrice?, maxPrice?, roundTo9?, variantIds?}`), `GET /products/bulk-price/status`, `POST /products/bulk-price/undo`

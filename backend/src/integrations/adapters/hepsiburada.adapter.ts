@@ -588,6 +588,29 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
     }
   }
 
+  /** HB yaprak kategoriler (kategori ID bulma ekranı için). */
+  async fetchCategories(): Promise<Array<{ id: number; name: string; path: string }>> {
+    const merchantId = this.env('MERCHANT_ID');
+    const secretKey = this.env('SECRET_KEY') || this.env('PASSWORD') || this.env('API_SECRET');
+    if (!merchantId || !secretKey) throw new Error('Hepsiburada API bilgileri eksik.');
+    const base = (this.env('PRODUCT_API_URL') || 'https://mpop.hepsiburada.com').replace(/\/+$/, '');
+    const headers = { Accept: 'application/json', Authorization: `Basic ${Buffer.from(`${merchantId}:${secretKey}`).toString('base64')}`, 'User-Agent': this.env('USER_AGENT') || 'ErhanFlowersERP-HB' };
+    const out: Array<{ id: number; name: string; path: string }> = [];
+    for (let page = 0; page < 20; page += 1) {
+      const res = await fetch(`${base}/product/api/categories/get-all-categories?leaf=true&status=ACTIVE&available=true&page=${page}&size=2000&version=1`, { headers, signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`Hepsiburada kategori listesi alınamadı (HTTP ${res.status}).`);
+      const body = (await res.json().catch(() => ({}))) as { data?: Array<Record<string, any>>; totalPages?: number; last?: boolean };
+      for (const c of body.data ?? []) {
+        const id = Number(c.categoryId ?? c.id);
+        if (!id) continue;
+        const paths = Array.isArray(c.paths) ? c.paths.map(String) : [];
+        out.push({ id, name: String(c.displayName ?? c.name ?? ''), path: paths.length ? paths.join(' > ') : String(c.name ?? '') });
+      }
+      if (body.last || !(body.data ?? []).length || (body.totalPages != null && page + 1 >= body.totalPages)) break;
+    }
+    return out;
+  }
+
   // Tek ürün için fiyat + stok güncelleme
   override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
     const merchantId = this.env('MERCHANT_ID');
