@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { HttpMarketplaceOrderAdapter } from './http-marketplace-order.adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
+import { fillMandatoryHbAttributes } from './hepsiburada-attributes';
 
 const HB_ORDERS_URL = 'https://oms-external.hepsiburada.com';
 
@@ -463,7 +464,8 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
     const p = payload as Record<string, any>;
     const images = this.extractImages(p.images);
     const stockCode = (p.modelCode || p.barcode || '').toUpperCase();
-    const hbCategoryId = Number(this.env('CATEGORY_ID') || p.hepsiburadaCategoryId || 60001290);
+    // Ürünün ERP kategorisindeki HB kategori ID'si önce gelir (paravan, saksı vb. ağaç kategorisine gitmesin)
+    const hbCategoryId = Number(p.hepsiburadaCategoryId || this.env('CATEGORY_ID') || 60001290);
     const hbProductTypeId = Number(this.env('PRODUCT_TYPE_ID') || p.hepsiburadaProductTypeId || 3210);
     const hbProductPath = this.env('PRODUCT_PATH') || '/product/api/products/import';
     const apiBaseUrl = this.env('PRODUCT_API_URL') || 'https://mpop.hepsiburada.com';
@@ -501,6 +503,16 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
     const url = new URL(hbProductPath.startsWith('/') ? hbProductPath : `/${hbProductPath}`, `${apiBaseUrl.replace(/\/+$/, '')}/`);
     url.searchParams.set('merchantId', merchantId);
     const auth = Buffer.from(`${merchantId}:${secretKey}`).toString('base64');
+
+    // Zorunlu kategori özellikleri (ör. "Tipi") boş kalırsa ürün HB'de "Aksiyon Bekleyen"e düşer
+    const fill = await fillMandatoryHbAttributes({
+      base: apiBaseUrl.replace(/\/+$/, ''),
+      categoryId: hbCategoryId,
+      headers: { Accept: 'application/json', Authorization: `Basic ${auth}`, 'User-Agent': userAgent || 'ErhanFlowersERP-HB' },
+      attributes: hbAttributes,
+      text: `${p.productName ?? ''} ${p.categoryName ?? ''}`,
+    }).catch(() => ({ filled: [] as string[], missing: [] as string[] }));
+    const fillNote = `${fill.filled.length ? ` | Otomatik doldurulan: ${fill.filled.join(', ')}` : ''}${fill.missing.length ? ` | HB panelinde doldurulmali: ${fill.missing.join(', ')}` : ''}`;
 
     // HB API, ürünleri multipart/form-data ile .json dosyası olarak kabul eder
     const jsonContent = JSON.stringify([hbProduct]);
@@ -544,7 +556,7 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
 
           // 404 = HB henuz islemiyor, birkaç dakika sonra panelde gorunur
           if (statusResp.status === 404) {
-            return { ok: true, status: 'CONNECTED', message: `Hepsiburada dosya kabul edildi ve isleme alindi. TrackingId: ${trackingId} — HB panelinde "Indirme Gecmisi"nden takip edebilirsiniz (1-5 dakika surabilir).` };
+            return { ok: true, status: 'CONNECTED', message: `Hepsiburada dosya kabul edildi ve isleme alindi. TrackingId: ${trackingId} — HB panelinde "Indirme Gecmisi"nden takip edebilirsiniz (1-5 dakika surabilir).${fillNote}` };
           }
 
           const statusText = await statusResp.text().catch(() => '');
@@ -561,10 +573,10 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
             return {
               ok: false,
               status: 'FAILED',
-              message: `Hepsiburada icerik hatasi (TrackingId: ${trackingId}): Basarili=${successCount}, Basarisiz=${failCount}, Durum=${statusStr} | Hatalar: ${errors.join(' | ') || statusText.slice(0, 400)}`,
+              message: `Hepsiburada icerik hatasi (TrackingId: ${trackingId}): Basarili=${successCount}, Basarisiz=${failCount}, Durum=${statusStr} | Hatalar: ${errors.join(' | ') || statusText.slice(0, 400)}${fillNote}`,
             };
           }
-          return { ok: true, status: 'CONNECTED', message: `Hepsiburada gonderimi basarili. TrackingId: ${trackingId} | Durum: ${statusStr || 'PROCESSING'} | Basarili urun: ${successCount}` };
+          return { ok: true, status: 'CONNECTED', message: `Hepsiburada gonderimi basarili. TrackingId: ${trackingId} | Durum: ${statusStr || 'PROCESSING'} | Basarili urun: ${successCount}${fillNote}` };
         } catch {
           return { ok: true, status: 'CONNECTED', message: `Hepsiburada dosya kabul edildi (TrackingId: ${trackingId}). HB panelinde "Indirme Gecmisi"nden takip edin.` };
         }
@@ -574,6 +586,29 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
     } catch (error) {
       return { ok: false, status: 'FAILED', message: `Hepsiburada urun gonderimi basarisiz: ${error instanceof Error ? error.message : String(error)}` };
     }
+  }
+
+  /** HB yaprak kategoriler (kategori ID bulma ekranı için). */
+  async fetchCategories(): Promise<Array<{ id: number; name: string; path: string }>> {
+    const merchantId = this.env('MERCHANT_ID');
+    const secretKey = this.env('SECRET_KEY') || this.env('PASSWORD') || this.env('API_SECRET');
+    if (!merchantId || !secretKey) throw new Error('Hepsiburada API bilgileri eksik.');
+    const base = (this.env('PRODUCT_API_URL') || 'https://mpop.hepsiburada.com').replace(/\/+$/, '');
+    const headers = { Accept: 'application/json', Authorization: `Basic ${Buffer.from(`${merchantId}:${secretKey}`).toString('base64')}`, 'User-Agent': this.env('USER_AGENT') || 'ErhanFlowersERP-HB' };
+    const out: Array<{ id: number; name: string; path: string }> = [];
+    for (let page = 0; page < 20; page += 1) {
+      const res = await fetch(`${base}/product/api/categories/get-all-categories?leaf=true&status=ACTIVE&available=true&page=${page}&size=2000&version=1`, { headers, signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`Hepsiburada kategori listesi alınamadı (HTTP ${res.status}).`);
+      const body = (await res.json().catch(() => ({}))) as { data?: Array<Record<string, any>>; totalPages?: number; last?: boolean };
+      for (const c of body.data ?? []) {
+        const id = Number(c.categoryId ?? c.id);
+        if (!id) continue;
+        const paths = Array.isArray(c.paths) ? c.paths.map(String) : [];
+        out.push({ id, name: String(c.displayName ?? c.name ?? ''), path: paths.length ? paths.join(' > ') : String(c.name ?? '') });
+      }
+      if (body.last || !(body.data ?? []).length || (body.totalPages != null && page + 1 >= body.totalPages)) break;
+    }
+    return out;
   }
 
   // Tek ürün için fiyat + stok güncelleme

@@ -2079,6 +2079,12 @@ export class ProductionCostsService {
     };
   }
 
+  /** Reçete satırlarının toplam maliyeti (stok kartı güncel maliyetiyle; saveVariantCostDraft ile aynı hesap). */
+  async costOf(rows: any[]) {
+    const map = await this.buildStockCostMap(rows);
+    return this.round(rows.reduce((sum, item) => sum + this.itemTotal(item, map), 0));
+  }
+
   private itemTotal(item: any, stockCostMap?: Map<number, number>) {
     const quantity = this.optionalNumber(item.quantity) ?? 0;
     if (item.isActive === false) return 0;

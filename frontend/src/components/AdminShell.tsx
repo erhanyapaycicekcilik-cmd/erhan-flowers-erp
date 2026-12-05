@@ -65,6 +65,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/products/toplu-zam', label: 'Toplu Zam / İndirim', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/ortak-stok', label: 'Ortak Stok (Erhan + Flora)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/products/kombinasyon', label: 'Bambu Paravan / Kombinasyon İlan', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/excel-export', label: 'Excel İndir / Aktar', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/katalog', label: 'PDF Katalog', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/urun-karti', label: 'Ürün Fiyat Kartı', icon: Boxes, roles: OWNER_MANAGER },
@@ -108,6 +109,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
     icon: Flower2,
     items: [
       { href: '/flora/urunler', label: 'Flora Ürün Yükleme', icon: Flower2, roles: OWNER_MANAGER },
+      { href: '/flora/saksisiz-kopya', label: 'Erhan Çok Satanları → Saksısız', icon: Flower2, roles: OWNER_ONLY },
       { href: '/orders?magaza=FLORA', label: 'Flora Siparişleri', icon: ShoppingCart, roles: OWNER_MANAGER },
     ],
   },
