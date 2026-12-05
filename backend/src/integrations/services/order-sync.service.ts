@@ -82,6 +82,12 @@ export class OrderSyncService {
     try { await this.runFloraTrendyolSync(); } catch (err) {
       this.logger.error('FLORA Trendyol sync hatasi', err instanceof Error ? err.message : String(err));
     }
+    // Flora Trendyol siparişlerini retail_sales'e de aktar (personel ekranında görünsün)
+    if (owner) {
+      try { await this.integrations.syncOrders('TRENDYOL', owner.id, 'FLORA'); } catch (err) {
+        this.logger.warn('FLORA Trendyol retail_sales sync hatasi: ' + String(err));
+      }
+    }
     try { await this.runFloraN11Sync(); } catch (err) {
       this.logger.error('FLORA N11 sync hatasi', err instanceof Error ? err.message : String(err));
     }

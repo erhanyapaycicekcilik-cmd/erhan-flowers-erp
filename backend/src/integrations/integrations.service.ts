@@ -631,6 +631,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
           AND status = 'OUT_FOR_DELIVERY'
           AND external_order_id IS NOT NULL
           AND updated_at < NOW() - INTERVAL '3 days'
+          AND company_id = (SELECT id FROM companies WHERE code = ${companyCode} LIMIT 1)
       `;
       for (const sale of transitOrders) {
         if (!fetchedExternalIds.includes(sale.external_order_id)) {
