@@ -1313,11 +1313,11 @@ export class ProductCenterService implements OnApplicationBootstrap {
       });
     }
     const existing = rows.length
-      ? await this.prisma.trendyolProductVariant.findMany({ where: { OR: [{ currentModelCode: { in: rows.map((r) => r.modelCode) } }, { proposedModelCode: { in: rows.map((r) => r.modelCode) } }] }, select: { id: true, currentModelCode: true, proposedModelCode: true, barcode: true } })
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { OR: [{ currentModelCode: { in: rows.map((r) => r.modelCode) } }, { proposedModelCode: { in: rows.map((r) => r.modelCode) } }] }, select: { id: true, currentModelCode: true, proposedModelCode: true, barcode: true, images: true } })
       : [];
-    const existingByCode = new Map<string, { id: number; barcode: string }>();
-    for (const e of existing) for (const c of [e.currentModelCode, e.proposedModelCode]) if (c) existingByCode.set(c, { id: e.id, barcode: e.barcode });
-    for (const r of rows) { const e = existingByCode.get(r.modelCode); r.exists = Boolean(e); r.variantId = e?.id ?? null; r.barcode = e?.barcode ?? null; }
+    const existingByCode = new Map<string, { id: number; barcode: string; images: unknown }>();
+    for (const e of existing) for (const c of [e.currentModelCode, e.proposedModelCode]) if (c) existingByCode.set(c, { id: e.id, barcode: e.barcode, images: e.images });
+    for (const r of rows) { const e = existingByCode.get(r.modelCode); r.exists = Boolean(e); r.variantId = e?.id ?? null; r.barcode = e?.barcode ?? null; r.images = Array.isArray(e?.images) ? e!.images : []; }
 
     const category = await this.prisma.category.findUnique({ where: { id: input.categoryId ?? source.product?.categoryId ?? 0 } }).catch(() => null);
     return {
@@ -1328,6 +1328,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
       summary: {
         variantId: source.id, modelCode: prefix, productName: source.productName, store,
         imageCount: Array.isArray(source.images) ? source.images.length : 0,
+        images: Array.isArray(source.images) ? source.images : [],
         extrasCost: input.fixed ? input.fixed.overhead : extrasCost,
         extrasItems: input.fixed ? ['Genel gider (sabit liste)'] : extras.map((e) => e.name),
         fixedCosts: Boolean(input.fixed), profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping,
@@ -1423,6 +1424,27 @@ export class ProductCenterService implements OnApplicationBootstrap {
       const note = `Ölçü: ${row.height} cm bambu, ${row.count} adet, ${row.potLength} cm ${row.color} saksı.`;
       return text ? `${text}\n\n${note}` : note;
     }
+  }
+
+  /** Kombinasyon ilanlarına grup grup görsel: verilen liste variant.images + product.imageUrls olur (yayında ikisi birleşir). */
+  async matrixSetImages(body: unknown) {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const ids = Array.from(new Set((Array.isArray(b.variantIds) ? b.variantIds : []).map((x: unknown) => Math.trunc(Number(x))).filter((x: number) => x > 0))) as number[];
+    const images = Array.from(new Set((Array.isArray(b.images) ? b.images : []).map((x: unknown) => String(x ?? '').trim())
+      .filter((x: string) => /^(\/uploads\/|https?:\/\/)/i.test(x)))) as string[];
+    if (!ids.length) throw new BadRequestException('İlan seçilmedi.');
+    if (ids.length > 400) throw new BadRequestException('En fazla 400 ilan.');
+    const variants = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids } }, select: { id: true, productId: true, importSource: true } });
+    const wrong = variants.filter((v) => v.importSource !== 'MATRIX');
+    if (wrong.length || variants.length !== ids.length) throw new BadRequestException('Sadece Kombinasyon İlan ekranında açılan ürünlerin görseli buradan değiştirilir.');
+    const productIds = variants.map((v) => v.productId).filter((x): x is number => Boolean(x));
+    await this.prisma.$transaction([
+      this.prisma.trendyolProductVariant.updateMany({ where: { id: { in: ids } }, data: { images: images as Prisma.InputJsonValue } }),
+      this.prisma.product.updateMany({ where: { id: { in: productIds } }, data: { imageUrls: images as Prisma.InputJsonValue } }),
+      // yükleme sırasında ilk ilana eklenen medya kaydı: listede olmayan kalmasın (yayında görsellere karışır)
+      this.prisma.mediaFile.deleteMany({ where: { productId: { in: productIds }, folderName: 'Trendyol Varyasyon Görselleri', filePath: { notIn: images } } }),
+    ]);
+    return { ok: true, updated: ids.length, images };
   }
 
   private async floraPotlessVariant(variantId: number) {

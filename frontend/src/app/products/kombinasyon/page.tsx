@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Eye, Grid3x3, Plus, Send, Trash2 } from 'lucide-react';
+import { Eye, Grid3x3, ImagePlus, Plus, Send, Star, Trash2 } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
-import { api } from '@/lib/api';
+import { api, apiFileUrl } from '@/lib/api';
 import { ProductPicker } from '@/components/ProductPicker';
 import { PlatformCategoryFinder } from '@/components/PlatformCategoryFinder';
 
@@ -17,10 +17,10 @@ type PotRow = { length: number; counts: string };
 type ColorRow = { name: string; code: string; potCards: Record<string, number> };
 type Row = {
   key: string; potLength: number; color: string; count: number; height: number; modelCode: string; productName: string;
-  cost: number; price: number; stock: number; bambooUnitCost?: number; potUnitCost?: number; overhead?: number; shopPrice?: number; sitePrice?: number; warnings: string[]; exists: boolean; variantId: number | null;
+  cost: number; price: number; stock: number; bambooUnitCost?: number; potUnitCost?: number; overhead?: number; shopPrice?: number; sitePrice?: number; warnings: string[]; exists: boolean; variantId: number | null; images?: string[]; colorCode?: string;
 };
 type Summary = {
-  modelCode: string; productName: string; store: string; imageCount: number; extrasCost: number; extrasItems: string[];
+  modelCode: string; productName: string; store: string; imageCount: number; images?: string[]; extrasCost: number; extrasItems: string[];
   category: { id: number; name: string; trendyolCategoryId: number | null; hepsiburadaCategoryId: number | null; n11CategoryId: number | null } | null;
 };
 type Created = { key: string; modelCode: string; variantId?: number; barcode?: string; created: boolean; error?: string };
@@ -77,6 +77,107 @@ function CardPicker({ cards, value, onChange, placeholder }: { cards: StockCard[
         onChange(m ? Number(m[1]) : 0);
       }}
     />
+  );
+}
+
+type GroupMode = 'COUNT' | 'COUNT_COLOR' | 'EACH';
+const GROUP_MODES: Array<{ key: GroupMode; label: string }> = [
+  { key: 'COUNT', label: 'Saksı + bambu adedi (renkler aynı fotoğraf)' },
+  { key: 'COUNT_COLOR', label: 'Saksı + bambu adedi + renk' },
+  { key: 'EACH', label: 'Her ilan ayrı (bambu boyu dahil)' },
+];
+
+// Açılmış kombinasyon ilanlarına grup grup görsel: bir kez yüklenir, gruptaki tüm ilanlara yazılır.
+function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateImages: string[]; onDone: () => void }) {
+  const [mode, setMode] = useState<GroupMode>('COUNT');
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState('');
+  const groups = useMemo(() => {
+    const m = new Map<string, { label: string; rows: Row[] }>();
+    for (const r of rows.filter((x) => x.variantId)) {
+      const key = mode === 'COUNT' ? `${r.potLength}-${r.count}` : mode === 'COUNT_COLOR' ? `${r.potLength}-${r.color}-${r.count}` : r.key;
+      const label = mode === 'COUNT' ? `${r.potLength} cm saksı · ${r.count} adet bambu`
+        : mode === 'COUNT_COLOR' ? `${r.potLength} cm ${r.color} saksı · ${r.count} adet bambu`
+        : `${r.potLength} cm ${r.color} · ${r.count} adet · ${r.height} cm`;
+      const g = m.get(key) ?? { label, rows: [] };
+      g.rows.push(r);
+      m.set(key, g);
+    }
+    return Array.from(m.entries()).map(([key, g]) => ({ key, ...g }));
+  }, [rows, mode]);
+  const tpl = new Set(templateImages);
+  const own = (r: Row) => (r.images ?? []).filter((x) => !tpl.has(x));
+
+  async function save(key: string, ids: number[], images: string[]) {
+    await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: ids, images: images.length ? images : templateImages } }); // hepsi silinirse şablon görseline döner
+    setMsg(`${ids.length} ilanın görseli kaydedildi.`);
+    void key;
+    onDone();
+  }
+
+  async function upload(g: { key: string; rows: Row[] }, files: FileList | null) {
+    if (!files?.length) return;
+    const ids = g.rows.map((r) => r.variantId!) ;
+    setBusy(g.key); setMsg('');
+    try {
+      const uploaded: string[] = [];
+      for (const file of Array.from(files)) {
+        const data = new FormData();
+        data.append('file', file);
+        const out = await api<{ imagePath: string }>(`/production-costs/variants/${ids[0]}/image`, { method: 'POST', body: data });
+        uploaded.push(out.imagePath);
+      }
+      await save(g.key, ids, [...own(g.rows[0]), ...uploaded]);
+    } catch (e) { setMsg((e as Error).message); } finally { setBusy(''); }
+  }
+
+  async function change(g: { key: string; rows: Row[] }, images: string[]) {
+    setBusy(g.key); setMsg('');
+    try { await save(g.key, g.rows.map((r) => r.variantId!), images); } catch (e) { setMsg((e as Error).message); } finally { setBusy(''); }
+  }
+
+  const done = groups.filter((g) => own(g.rows[0]).length > 0).length;
+  return (
+    <div className="panel p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="font-bold">Görseller</div>
+        <select className="field !w-auto !py-1 text-sm" value={mode} onChange={(e) => setMode(e.target.value as GroupMode)}>
+          {GROUP_MODES.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+        </select>
+        <span className="text-sm text-slate-600">{groups.length} grup · <b>{done}</b> tanesine fotoğraf yüklendi</span>
+      </div>
+      <p className="mt-1 text-xs text-slate-500">
+        Her gruba bir kez fotoğraf yükleyin; gruptaki tüm ilanlara yazılır ve şablonun fotoğrafının yerine geçer. İlk fotoğraf kapak olur (★ ile değiştirin).
+        Fotoğrafları yükledikten sonra &quot;Pazaryerlerine gönder&quot;e basın (gönderilmiş ilanlar için tekrar gönderin).
+      </p>
+      {msg && <div className="mt-2 rounded bg-slate-50 p-2 text-sm">{msg}</div>}
+      <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {groups.map((g) => {
+          const imgs = own(g.rows[0]);
+          return (
+            <div key={g.key} className={`rounded border p-2 ${imgs.length ? 'border-emerald-300' : 'border-amber-300'}`}>
+              <div className="text-sm font-semibold">{g.label}</div>
+              <div className="text-xs text-slate-500">{g.rows.length} ilan</div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {imgs.length === 0 && <span className="text-xs text-amber-700">Fotoğraf yok — şablonun fotoğrafı kullanılıyor</span>}
+                {imgs.map((img, i) => (
+                  <div key={img} className="relative">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={apiFileUrl(img)} alt="" className={`h-16 w-16 rounded object-cover ${i === 0 ? 'ring-2 ring-emerald-500' : ''}`} />
+                    <button type="button" title="Sil" className="absolute -right-1 -top-1 rounded-full bg-white p-0.5 text-red-600 shadow" disabled={Boolean(busy)} onClick={() => change(g, imgs.filter((x) => x !== img))}><Trash2 size={11} /></button>
+                    {i > 0 && <button type="button" title="Kapak yap" className="absolute -left-1 -top-1 rounded-full bg-white p-0.5 text-amber-500 shadow" disabled={Boolean(busy)} onClick={() => change(g, [img, ...imgs.filter((x) => x !== img)])}><Star size={11} /></button>}
+                  </div>
+                ))}
+              </div>
+              <label className={`btn btn-secondary mt-2 !py-1 text-xs ${busy ? 'opacity-50' : 'cursor-pointer'}`}>
+                <ImagePlus size={13} /> {busy === g.key ? 'Yükleniyor…' : 'Fotoğraf ekle'}
+                <input type="file" accept="image/*" multiple className="hidden" disabled={Boolean(busy)} onChange={(e) => { void upload(g, e.target.files); e.target.value = ''; }} />
+              </label>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -157,6 +258,14 @@ export default function CombinationListingPage() {
       setPreview(out);
       if (!cfg.categoryId && out.source.category) setCfg((c) => ({ ...c, categoryId: out.source.category!.id }));
     } catch (e) { setMessage((e as Error).message); } finally { setBusy(''); }
+  }
+
+  // görsel kaydından sonra önizlemeyi sessizce yenile (mesajları/gönderim sonuçlarını silmeden)
+  async function refreshQuiet() {
+    try {
+      const out = await api<{ source: Summary; items: Row[] }>('/product-center/matrix/preview', { method: 'POST', json: body() });
+      setPreview(out);
+    } catch { /* yok */ }
   }
 
   async function create() {
@@ -388,6 +497,10 @@ export default function CombinationListingPage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {preview && preview.items.some((r) => r.variantId) && (
+          <ImageGroups rows={preview.items} templateImages={preview.source.images ?? []} onDone={() => { void refreshQuiet(); }} />
         )}
 
         {created.some((r) => r.error) && (
