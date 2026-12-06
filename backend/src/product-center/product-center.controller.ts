@@ -223,6 +223,12 @@ export class ProductCenterController {
     return this.productCenter.matrixSetImages(body);
   }
 
+  @Post('matrix/auto-images')
+  @UseGuards(OwnerGuard)
+  matrixAutoImages(@Body() body: unknown) {
+    return this.productCenter.matrixAutoImages(body);
+  }
+
   @Get('flora-potless/:variantId/status')
   @UseGuards(OwnerGuard)
   floraPotlessStatus(@Param('variantId') variantId: string) {

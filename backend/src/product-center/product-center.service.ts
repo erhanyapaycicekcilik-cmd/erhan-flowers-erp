@@ -1426,6 +1426,40 @@ export class ProductCenterService implements OnApplicationBootstrap {
     }
   }
 
+  /**
+   * Bambu paravan kombinasyonlarına hazır görseller (florayapay/public/paravan, www.erhanflowers.com/paravan/):
+   * `<saksı><B|S>-<adet>-<boy>.jpg` (beyaz zemin, ana görsel) + `…-olcu.jpg` (ölçülü bilgi kartı).
+   * Model kodu sonu `-<saksı><renk>-<adet>-<boy>` olan MATRIX ilanlarına yazılır; listede olmayan kombinasyon atlanır.
+   */
+  async matrixAutoImages(body: unknown) {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const ids = Array.from(new Set((Array.isArray(b.variantIds) ? b.variantIds : []).map((x: unknown) => Math.trunc(Number(x))).filter((x: number) => x > 0))) as number[];
+    if (!ids.length) throw new BadRequestException('İlan seçilmedi.');
+    const POTS: Record<number, number[]> = { 50: [5, 10], 70: [5, 7, 10], 100: [10, 15, 20], 120: [12, 18, 24] };
+    const HEIGHTS = [100, 120, 140, 160, 180, 200];
+    const base = 'https://www.erhanflowers.com/paravan/';
+    const variants = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids } }, select: { id: true, productId: true, importSource: true, currentModelCode: true, proposedModelCode: true } });
+    const results: Array<Record<string, unknown>> = [];
+    for (const v of variants) {
+      const code = String(v.currentModelCode || v.proposedModelCode || '');
+      const m = code.match(/-(\d+)([BS])-(\d+)-(\d+)$/);
+      if (v.importSource !== 'MATRIX' || !m) { results.push({ variantId: v.id, modelCode: code, ok: false, reason: 'Kombinasyon ilanı değil' }); continue; }
+      const [, pot, color, count, height] = m;
+      if (!POTS[Number(pot)]?.includes(Number(count)) || !HEIGHTS.includes(Number(height))) {
+        results.push({ variantId: v.id, modelCode: code, ok: false, reason: 'Bu kombinasyon için hazır görsel yok' }); continue;
+      }
+      const name = `${pot}${color}-${count}-${height}`;
+      const images = [`${base}${name}.jpg`, `${base}${name}-olcu.jpg`];
+      await this.prisma.trendyolProductVariant.update({ where: { id: v.id }, data: { images: images as Prisma.InputJsonValue } });
+      if (v.productId) {
+        await this.prisma.product.update({ where: { id: v.productId }, data: { imageUrls: images as Prisma.InputJsonValue } }).catch(() => null);
+        await this.prisma.mediaFile.deleteMany({ where: { productId: v.productId, folderName: 'Trendyol Varyasyon Görselleri' } }).catch(() => null);
+      }
+      results.push({ variantId: v.id, modelCode: code, ok: true, images });
+    }
+    return { updated: results.filter((r) => r.ok).length, skipped: results.filter((r) => !r.ok).length, items: results };
+  }
+
   /** Kombinasyon ilanlarına grup grup görsel: verilen liste variant.images + product.imageUrls olur (yayında ikisi birleşir). */
   async matrixSetImages(body: unknown) {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;

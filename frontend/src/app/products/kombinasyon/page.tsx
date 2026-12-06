@@ -137,6 +137,19 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
   }
 
   const done = groups.filter((g) => own(g.rows[0]).length > 0).length;
+
+  // Hazır bambu paravan görselleri (www.erhanflowers.com/paravan/): her ilana kendi adet/boy/renk görseli + ölçü kartı
+  async function autoImages() {
+    const ids = rows.map((r) => r.variantId).filter((v): v is number => Boolean(v));
+    if (!ids.length || !window.confirm(`${ids.length} ilana hazır görsel (ana görsel + ölçü kartı) yazılacak; mevcut görsellerin yerine geçer. Devam edilsin mi?`)) return;
+    setBusy('auto'); setMsg('');
+    try {
+      const out = await api<{ updated: number; skipped: number; items: Array<{ modelCode: string; ok: boolean; reason?: string }> }>('/product-center/matrix/auto-images', { method: 'POST', json: { variantIds: ids } });
+      const skipped = out.items.filter((x) => !x.ok);
+      setMsg(`${out.updated} ilana görsel atandı${skipped.length ? `, ${skipped.length} atlandı (${skipped.slice(0, 3).map((x) => `${x.modelCode}: ${x.reason}`).join('; ')})` : ''}. Şimdi "Pazaryerlerine gönder"e basın.`);
+      onDone();
+    } catch (e) { setMsg((e as Error).message); } finally { setBusy(''); }
+  }
   return (
     <div className="panel p-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -145,6 +158,7 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
           {GROUP_MODES.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
         </select>
         <span className="text-sm text-slate-600">{groups.length} grup · <b>{done}</b> tanesine fotoğraf yüklendi</span>
+        <button type="button" className="btn btn-primary !py-1 text-sm" disabled={Boolean(busy)} onClick={autoImages}><ImagePlus size={14} /> {busy === 'auto' ? 'Atanıyor…' : 'Hazır görselleri ata (hepsi)'}</button>
       </div>
       <p className="mt-1 text-xs text-slate-500">
         Her gruba bir kez fotoğraf yükleyin; gruptaki tüm ilanlara yazılır ve şablonun fotoğrafının yerine geçer. İlk fotoğraf kapak olur (★ ile değiştirin).
