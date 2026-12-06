@@ -13,6 +13,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductionCostsService } from '../production-costs/production-costs.service';
 import { IntegrationCenterService } from '../integrations/services/integration-center.service';
 import { TrendyolAdapter } from '../integrations/adapters/trendyol.adapter';
+import { GeminiImageService } from '../image-processing/gemini-image.service';
+import { OpenAiImageService } from '../image-processing/openai-image.service';
 import { resolveGeminiModel } from '../common/gemini-model';
 import { isPotlessName, potlessName, priceFromRecipe } from '../common/potless';
 import { FLORA_SITE_CATEGORY, FLORA_SITE_SUBCATEGORY, STORE_DEFAULT_BRAND, normalizeStoreCode, storeFilter, withFloraPrefix } from '../common/store';
@@ -97,6 +99,8 @@ export class ProductCenterService implements OnApplicationBootstrap {
     private readonly productionCosts: ProductionCostsService,
     private readonly integrationCenter: IntegrationCenterService,
     private readonly config: ConfigService,
+    private readonly geminiImage: GeminiImageService,
+    private readonly openAiImage: OpenAiImageService,
   ) {}
 
   async listEntries(search?: string, store?: string) {
@@ -1427,37 +1431,81 @@ export class ProductCenterService implements OnApplicationBootstrap {
   }
 
   /**
-   * Bambu paravan kombinasyonlarına hazır görseller (florayapay/public/paravan, www.erhanflowers.com/paravan/):
-   * `<saksı><B|S>-<adet>-<boy>.jpg` (beyaz zemin, ana görsel) + `…-olcu.jpg` (ölçülü bilgi kartı).
-   * Model kodu sonu `-<saksı><renk>-<adet>-<boy>` olan MATRIX ilanlarına yazılır; listede olmayan kombinasyon atlanır.
+   * Bambu paravan kombinasyonları için yapay zekâ görseli (Gemini / OpenAI görsel düzenleme).
+   * Referans: backend/templates/paravan (gerçek ürün fotoğrafları + beyaz saksı). Model kodu sonu
+   * `-<saksı><B|S>-<adet>-<boy>`. Üretim uzun sürdüğü için arka planda iş olarak çalışır (Cloudflare 100 sn sınırı);
+   * sonuç ilana otomatik yazılmaz, ekranda onaylanınca `matrix/images` ile yazılır.
    */
-  async matrixAutoImages(body: unknown) {
+  private aiJobs = new Map<number, { status: 'RUNNING' | 'DONE' | 'ERROR'; imagePath?: string; error?: string; startedAt: number; prompt?: string }>();
+
+  private paravanSpec(code: string) {
+    const m = String(code || '').match(/-(\d+)([A-Z]{1,3})-(\d+)-(\d+)$/);
+    if (!m) return null;
+    const [, pot, color, count, height] = m;
+    return { pot: Number(pot), color, count: Number(count), height: Number(height) };
+  }
+
+  private paravanPrompt(spec: { pot: number; color: string; count: number; height: number }, extra = '') {
+    const white = spec.color === 'B';
+    const rows = spec.count > 12 ? `arranged in two slightly staggered rows (${Math.ceil(spec.count / 2)} in the back row, ${Math.floor(spec.count / 2)} in the front row)` : 'in one straight row, evenly spaced';
+    const potDesc = white
+      ? 'matte WHITE with very fine light-grey speckles (same box shape as the reference, but white)'
+      : 'matte black / anthracite with fine white speckles (granite look), exactly like the planter in the reference photos';
+    return [
+      'Photorealistic e-commerce product photo. Use the attached photos as the exact reference of the product: an artificial bamboo privacy screen (paravan) made of straight natural yellow-green bamboo poles with light brown nodes, with dark green artificial bamboo leaves on short twigs along the poles, standing in a long rectangular planter filled with white sand.',
+      `Show EXACTLY ${spec.count} bamboo poles (count them: ${spec.count}), standing perfectly vertical, ${rows}.`,
+      `Planter: rectangular box ${spec.pot} cm long, 15 cm deep, 18 cm tall, ${potDesc}.`,
+      `Bamboo height above the planter: ${spec.height} cm, so the bamboo is about ${(spec.height / spec.pot).toFixed(1)} times as tall as the planter is long. Keep real proportions.`,
+      'Straight front view, camera at mid height, the whole product fully visible with some margin, centered. Background: plain light grey/white wall and light stone floor like the reference, soft daylight, soft shadow.',
+      'No text, no numbers, no dimension lines, no logos, no watermark, no people, no other objects.',
+      extra,
+    ].filter(Boolean).join('\n');
+  }
+
+  async matrixAiStart(body: unknown) {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
-    const ids = Array.from(new Set((Array.isArray(b.variantIds) ? b.variantIds : []).map((x: unknown) => Math.trunc(Number(x))).filter((x: number) => x > 0))) as number[];
-    if (!ids.length) throw new BadRequestException('İlan seçilmedi.');
-    const POTS: Record<number, number[]> = { 50: [5, 10], 70: [5, 7, 10], 100: [10, 15, 20], 120: [12, 18, 24] };
-    const HEIGHTS = [100, 120, 140, 160, 180, 200];
-    const base = 'https://www.erhanflowers.com/paravan/';
-    const variants = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids } }, select: { id: true, productId: true, importSource: true, currentModelCode: true, proposedModelCode: true } });
-    const results: Array<Record<string, unknown>> = [];
-    for (const v of variants) {
-      const code = String(v.currentModelCode || v.proposedModelCode || '');
-      const m = code.match(/-(\d+)([BS])-(\d+)-(\d+)$/);
-      if (v.importSource !== 'MATRIX' || !m) { results.push({ variantId: v.id, modelCode: code, ok: false, reason: 'Kombinasyon ilanı değil' }); continue; }
-      const [, pot, color, count, height] = m;
-      if (!POTS[Number(pot)]?.includes(Number(count)) || !HEIGHTS.includes(Number(height))) {
-        results.push({ variantId: v.id, modelCode: code, ok: false, reason: 'Bu kombinasyon için hazır görsel yok' }); continue;
-      }
-      const name = `${pot}${color}-${count}-${height}`;
-      const images = [`${base}${name}.jpg`, `${base}${name}-olcu.jpg`];
-      await this.prisma.trendyolProductVariant.update({ where: { id: v.id }, data: { images: images as Prisma.InputJsonValue } });
-      if (v.productId) {
-        await this.prisma.product.update({ where: { id: v.productId }, data: { imageUrls: images as Prisma.InputJsonValue } }).catch(() => null);
-        await this.prisma.mediaFile.deleteMany({ where: { productId: v.productId, folderName: 'Trendyol Varyasyon Görselleri' } }).catch(() => null);
-      }
-      results.push({ variantId: v.id, modelCode: code, ok: true, images });
+    const variantId = Math.trunc(Number(b.variantId));
+    const variant = await this.prisma.trendyolProductVariant.findUnique({ where: { id: variantId }, select: { id: true, importSource: true, currentModelCode: true, proposedModelCode: true } });
+    if (!variant) throw new NotFoundException('İlan bulunamadı.');
+    const spec = this.paravanSpec(String(variant.currentModelCode || variant.proposedModelCode || ''));
+    if (variant.importSource !== 'MATRIX' || !spec) throw new BadRequestException('Sadece Kombinasyon İlan ekranında açılan paravan ilanları için.');
+    const running = this.aiJobs.get(variantId);
+    if (running?.status === 'RUNNING' && Date.now() - running.startedAt < 4 * 60000) return { variantId, status: 'RUNNING' };
+    const prompt = this.paravanPrompt(spec, String(b.note ?? '').slice(0, 300));
+    this.aiJobs.set(variantId, { status: 'RUNNING', startedAt: Date.now(), prompt });
+    void this.runParavanAi(variantId, spec, prompt);
+    return { variantId, status: 'RUNNING' };
+  }
+
+  private async runParavanAi(variantId: number, spec: { pot: number; color: string; count: number; height: number }, prompt: string) {
+    try {
+      const dir = path.join(process.cwd(), 'templates', 'paravan');
+      const refs = ['referans-1.jpg', 'yakin-cekim.jpg', ...(spec.color === 'B' ? ['beyaz-saksi.jpg'] : ['referans-2.jpg'])]
+        .map((f) => ({ path: path.join(dir, f), fileType: 'image/jpeg' }))
+        .filter((f) => fs.existsSync(f.path));
+      if (!refs.length) throw new Error('Referans fotoğraflar sunucuda bulunamadı (templates/paravan).');
+      const buffer = this.openAiImage.isConfigured()
+        ? await this.openAiImage.editImage({ sourceFiles: refs, fileType: 'image/png', prompt })
+        : await this.geminiImage.editImage({ sourceFiles: refs, prompt });
+      const outDir = path.join(process.cwd(), 'uploads', 'trendyol-variants');
+      fs.mkdirSync(outDir, { recursive: true });
+      const name = `ai-paravan-${variantId}-${Date.now()}.png`;
+      fs.writeFileSync(path.join(outDir, name), buffer);
+      this.aiJobs.set(variantId, { status: 'DONE', imagePath: `/uploads/trendyol-variants/${name}`, startedAt: Date.now() });
+    } catch (error) {
+      this.aiJobs.set(variantId, { status: 'ERROR', error: error instanceof Error ? error.message : String(error), startedAt: Date.now() });
     }
-    return { updated: results.filter((r) => r.ok).length, skipped: results.filter((r) => !r.ok).length, items: results };
+  }
+
+  matrixAiStatus(ids: string) {
+    const list = String(ids || '').split(',').map((x) => Math.trunc(Number(x))).filter((x) => x > 0).slice(0, 400);
+    return {
+      configured: this.geminiImage.isConfigured() || this.openAiImage.isConfigured(),
+      items: list.map((id) => {
+        const job = this.aiJobs.get(id);
+        return job ? { variantId: id, status: job.status, imagePath: job.imagePath ?? null, error: job.error ?? null } : { variantId: id, status: 'NONE' };
+      }),
+    };
   }
 
   /** Kombinasyon ilanlarına grup grup görsel: verilen liste variant.images + product.imageUrls olur (yayında ikisi birleşir). */

@@ -138,18 +138,6 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
 
   const done = groups.filter((g) => own(g.rows[0]).length > 0).length;
 
-  // Hazır bambu paravan görselleri (www.erhanflowers.com/paravan/): her ilana kendi adet/boy/renk görseli + ölçü kartı
-  async function autoImages() {
-    const ids = rows.map((r) => r.variantId).filter((v): v is number => Boolean(v));
-    if (!ids.length || !window.confirm(`${ids.length} ilana hazır görsel (ana görsel + ölçü kartı) yazılacak; mevcut görsellerin yerine geçer. Devam edilsin mi?`)) return;
-    setBusy('auto'); setMsg('');
-    try {
-      const out = await api<{ updated: number; skipped: number; items: Array<{ modelCode: string; ok: boolean; reason?: string }> }>('/product-center/matrix/auto-images', { method: 'POST', json: { variantIds: ids } });
-      const skipped = out.items.filter((x) => !x.ok);
-      setMsg(`${out.updated} ilana görsel atandı${skipped.length ? `, ${skipped.length} atlandı (${skipped.slice(0, 3).map((x) => `${x.modelCode}: ${x.reason}`).join('; ')})` : ''}. Şimdi "Pazaryerlerine gönder"e basın.`);
-      onDone();
-    } catch (e) { setMsg((e as Error).message); } finally { setBusy(''); }
-  }
   return (
     <div className="panel p-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -158,7 +146,6 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
           {GROUP_MODES.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
         </select>
         <span className="text-sm text-slate-600">{groups.length} grup · <b>{done}</b> tanesine fotoğraf yüklendi</span>
-        <button type="button" className="btn btn-primary !py-1 text-sm" disabled={Boolean(busy)} onClick={autoImages}><ImagePlus size={14} /> {busy === 'auto' ? 'Atanıyor…' : 'Hazır görselleri ata (hepsi)'}</button>
       </div>
       <p className="mt-1 text-xs text-slate-500">
         Her gruba bir kez fotoğraf yükleyin; gruptaki tüm ilanlara yazılır ve şablonun fotoğrafının yerine geçer. İlk fotoğraf kapak olur (★ ile değiştirin).
@@ -187,6 +174,106 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
                 <ImagePlus size={13} /> {busy === g.key ? 'Yükleniyor…' : 'Fotoğraf ekle'}
                 <input type="file" accept="image/*" multiple className="hidden" disabled={Boolean(busy)} onChange={(e) => { void upload(g, e.target.files); e.target.value = ''; }} />
               </label>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+type AiItem = { variantId: number; status: 'NONE' | 'RUNNING' | 'DONE' | 'ERROR'; imagePath?: string | null; error?: string | null };
+
+// Yapay zekâ ile ilan görseli: referans ürün fotoğraflarından her ilanın adet/boy/renk/saksısına göre üretilir; onaylanınca ilana yazılır.
+function AiImages({ rows, onDone }: { rows: Row[]; onDone: () => void }) {
+  const list = rows.filter((r) => r.variantId);
+  const [items, setItems] = useState<Record<number, AiItem>>({});
+  const [approved, setApproved] = useState<Record<number, boolean>>({});
+  const [note, setNote] = useState('');
+  const [queue, setQueue] = useState<number[]>([]);
+  const [msg, setMsg] = useState('');
+  const [configured, setConfigured] = useState(true);
+  const running = Object.values(items).filter((x) => x.status === 'RUNNING').map((x) => x.variantId);
+
+  async function refresh(ids: number[]) {
+    if (!ids.length) return;
+    try {
+      const out = await api<{ configured: boolean; items: AiItem[] }>(`/product-center/matrix/ai-image/status?ids=${ids.join(',')}`);
+      setConfigured(out.configured);
+      setItems((cur) => { const n = { ...cur }; for (const it of out.items) if (it.status !== 'NONE' || !n[it.variantId]) n[it.variantId] = it; return n; });
+    } catch { /* yok */ }
+  }
+  useEffect(() => { void refresh(list.map((r) => r.variantId!)); }, [rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // çalışanları 5 sn'de bir yokla
+  useEffect(() => {
+    if (!running.length) return;
+    const t = setTimeout(() => { void refresh(running); }, 5000);
+    return () => clearTimeout(t);
+  }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  // kuyruk: aynı anda en fazla 2 üretim
+  useEffect(() => {
+    if (!queue.length || running.length >= 2) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    void start(next);
+  }, [queue, items]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function start(variantId: number) {
+    setItems((c) => ({ ...c, [variantId]: { variantId, status: 'RUNNING' } }));
+    try { await api('/product-center/matrix/ai-image', { method: 'POST', json: { variantId, note } }); }
+    catch (e) { setItems((c) => ({ ...c, [variantId]: { variantId, status: 'ERROR', error: (e as Error).message } })); }
+  }
+  async function approve(variantId: number, imagePath: string) {
+    try {
+      await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [variantId], images: [imagePath] } });
+      setApproved((c) => ({ ...c, [variantId]: true }));
+      setMsg('Görsel ilana yazıldı. Bitince "Pazaryerlerine gönder"e basın.');
+      onDone();
+    } catch (e) { setMsg((e as Error).message); }
+  }
+  async function approveAll() {
+    const ids = list.map((r) => r.variantId!).filter((id) => items[id]?.status === 'DONE' && items[id]?.imagePath && !approved[id]);
+    if (!ids.length || !window.confirm(`${ids.length} görsel ilanlara yazılacak. Bambu sayılarını kontrol ettiniz mi?`)) return;
+    for (const id of ids) await approve(id, items[id].imagePath!);
+  }
+  const done = list.filter((r) => items[r.variantId!]?.status === 'DONE').length;
+
+  return (
+    <div className="panel p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="font-bold">Yapay zekâ ile görsel</div>
+        <span className="text-sm text-slate-600">{done} / {list.length} üretildi · {Object.keys(approved).length} onaylandı{running.length ? ` · ${running.length} üretiliyor` : ''}{queue.length ? ` · ${queue.length} sırada` : ''}</span>
+        <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!list.length} onClick={() => setQueue(list.map((r) => r.variantId!).filter((id) => items[id]?.status !== 'DONE' && items[id]?.status !== 'RUNNING'))}>Hepsini üret</button>
+        <button type="button" className="btn btn-secondary !py-1 text-sm" disabled={!done} onClick={approveAll}>Üretilenlerin hepsini onayla</button>
+        {queue.length > 0 && <button type="button" className="btn btn-secondary !py-1 text-sm" onClick={() => setQueue([])}>Sırayı durdur</button>}
+      </div>
+      {!configured && <div className="mt-2 rounded bg-amber-50 p-2 text-sm text-amber-800">Sunucuda GEMINI_API_KEY (veya OPENAI_API_KEY) tanımlı değil; görsel üretilemez.</div>}
+      <p className="mt-1 text-xs text-slate-500">
+        Gerçek ürün fotoğraflarınız örnek verilir; her ilan kendi bambu adedi, boyu, saksı boyu ve rengiyle üretilir (bir görsel ~20-60 sn). Yapay zekâ bambu sayısında yanılabilir:
+        <b> onaylamadan önce sayın</b>, yanlışsa &quot;Tekrar&quot;a basın. Onaylanan görsel ilanın ana görseli olur.
+      </p>
+      <input className="field mt-2 text-sm" placeholder="Ek istek (isteğe bağlı, ör. 'yapraklar daha sık olsun')" value={note} onChange={(e) => setNote(e.target.value)} />
+      {msg && <div className="mt-2 rounded bg-slate-50 p-2 text-sm">{msg}</div>}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {list.map((r) => {
+          const it = items[r.variantId!];
+          return (
+            <div key={r.key} className={`rounded border p-2 text-xs ${approved[r.variantId!] ? 'border-emerald-400 bg-emerald-50' : ''}`}>
+              <div className="font-semibold">{r.potLength} cm {r.color} · {r.count} adet · {r.height} cm</div>
+              <div className="mt-1 flex h-48 items-center justify-center rounded bg-slate-50">
+                {it?.status === 'DONE' && it.imagePath
+                  ? <a href={apiFileUrl(it.imagePath)} target="_blank" rel="noreferrer">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={apiFileUrl(it.imagePath)} alt="" className="h-48 w-auto object-contain" /></a>
+                  : it?.status === 'RUNNING' ? <span className="text-sky-700">Üretiliyor…</span>
+                  : it?.status === 'ERROR' ? <span className="p-2 text-red-700">{it.error}</span>
+                  : queue.includes(r.variantId!) ? <span className="text-slate-500">Sırada</span>
+                  : <span className="text-slate-400">Henüz üretilmedi</span>}
+              </div>
+              <div className="mt-1 flex gap-1">
+                <button type="button" className="btn btn-secondary !py-0.5 text-xs" disabled={it?.status === 'RUNNING'} onClick={() => start(r.variantId!)}>{it?.status === 'DONE' || it?.status === 'ERROR' ? 'Tekrar' : 'Üret'}</button>
+                {it?.status === 'DONE' && it.imagePath && (
+                  <button type="button" className="btn btn-primary !py-0.5 text-xs" disabled={approved[r.variantId!]} onClick={() => approve(r.variantId!, it.imagePath!)}>{approved[r.variantId!] ? 'Onaylandı' : 'Onayla'}</button>
+                )}
+              </div>
             </div>
           );
         })}
@@ -511,6 +598,10 @@ export default function CombinationListingPage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {preview && preview.items.some((r) => r.variantId) && (
+          <AiImages rows={preview.items} onDone={() => { void refreshQuiet(); }} />
         )}
 
         {preview && preview.items.some((r) => r.variantId) && (
