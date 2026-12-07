@@ -94,6 +94,39 @@ function writeCovers(m: Record<string, string>) {
   try { window.localStorage.setItem(COVERS_KEY, JSON.stringify(m)); } catch { /* yok */ }
 }
 
+// Ölçülü kapağı çizip ilana yükler; şablonun (referans) görselleri listeden çıkar → her ilan kendi görseliyle gider.
+async function makeCovers(targets: Row[], templateImages: string[], progress: (text: string) => void) {
+  const tpl = new Set(templateImages);
+  const next = { ...readCovers() };
+  let ok = 0;
+  const errors: string[] = [];
+  for (const r of targets) {
+    const id = r.variantId!;
+    progress(`Ölçülü kapak ${ok + errors.length + 1} / ${targets.length} hazırlanıyor…`);
+    try {
+      const blob = await canvasToBlob(await drawParavanCover({ count: r.count, height: r.height, potLength: r.potLength, color: r.color, colorCode: r.colorCode }));
+      const data = new FormData();
+      data.append('file', new File([blob], `olculu-kapak-${id}.jpg`, { type: 'image/jpeg' }));
+      const out = await api<{ imagePath: string }>(`/production-costs/variants/${id}/image`, { method: 'POST', body: data });
+      const old = next[String(id)];
+      const coverSet = new Set(Object.values(next));
+      const rest = (r.images ?? []).filter((x) => x !== old && x !== out.imagePath && !tpl.has(x) && !coverSet.has(x));
+      await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [id], images: [out.imagePath, ...rest] } });
+      next[String(id)] = out.imagePath;
+      writeCovers(next);
+      ok += 1;
+    } catch (e) { errors.push(`${r.modelCode}: ${(e as Error).message}`); }
+  }
+  return { ok, errors };
+}
+
+/** Şablonun referans görseliyle duran (kendi kapağı olmayan) ilanlar */
+function rowsNeedingCover(rows: Row[], templateImages: string[]) {
+  const tpl = new Set(templateImages);
+  const covers = readCovers();
+  return rows.filter((r) => r.variantId && (!covers[String(r.variantId)] || (r.images ?? [])[0] !== covers[String(r.variantId)] || (r.images ?? []).some((x) => tpl.has(x))));
+}
+
 // Her ilana kendi adet/boy/saksısıyla ölçülü kapak görseli (tarayıcıda çizilir, yapay zekâ yok → adet her zaman doğru).
 function MeasuredCovers({ rows, templateImages, onDone }: { rows: Row[]; templateImages: string[]; onDone: () => void }) {
   const list = rows.filter((r) => r.variantId);
@@ -115,29 +148,10 @@ function MeasuredCovers({ rows, templateImages, onDone }: { rows: Row[]; templat
 
   async function apply(targets: Row[]) {
     if (!targets.length) return;
-    if (!window.confirm(`${targets.length} ilanın ilk görseli ölçülü kapak olacak (diğer fotoğrafları kalır). Devam?`)) return;
+    if (!window.confirm(`${targets.length} ilanın ilk görseli ölçülü kapak olacak; şablonun referans görselleri çıkarılır (kendi yüklediğiniz fotoğraflar kalır). Devam?`)) return;
     setBusy(true);
-    const tpl = new Set(templateImages);
-    const next = { ...readCovers() };
-    let ok = 0;
-    const errors: string[] = [];
-    for (const r of targets) {
-      const id = r.variantId!;
-      setProgress(`${ok + errors.length + 1} / ${targets.length} hazırlanıyor…`);
-      try {
-        const blob = await canvasToBlob(await drawParavanCover(spec(r)));
-        const data = new FormData();
-        data.append('file', new File([blob], `olculu-kapak-${id}.jpg`, { type: 'image/jpeg' }));
-        const out = await api<{ imagePath: string }>(`/production-costs/variants/${id}/image`, { method: 'POST', body: data });
-        const old = next[String(id)];
-        const rest = (r.images ?? []).filter((x) => x !== old && x !== out.imagePath && !tpl.has(x));
-        await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [id], images: [out.imagePath, ...(rest.length ? rest : templateImages)] } });
-        next[String(id)] = out.imagePath;
-        writeCovers(next);
-        ok += 1;
-      } catch (e) { errors.push(`${r.modelCode}: ${(e as Error).message}`); }
-    }
-    setCovers(next);
+    const { ok, errors } = await makeCovers(targets, templateImages, setProgress);
+    setCovers(readCovers());
     setBusy(false);
     setProgress(`${ok} ilana ölçülü kapak yazıldı.${errors.length ? ` Hata: ${errors.slice(0, 3).join('; ')}` : ''} Bitince "Pazaryerlerine gönder"e basın.`);
     onDone();
@@ -210,7 +224,7 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
     const withCover = ids.filter((id) => covers[String(id)]);
     const plain = ids.filter((id) => !covers[String(id)]);
     if (plain.length) await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: plain, images: images.length ? images : templateImages } }); // hepsi silinirse şablon görseline döner
-    for (const id of withCover) await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [id], images: [covers[String(id)], ...(images.length ? images : templateImages)] } });
+    for (const id of withCover) await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [id], images: [covers[String(id)], ...images] } });
     setMsg(`${ids.length} ilanın görseli kaydedildi.`);
     void key;
     onDone();
@@ -521,7 +535,15 @@ export default function CombinationListingPage() {
   async function send() {
     const ids = (created.length ? created : (preview?.items ?? []).map((r) => ({ variantId: r.variantId ?? undefined }))).map((r) => r.variantId).filter((v): v is number => Boolean(v));
     if (!ids.length || !platforms.length) return;
-    if (!window.confirm(`${ids.length} ilan ${platforms.join(', ')} platformlarına gönderilecek. Devam edilsin mi?`)) return;
+    const tplImages = preview?.source.images ?? [];
+    const needCover = rowsNeedingCover((preview?.items ?? []).filter((r) => r.variantId && ids.includes(r.variantId)), tplImages);
+    if (needCover.length) {
+      if (!window.confirm(`${needCover.length} ilan hâlâ şablonun referans görseliyle duruyor (hepsine aynı görsel gider).\n\nÖnce bu ilanlara kendi ölçülü kapağı yapılsın mı? (önerilen)\nTamam = kapak yap, sonra gönder · İptal = gönderme`)) return;
+      setBusy('send');
+      const out = await makeCovers(needCover, tplImages, setMessage);
+      if (out.errors.length) { setMessage(`Kapak yapılamadı: ${out.errors.slice(0, 3).join('; ')}`); setBusy(''); return; }
+      await refreshQuiet();
+    } else if (!window.confirm(`${ids.length} ilan ${platforms.join(', ')} platformlarına gönderilecek. Devam edilsin mi?`)) return;
     setBusy('send'); setSendResults([]);
     const all: SendResult[] = [];
     try {
