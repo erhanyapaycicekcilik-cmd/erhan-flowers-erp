@@ -436,6 +436,8 @@ export default function IadeTakipPage() {
                 ))}
               </div>
 
+              <PreparationProof key={`prep-${selected.id}`} order={selected} />
+
               {/* İade süreci */}
               <div>
                 <div className="mb-2 text-xs font-semibold uppercase text-slate-500">İade Süreci</div>
@@ -752,6 +754,83 @@ function WhatsappSettingsModal({ onClose }: { onClose: () => void }) {
           </>
         )}
       </div>
+    </div>
+  )
+}
+
+type PrepPhoto = { id: number; imagePath: string; thumbnailPath: string | null; photoType: string; takenAt: string }
+type PrepSale = {
+  id: number; saleNumber: string; platformOrderNumber: string | null; channel: string; customerName: string | null; createdAt: string; status: string
+  items: Array<{ name: string; barcode: string | null; qty: number; price: number; image: string | null }>
+  photos: PrepPhoto[]
+}
+const prepMedia = (p: string) => (p.startsWith('http') ? p : `${apiBaseUrl}/${p.replace(/^\/+/, '')}`)
+const isVideoPath = (p: string) => /\.(mp4|mov|avi|webm|mkv|m4v|3gp)$/i.test(p)
+
+/** Sipariş hazırlanırken çekilen fotoğraf/videolar — ürünün doğru ve sağlam gönderildiğinin kanıtı */
+function PreparationProof({ order }: { order: ReturnOrder }) {
+  const [sales, setSales] = useState<PrepSale[] | null>(null)
+  const [q, setQ] = useState('')
+  const [searching, setSearching] = useState(false)
+  const [searchedFor, setSearchedFor] = useState('')
+  useEffect(() => {
+    api<PrepSale[]>(`/returns/preparation-proof?orderId=${order.id}`).then(setSales).catch(() => setSales([]))
+  }, [order.id])
+  async function search(term: string) {
+    if (term.trim().length < 2) return
+    setSearching(true)
+    try { setSales(await api<PrepSale[]>(`/returns/preparation-proof?q=${encodeURIComponent(term.trim())}`)); setSearchedFor(term.trim()) } catch { setSales([]) } finally { setSearching(false) }
+  }
+  const totalMedia = (sales ?? []).reduce((n, x) => n + x.photos.length, 0)
+  return (
+    <div className="space-y-3 rounded-xl border-2 border-blue-200 bg-blue-50/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="font-semibold text-blue-900">📦 Gönderim kanıtı — hazırlanırken çekilen fotoğraf / videolar</div>
+        {sales !== null && <span className="text-xs text-blue-800">{searchedFor ? `"${searchedFor}" araması` : 'Bu sipariş'} · {totalMedia} kayıt</span>}
+      </div>
+      <form onSubmit={(e) => { e.preventDefault(); void search(q) }} className="flex gap-2">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Hazırlık videosu ara: sipariş no, müşteri adı, barkod, ürün adı" className="flex-1 rounded-lg border bg-white px-3 py-2 text-sm" />
+        <button disabled={searching} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white disabled:opacity-50"><Search size={15} /> {searching ? 'Aranıyor…' : 'Ara'}</button>
+        {searchedFor && <button type="button" onClick={() => { setSearchedFor(''); setQ(''); setSales(null); void api<PrepSale[]>(`/returns/preparation-proof?orderId=${order.id}`).then(setSales).catch(() => setSales([])) }} className="rounded-lg border bg-white px-3 text-sm">Bu sipariş</button>}
+      </form>
+      {sales === null ? <div className="text-sm text-slate-500">Yükleniyor…</div>
+        : sales.length === 0 ? <div className="text-sm text-slate-600">{searchedFor ? 'Eşleşen hazırlık kaydı bulunamadı.' : 'Bu sipariş için personel ekranında çekilmiş hazırlık fotoğrafı/videosu bulunamadı. Yukarıdan müşteri adı veya barkodla arayın.'}</div>
+        : sales.map((x) => (
+          <div key={x.id} className="space-y-2 rounded-lg border bg-white p-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <b>{x.saleNumber}</b>
+              {x.platformOrderNumber && <span className="text-slate-500">#{x.platformOrderNumber}</span>}
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{x.channel}</span>
+              <span className="text-slate-600">{x.customerName ?? '—'}</span>
+              <span className="text-xs text-slate-400">{new Date(x.createdAt).toLocaleDateString('tr-TR')}</span>
+            </div>
+            {x.items.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {x.items.map((i, idx) => (
+                  <div key={idx} className="flex items-center gap-2 rounded border px-2 py-1 text-xs">
+                    {i.image ? <img src={i.image.startsWith('http') ? i.image : apiFileUrl(i.image)} alt="" className="h-10 w-10 rounded object-cover" /> : null}
+                    <span>{i.name} × {i.qty}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {x.photos.length === 0 ? <div className="text-xs text-red-700">Bu siparişte hazırlık fotoğrafı/videosu yok.</div> : (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {x.photos.map((p) => (
+                  <div key={p.id} className="overflow-hidden rounded border bg-black">
+                    {isVideoPath(p.imagePath)
+                      ? <video controls preload="metadata" poster={p.thumbnailPath ? prepMedia(p.thumbnailPath) : undefined} src={prepMedia(p.imagePath)} className="h-48 w-full object-contain" />
+                      : <a href={prepMedia(p.imagePath)} target="_blank" rel="noreferrer"><img src={prepMedia(p.imagePath)} alt="" className="h-48 w-full object-contain" /></a>}
+                    <div className="flex items-center justify-between bg-white px-2 py-1 text-[11px] text-slate-600">
+                      <span>{new Date(p.takenAt).toLocaleString('tr-TR')}</span>
+                      <a href={prepMedia(p.imagePath)} download className="font-semibold text-blue-700">İndir</a>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
     </div>
   )
 }
