@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Eye, RefreshCw, Ruler, Save } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
-import { api } from '@/lib/api';
+import { api, apiFileUrl } from '@/lib/api';
 
 type Listing = {
   variantId: number;
@@ -96,6 +96,7 @@ type Settings = {
   leaves: Record<string, number>;
   prices: Record<string, number>;
   costs: Record<string, number>;
+  templateVariantId: number | null;
 };
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number };
@@ -106,7 +107,7 @@ type Preview = {
   summary: {
     rows: number; packs: number[]; exists: number; missing: number; duplicate: number; listings: number; seriesListings: number; others: number;
     priceUpdates: number; priceUp: number; priceDropOver10: number; floored: number; statsOldest: string | null; statsMissing: number;
-    template: { variantId: number; modelCode: string | null; productName: string; favorites: number; imageCount: number } | null;
+    template: { variantId: number; modelCode: string | null; productName: string; favorites: number; sold: number; imageCount: number; images: string[]; manual: boolean } | null;
     codePattern: string | null;
   };
   market: { fetchedAt: string; keywords: string[]; failed: string[]; count: number; items: MarketItem[] } | null;
@@ -195,6 +196,7 @@ export default function BambooSeriesPage() {
   const [packs, setPacks] = useState<Pack[]>([]);
   const [costBasis, setCostBasis] = useState<Settings['costBasis']>('PACK');
   const [costs, setCosts] = useState<Record<string, string>>({});
+  const [templateVariantId, setTemplateVariantId] = useState<number | null>(null);
   const [boxExtraCm, setBoxExtraCm] = useState('5');
   const [shippingCost, setShippingCost] = useState('');
   const [cargoText, setCargoText] = useState('');
@@ -208,7 +210,7 @@ export default function BambooSeriesPage() {
   const [filter, setFilter] = useState<'ALL' | 'OPEN' | 'UPDATE'>('ALL');
 
   const pricing = () => {
-    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
+    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
     for (const [k] of [...COST_FIELDS, ...LEAF_EXTRA_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
@@ -222,6 +224,7 @@ export default function BambooSeriesPage() {
     setShippingSource(s.shippingSource ?? 'TRENDYOL');
     setPacks(s.packs ?? []);
     setCostBasis(s.costBasis ?? 'PACK');
+    setTemplateVariantId(s.templateVariantId ?? null);
     setCosts(Object.fromEntries(Object.entries(s.costs ?? {}).map(([k, v]) => [k, String(v)])));
     setBoxExtraCm(String(s.boxExtraCm ?? 5));
     setShippingCost(String(s.shippingCost ?? ''));
@@ -436,8 +439,18 @@ export default function BambooSeriesPage() {
       {s && (
         <div className="mt-3 rounded-md border border-line bg-slate-50 p-3 text-xs text-slate-600">
           {s.template
-            ? <>Eksik ilanlar <b>{s.template.modelCode}</b> ({s.template.favorites} favori, {s.template.imageCount} görsel) ilanının görselleriyle, model kodu <b>{s.codePattern}</b> ile açılacak. </>
+            ? <>Eksik ilanlar <b>{s.template.modelCode}</b> — {s.template.productName} ({s.template.sold} satış, {s.template.favorites} favori, {s.template.imageCount} görsel{s.template.manual ? ', elle seçildi' : ', en çok satan tekli bambu'}) ilanının görselleriyle, model kodu <b>{s.codePattern}</b> ile açılacak. Her boya ayrıca ölçülü kapak eklenecek. </>
             : <>Görsel şablonu olacak bambu ilanı bulunamadı. </>}
+          {s.template && s.template.images.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {s.template.images.slice(0, 8).map((src, i) => (
+                <a key={i} href={apiFileUrl(src)} target="_blank" rel="noreferrer">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={apiFileUrl(src)} alt={`Şablon görseli ${i + 1}`} className="h-20 w-20 rounded border border-line bg-white object-contain" />
+                </a>
+              ))}
+            </div>
+          )}
           Favori sayıları en eski güncelleme: {date(s.statsOldest)}{s.statsMissing ? `, hiç çekilmemiş ${s.statsMissing} ilan` : ''} — Pazar Zekâsı → Ürün Performansı&apos;ndan senkronlayın.
         </div>
       )}
@@ -545,14 +558,17 @@ export default function BambooSeriesPage() {
 
       {preview && preview.templates.length > 0 && (
         <div className="mt-4 rounded-md border border-line bg-white p-4">
-          <div className="mb-1 font-bold">En çok favorili bambu paket ilanları</div>
-          <div className="mb-2 text-xs text-slate-500">Sıra: favori → değerlendirme → satış (son {preview.days} gün). En üstteki, yeni ilanların görsel şablonu olur.</div>
+          <div className="mb-1 font-bold">En çok satan tekli bambu ilanları — görsel şablonu</div>
+          <div className="mb-2 text-xs text-slate-500">
+            Sıra: görseli olan → satış (son {preview.days} gün) → favori → değerlendirme. Yeşil satır şablondur; başkasını seçmek için &quot;Şablon yap&quot;, kalıcı olması için &quot;Ayarları kaydet&quot;.
+            {templateVariantId ? <> <button type="button" className="text-emerald-700 underline" onClick={() => { setTemplateVariantId(null); void load({ ...pricing(), templateVariantId: null }); }}>Otomatiğe dön</button></> : null}
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead><tr className="border-b text-left text-slate-500"><th className="py-2 pr-3">İlan</th><th className="pr-3">Boy</th><th className="pr-3">Paket</th><th className="pr-3">Satış</th><th className="pr-3">Favori</th><th className="pr-3">Yorum</th><th className="pr-3">Görsel</th><th>Trendyol</th></tr></thead>
+              <thead><tr className="border-b text-left text-slate-500"><th className="py-2 pr-3">İlan</th><th className="pr-3">Boy</th><th className="pr-3">Paket</th><th className="pr-3">Satış</th><th className="pr-3">Favori</th><th className="pr-3">Yorum</th><th className="pr-3">Görsel</th><th className="pr-3">Trendyol</th><th></th></tr></thead>
               <tbody>
-                {preview.templates.map((l, i) => (
-                  <tr key={l.variantId} className={`border-b align-top ${i === 0 ? 'bg-emerald-50' : ''}`}>
+                {preview.templates.map((l) => (
+                  <tr key={l.variantId} className={`border-b align-top ${l.variantId === s?.template?.variantId ? 'bg-emerald-50' : ''}`}>
                     <td className="py-2 pr-3"><ListingCell l={l} /></td>
                     <td className="pr-3">{l.size ? `${l.size} cm` : '—'}</td>
                     <td className="pr-3">{l.pack} adet</td>
@@ -560,7 +576,13 @@ export default function BambooSeriesPage() {
                     <td className="pr-3">{l.favorites}</td>
                     <td className="pr-3">{l.ratings}</td>
                     <td className="pr-3">{l.imageCount}</td>
-                    <td>{l.trendyolProductUrl ? <a className="text-emerald-700 underline" href={l.trendyolProductUrl} target="_blank" rel="noreferrer">aç</a> : '—'}</td>
+                    <td className="pr-3">{l.trendyolProductUrl ? <a className="text-emerald-700 underline" href={l.trendyolProductUrl} target="_blank" rel="noreferrer">aç</a> : '—'}</td>
+                    <td>
+                      {l.variantId === s?.template?.variantId ? <span className="text-xs font-semibold text-emerald-700">şablon</span> : (
+                        <button type="button" className="text-xs text-emerald-700 underline" disabled={busy !== '' || l.imageCount === 0}
+                          onClick={() => { setTemplateVariantId(l.variantId); void load({ ...pricing(), templateVariantId: l.variantId }); }}>Şablon yap</button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

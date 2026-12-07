@@ -172,7 +172,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 - **Kargo desiden**: koli = (boy + 5 cm) × paket kesiti (5'li 15×15, 10'lu 20×20) ÷ 3000, yukarı yuvarlı (10'lu 180 cm = 25 desi). Desi → ₺: Trendyol kargo faturalarındaki tüm gönderilerden desi başı medyan (`IntegrationsService.trendyolCargoCosts` → DeductionInvoices kargo faturaları → `TrendyolAdapter.fetchCargoInvoiceItems`), yoksa elle tarife (`cargoTable` desi:₺), yoksa tek tutar
 - Fiyat kaynağı `priceSource` (varsayılan COST = zincir; AUTO = piyasa → bizim mevcut → maliyet). Bizim / piyasa referansı **aynı paket adedinden**. Öneri `minMarginPercent` (%20) altına inmez; aynı pakette büyük boy küçükten ucuz olamaz; elle fiyat `prices["paket-boy"]`
 - **Bir daha açılmama kuralı**: satırda (paket-boy) Erhan ilanı varsa her durumda açılmaz (fiyatı düzeltilir); planlanan model kodu `<şablon kodu>-<boy>-<paket>` herhangi bir mağazada varsa CODE_TAKEN; satır daha önce bu seriden açıldıysa (`app_settings.bamboo_series_map`, "paket-boy" → variantId) OPENED_BEFORE
-- Görsel şablonu: seri ilanlarından en çok favori → değerlendirme → satış (`compareAnchor`; `trendyolFavoriteCount/RatingCount`, Pazar Zekâsı senkronu)
+- Görsel şablonu (12.2026): **en çok satan tekli bambu ilanı** (paket adedi 1; görseli olan → satış → favori → değerlendirme, `compareBestseller`); ekranda görselleri önizlenir, "Şablon yap" ile başka ilan seçilir (`templateVariantId` ayarı, "Otomatiğe dön"). Yeni model kodu da şablonun kodundan
 - Örnek mevcut ilan: ERH-BT3036 "Yapay Çiçek 180 Cm Islak Doku Bambu 10 Adet" 1.037,98 ₺ (12.2026) — 25 desi kargoyla malzeme+komisyon+KDV+kargoyu ancak karşılıyor
 
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
