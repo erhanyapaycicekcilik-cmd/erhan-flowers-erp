@@ -83,6 +83,7 @@ export type BambooPricingSettings = {
   leaves: Record<string, number>; // boy → bambu başı yaprak adedi (elle)
   prices: Record<string, number>; // "paket-boy" (ör. "10-180") → elle e-ticaret fiyatı
   costs: Record<string, number>; // "paket-boy" → elle paket malzeme maliyeti (gövde + yaprak yerine)
+  templateVariantId: number | null; // elle seçilen görsel şablonu ilanı (boşsa en çok satan tekli bambu)
 };
 
 export const DEFAULT_BAMBOO_PACKS: BambooPack[] = [
@@ -115,6 +116,7 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   leaves: {},
   prices: {},
   costs: {},
+  templateVariantId: null,
 };
 
 const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
@@ -177,6 +179,9 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     leaves: 'leaves' in b ? numMap(b.leaves) : base.leaves ?? {},
     prices: 'prices' in b ? numMap(b.prices, /^\d+-\d+$/) : base.prices ?? {},
     costs: 'costs' in b ? numMap(b.costs, /^\d+-\d+$/) : base.costs ?? {},
+    templateVariantId: 'templateVariantId' in b
+      ? (Number(b.templateVariantId) > 0 ? Math.trunc(Number(b.templateVariantId)) : null)
+      : base.templateVariantId ?? null,
   };
 }
 
@@ -380,6 +385,14 @@ export function bambooPriceTable(
     }
   }
   return rows;
+}
+
+/** Görsel şablonu (tekli bambu): görseli olan önce, sonra en çok satış → favori → değerlendirme. */
+export function compareBestseller(
+  a: { favorites: number; ratings: number; sold: number; imageCount: number },
+  b: { favorites: number; ratings: number; sold: number; imageCount: number },
+) {
+  return Number(b.imageCount > 0) - Number(a.imageCount > 0) || b.sold - a.sold || b.favorites - a.favorites || b.ratings - a.ratings;
 }
 
 /** Görsel şablonu sırası: en çok favori, eşitse en çok değerlendirme (tavsiye), sonra satış. */

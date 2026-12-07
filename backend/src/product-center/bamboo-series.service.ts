@@ -11,6 +11,7 @@ import {
   bambooSeriesSizes,
   classifyBambooName,
   compareAnchor,
+  compareBestseller,
   medianPoints,
   normalizeBambooPricing,
   parseSizeCm,
@@ -221,10 +222,17 @@ export class BambooSeriesService {
     const cargo = await this.readSetting<CargoSnapshot>(CARGO_KEY);
     const priceRows = bambooPriceTable(sizes, settings, { market: marketRefs, ours, cargoPoints: cargo?.points ?? [] });
 
-    // Görsel şablonu: seri ilanları içinde en çok favori → değerlendirme → satış
+    // Görsel şablonu: en çok satan TEKLİ bambu ilanı (satış → favori → değerlendirme); tekli yoksa tüm bambu ilanları.
+    // Ekrandan başka bir ilan seçildiyse (templateVariantId) o kullanılır.
+    const singles = listings.filter((l) => l.pack === 1);
+    const templates = [...(singles.length ? singles : listings)].sort(compareBestseller).slice(0, 10);
+    const chosen = settings.templateVariantId ? listings.find((l) => l.variantId === settings.templateVariantId) ?? null : null;
+    if (chosen && !templates.some((l) => l.variantId === chosen.variantId)) templates.unshift(chosen);
+    const template = chosen ?? templates[0] ?? null;
     const seriesListings = [...byKey.values()].flat();
-    const templates = [...(seriesListings.length ? seriesListings : listings)].sort(compareAnchor).slice(0, 8);
-    const template = templates[0] ?? null;
+    const templateImages = template
+      ? (((variants.find((v) => v.id === template.variantId)?.images as unknown[]) ?? []).map((x) => String(x ?? '').trim()).filter(Boolean))
+      : [];
     const codeBase = template?.modelCode ? template.modelCode.toUpperCase().replace(/(-\d{2,3})?(-\d{1,3})?$/, '') : null;
 
     // Bir daha açılmama koruması
@@ -298,7 +306,7 @@ export class BambooSeriesService {
         floored: rows.filter((r) => r.floored).length,
         statsOldest: synced[0] ?? null,
         statsMissing: listings.filter((l) => !l.statsSyncedAt).length,
-        template: template ? { variantId: template.variantId, modelCode: template.modelCode, productName: template.productName, favorites: template.favorites, imageCount: template.imageCount } : null,
+        template: template ? { variantId: template.variantId, modelCode: template.modelCode, productName: template.productName, favorites: template.favorites, sold: template.sold, imageCount: template.imageCount, images: templateImages, manual: !!chosen } : null,
         codePattern: codeBase ? `${codeBase}-<boy>-<paket>` : null,
       },
       market: market
