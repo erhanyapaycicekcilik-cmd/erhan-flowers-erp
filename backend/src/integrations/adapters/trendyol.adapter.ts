@@ -720,6 +720,71 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     return Array.from(new Map(all.map((c) => [String(c.id ?? c.claimId ?? Math.random()), c])).values());
   }
 
+  private claimHeaders() {
+    const missing = this.missingKeys();
+    if (missing.length) throw new Error(`Trendyol API bilgileri eksik: ${missing.join(', ')}`);
+    const supplierId = this.env('SUPPLIER_ID');
+    return {
+      supplierId,
+      base: this.env('API_URL').replace(/\/+$/, ''),
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+        'User-Agent': `${supplierId} - SelfIntegration`,
+        Accept: 'application/json',
+      } as Record<string, string>,
+    };
+  }
+
+  /** İade red sebepleri (claimIssueReasonId listesi) */
+  async fetchClaimIssueReasons(): Promise<Array<{ id: number; name: string }>> {
+    const { supplierId, base, headers } = this.claimHeaders();
+    const urls = [`${base}/order/claim-issue-reasons`, `${base}/order/sellers/${supplierId}/claims/issue-reasons`];
+    let lastError = '';
+    for (const url of urls) {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
+      if (res.ok) {
+        const json = await res.json().catch(() => []) as unknown;
+        const list = (Array.isArray(json) ? json : Array.isArray((json as any)?.content) ? (json as any).content : []) as Array<Record<string, any>>;
+        return list.map((r) => ({ id: Number(r.id), name: String(r.name ?? r.description ?? r.id) })).filter((r) => r.id);
+      }
+      lastError = `HTTP ${res.status}: ${await this.safeErrorText(res)}`;
+    }
+    throw new Error(`Trendyol red sebepleri alınamadı. ${lastError}`);
+  }
+
+  /**
+   * İade red talebi (createClaimIssue): sadece "Aksiyon Bekleyen" (WaitingInAction) iadelerde.
+   * Sebep/kalem/açıklama sorgu parametresi, dosyalar form-data "files".
+   */
+  async createClaimIssue(claimId: string, input: { reasonId: number; claimItemIds: string[]; description: string; files: Array<{ data: Buffer; name: string; mime: string }> }) {
+    const { supplierId, base, headers } = this.claimHeaders();
+    const url = new URL(`${base}/order/sellers/${supplierId}/claims/${encodeURIComponent(claimId)}/issue`);
+    url.searchParams.set('claimIssueReasonId', String(input.reasonId));
+    url.searchParams.set('claimItemIdList', input.claimItemIds.join(','));
+    url.searchParams.set('description', input.description.slice(0, 500));
+    const form = new FormData();
+    for (const f of input.files) form.append('files', new Blob([new Uint8Array(f.data)], { type: f.mime }), f.name);
+    const res = await fetch(url, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(120000) });
+    const text = await res.text().catch(() => '');
+    if (!res.ok) throw new Error(`Trendyol red talebi oluşturulamadı. HTTP ${res.status}: ${text.slice(0, 400)}`);
+    return { ok: true, response: text.slice(0, 400) };
+  }
+
+  /** İadeyi onayla (approveClaimLineItems) */
+  async approveClaimItems(claimId: string, claimItemIds: string[]) {
+    const { supplierId, base, headers } = this.claimHeaders();
+    const url = `${base}/order/sellers/${supplierId}/claims/${encodeURIComponent(claimId)}/items/approve`;
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claimLineItemIdList: claimItemIds, params: {} }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const text = await res.text().catch(() => '');
+    if (!res.ok) throw new Error(`Trendyol iade onayı yapılamadı. HTTP ${res.status}: ${text.slice(0, 400)}`);
+    return { ok: true };
+  }
+
   private requestOrders(options: { size: number; page: number; lookbackDays: number }) {
     const supplierId = this.env('SUPPLIER_ID');
     const now = Date.now();
