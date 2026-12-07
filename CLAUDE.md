@@ -293,6 +293,11 @@ ssh -i "C:\Users\Erhan Flowers\.ssh\github_actions" root@77.42.122.169
 - Fotoğraf çekilince sipariş READY statüsüne geçer → personel ekranında "Kargo Bekleniyor" bölümüne taşınır
 - **Büyük video parça parça** (11.2026): api.erhanflowers.com Cloudflare arkasında, ücretsiz planda **100 MB istek sınırı** → telefon videoları tek istekte reddediliyordu. Personel ekranı toplam > 80 MB ise 40 MB'lık parçalar: `POST /sales/proof-chunks/part` (multipart `uploadId`, `index`, `chunk`; `uploads/tmp-chunks/<uploadId>/`) → `POST /sales/proof-chunks/assemble` (`{uploadId,total,filename,orderId,web,photoType}`) birleştirip `saveProofPhotoAndMarkReady` / `saveWebOrderProofAndMarkReady`'ye verir. 1 günden eski yarım parçalar temizlenir. **Adlar bilerek `proof-upload/complete` değil**: aynı controller'da önce tanımlı `POST :id/complete` onu yutardı (`check-duplicate-routes.js` artık bu gölgelemeyi de yakalar)
 
+### Telefondan Paylaş → ERP (12.2026)
+- PWA `share_target` (`frontend/public/manifest.json`, action `POST /paylas-al`, dosya alanı `media`): Android'de WhatsApp grubundaki videoya basılı tut → Paylaş → "Erhan Flowers ERP". `public/sw.js` POST'u yakalar, dosyaları `caches('erp-share')`'e yazar → `/paylas` sayfası (STAFF/MANAGER izinli). SW yokken gelen POST'u `app/paylas-al/route.ts` `/paylas?err=sw`'ye yönlendirir. iPhone share_target desteklemez → sayfada "Video seç"
+- Hedef: **Sipariş hazırlık videosu** (`GET /sales/share-search?q=` son 120 gün satış + web siparişi; yükleme `…/proof-photos?keepStatus=1` / chunk `assemble {keepStatus:true}` → durum değişmez, stok düşmez) veya **İade paketi videosu** (`/returns?q=` → `POST /returns/:id/videos`)
+- Manifest değişikliği telefona yansısın diye uygulama kaldırılıp yeniden "Ana ekrana ekle" yapılmalı (Chrome WebAPK'yı geç günceller)
+
 ### Stok Kartı Birleştirme
 - `POST /stock-cards/merge` — `{ sourceId, targetId }` — kaynak silinir, stok toplanır
 - UI: `/stock-cards/merge`

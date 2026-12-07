@@ -170,9 +170,9 @@ const roleAllowedPaths: Record<UserRole, string[]> = {
     '/hesap-makinesi', '/orders', '/staff/orders', '/sales', '/crm',
     '/integrations', '/market-analizi', '/reports', '/staff/tasks',
     '/urun-duzenle', '/kategori-atama', '/kategoriler', '/referanslar', '/eft-yonetim', '/musteri-sorulari', '/adres-ciktisi', '/sabah-ciktisi',
-    '/web-siparisler', '/iade-takip', '/staff/photo-archive', '/flora',
+    '/web-siparisler', '/iade-takip', '/staff/photo-archive', '/flora', '/paylas',
   ],
-  STAFF: ['/staff/orders', '/staff/photo-archive', '/products', '/adres-ciktisi', '/sabah-ciktisi', '/iade-takip'],
+  STAFF: ['/staff/orders', '/staff/photo-archive', '/products', '/adres-ciktisi', '/sabah-ciktisi', '/iade-takip', '/paylas'],
 };
 
 const roleLabel: Record<UserRole, string> = {
