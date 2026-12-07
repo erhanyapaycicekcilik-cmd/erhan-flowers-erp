@@ -168,7 +168,8 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   /** Bu senkronda gelmeyen (artık açık olmayan) talepleri kapat: ekrandan kalkar */
   private async closeMissingClaims(platform: string, storePrefix: 'FLORA' | 'ERHAN', fetchedClaimIds: string[]) {
-    const openLabels = [IntegrationsService.CLAIM_STAGE_CREATED, IntegrationsService.CLAIM_STAGE_ARRIVED, 'Oluşturuldu', 'Aksiyon bekliyor', 'Yeni talep', 'Ön onay bekliyor'];
+    const openLabels = [IntegrationsService.CLAIM_STAGE_CREATED, IntegrationsService.CLAIM_STAGE_ARRIVED, 'Oluşturuldu', 'Aksiyon bekliyor', 'Yeni talep', 'Ön onay bekliyor',
+      IntegrationsService.HB_TAB_WAITING_PRODUCT, IntegrationsService.HB_TAB_TO_ANSWER, IntegrationsService.HB_TAB_WAITING_HB];
     await this.prisma.$executeRaw`
       UPDATE marketplace_orders mo
       SET claim_status = 'Kapandı',
@@ -215,9 +216,19 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
         try {
           const hb = (company === 'ERHAN' ? await this.adapter('HEPSIBURADA') : await this.storeAdapter('HEPSIBURADA', company)) as unknown as { fetchClaims?: (statuses?: string[]) => Promise<Array<Record<string, unknown>>> };
           if (typeof hb.fetchClaims !== 'function') continue;
-          // Sadece açık talepler: talep oluşturuldu (NewRequest, AwaitingPreApproval) + bize ulaştı (AwaitingAction).
-          // Durum adresten sorgulandığı için sorgulanan durum esas alınır (HB'nin durum alanı farklı yazılsa da düşmesin)
-          const claims = (await hb.fetchClaims(['NewRequest', 'AwaitingPreApproval', 'AwaitingAction'])) as Array<Record<string, any>>;
+          // HB panelindeki tüm sekmeler: Ürün bekleniyor, Yanıtlanacak, Hepsiburada bekleniyor, Sonuçlandı.
+          // Durum adresten sorgulandığı için sorgulanan durum esas alınır (HB'nin durum alanı farklı yazılsa da düşmesin).
+          // Sonuçlananlar sadece son 90 gün (eski geçmiş ekrana dolmasın)
+          const fetched = (await hb.fetchClaims(IntegrationsService.HB_CLAIM_STATUSES)) as Array<Record<string, any>>;
+          const claimKey = (c: Record<string, any>) => this.pickField(c, ['claimNumber', 'number', 'claimId', 'id']);
+          const claims = Array.from(new Map(fetched
+            .filter((c) => {
+              if (!IntegrationsService.HB_CLOSED.includes(String(c.queriedStatus ?? ''))) return true;
+              const d = this.pickField(c, ['claimDate', 'createdAt', 'createDate', 'requestDate', 'date', 'lastModifiedDate']);
+              const t = d ? new Date(/^\d{10,}$/.test(d) ? Number(d) : d).getTime() : NaN;
+              return Number.isNaN(t) || t >= start;
+            })
+            .map((c) => [claimKey(c) || Math.random().toString(), c])).values());
           let created = 0;
           let updated = 0;
           for (const claim of claims) {
@@ -288,11 +299,24 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     return next !== current ? { returnStatus: next, returnUpdatedAt: new Date() } : {};
   }
 
-  /** HB talep durumu → Türkçe */
+  /** HB talep durumları (API'nin kabul ettiği liste) — hepsi çekilir */
+  static readonly HB_CLAIM_STATUSES = ['NewRequest', 'AwaitingPreApproval', 'AwaitingAction', 'InDispute', 'Accepted', 'Rejected', 'Refunded', 'Cancelled'];
+  static readonly HB_CLOSED = ['Accepted', 'Rejected', 'Refunded', 'Cancelled'];
+  /** HB panel sekmeleri (ERP'de claim_status olarak yazılır) */
+  static readonly HB_TAB_WAITING_PRODUCT = 'Ürün bekleniyor';
+  static readonly HB_TAB_TO_ANSWER = 'Yanıtlanacak';
+  static readonly HB_TAB_WAITING_HB = 'Hepsiburada bekleniyor';
+  static readonly HB_TAB_RESOLVED = 'Sonuçlandı';
+
+  /** HB talep durumu → HB panelindeki sekme adı (sonuçlananlarda sonuç da yazılır: "Sonuçlandı · Kabul edildi") */
   private hbClaimStatusLabel(status: string) {
+    const resolved = ({ Accepted: 'Kabul edildi', Rejected: 'Reddedildi', Refunded: 'Para iadesi yapıldı', Cancelled: 'İptal edildi' } as Record<string, string>)[status];
+    if (resolved) return `${IntegrationsService.HB_TAB_RESOLVED} · ${resolved}`;
     return ({
-      NewRequest: 'Yeni talep', Accepted: 'Kabul edildi', AwaitingAction: 'Aksiyon bekliyor', InDispute: 'İhtilaflı',
-      Rejected: 'Reddedildi', Refunded: 'Para iadesi yapıldı', Cancelled: 'İptal edildi', AwaitingPreApproval: 'Ön onay bekliyor',
+      NewRequest: IntegrationsService.HB_TAB_WAITING_PRODUCT,
+      AwaitingPreApproval: IntegrationsService.HB_TAB_TO_ANSWER,
+      AwaitingAction: IntegrationsService.HB_TAB_TO_ANSWER,
+      InDispute: IntegrationsService.HB_TAB_WAITING_HB,
     } as Record<string, string>)[status] ?? status;
   }
 
@@ -324,7 +348,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     const claimDate = dateRaw ? new Date(/^\d{10,}$/.test(dateRaw) ? Number(dateRaw) : dateRaw) : null;
     const claimData = {
       claimId,
-      claimStatus: this.claimStage(statusRaw ? [statusRaw] : []) ?? (statusRaw ? this.hbClaimStatusLabel(statusRaw) : null),
+      claimStatus: statusRaw ? this.hbClaimStatusLabel(statusRaw) : null,
       claimReason: reasons.join(' | ') || null,
       claimDate: claimDate && !Number.isNaN(claimDate.getTime()) ? claimDate : null,
     };

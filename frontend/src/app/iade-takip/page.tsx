@@ -75,16 +75,24 @@ const PLATFORM_TABS: { key: string; label: string; color: string; auto: boolean 
 const STATUS_TABS: { key: string; label: string; hint: string; match: (o: ReturnOrder) => boolean }[] = [
   {
     key: 'CREATED', label: '📦 Talep Oluşturuldu', hint: 'Müşteri iade talebi açtı, paket kargoyla bize geliyor',
-    match: (o) => o.claimStatus === 'Talep oluşturuldu',
+    match: (o) => o.claimStatus === 'Talep oluşturuldu' || o.claimStatus === 'Ürün bekleniyor',
   },
   {
     key: 'ARRIVED', label: '📥 Bize Ulaştı', hint: 'Paket depoya geldi — açılış videosunu çekin, kabul / red edin',
-    match: (o) => o.claimStatus === 'Bize ulaştı' || (!o.claimId && o.returnStatus === 'WAITING'),
+    match: (o) => o.claimStatus === 'Bize ulaştı' || o.claimStatus === 'Yanıtlanacak' || (!o.claimId && o.returnStatus === 'WAITING'),
   },
   {
     key: 'PLATFORM', label: '↩️ İade Durumunda', hint: 'Platform iade talebi olmayanlar: n11, Trendrum, Pazarama, İdefix iadeleri + teslim edilemeyip geri dönen kargolar — paket gelince video çekin',
     match: (o) => !o.claimId && !o.returnStatus,
   },
+]
+/** Hepsiburada sekmesinde HB panelindeki (Müşteri talepleri) sekmeler */
+const HB_STATUS_TABS: typeof STATUS_TABS = [
+  { key: 'CREATED', label: '📦 Ürün Bekleniyor', hint: 'Müşteri talep açtı, ürün kargoyla bize geliyor', match: (o) => o.claimStatus === 'Ürün bekleniyor' || o.claimStatus === 'Talep oluşturuldu' },
+  { key: 'ARRIVED', label: '✍️ Yanıtlanacak', hint: 'Ürün geldi / onay bekliyor — videoyu çekin, HB panelinden kabul / red edin', match: (o) => o.claimStatus === 'Yanıtlanacak' || o.claimStatus === 'Bize ulaştı' || (!o.claimId && o.returnStatus === 'WAITING') },
+  { key: 'HB_WAIT', label: '⏳ Hepsiburada Bekleniyor', hint: 'İtiraz / red talebi Hepsiburada incelemesinde', match: (o) => o.claimStatus === 'Hepsiburada bekleniyor' },
+  { key: 'HB_DONE', label: '✅ Sonuçlandı', hint: 'Son 90 günde sonuçlanan talepler (kabul, red, para iadesi, iptal)', match: (o) => !!o.claimStatus?.startsWith('Sonuçlandı') },
+  STATUS_TABS[2],
 ]
 const isFresh = (o: ReturnOrder) => !!o.claimDate && Date.now() - new Date(o.claimDate).getTime() < 3 * 86400000
 
@@ -167,14 +175,15 @@ export default function IadeTakipPage() {
   }
 
   // Aramada durum filtresi uygulanmaz (aranan sipariş hangi durumda olursa görünsün)
-  const statusDef = STATUS_TABS.find((t) => t.key === statusTab) ?? STATUS_TABS[0]
+  const statusTabs = tab === 'HEPSIBURADA' ? HB_STATUS_TABS : STATUS_TABS
+  const statusDef = statusTabs.find((t) => t.key === statusTab) ?? statusTabs[0]
   const byStatus = searched ? orders : orders.filter(statusDef.match)
   const tabCounts = PLATFORM_TABS.reduce<Record<string, number>>((acc, t) => {
     acc[t.key] = t.key === 'ALL' ? byStatus.length : byStatus.filter((o) => platformKey(o) === t.key).length
     return acc
   }, {})
   const byPlatform = tab === 'ALL' ? orders : orders.filter((o) => platformKey(o) === tab)
-  const statusCounts = STATUS_TABS.reduce<Record<string, number>>((acc, t) => { acc[t.key] = byPlatform.filter(t.match).length; return acc }, {})
+  const statusCounts = statusTabs.reduce<Record<string, number>>((acc, t) => { acc[t.key] = byPlatform.filter(t.match).length; return acc }, {})
   const visible = tab === 'ALL' ? byStatus : byStatus.filter((o) => platformKey(o) === tab)
   const activeTab = PLATFORM_TABS.find((t) => t.key === tab) ?? PLATFORM_TABS[0]
   // Seçili bölüm boşsa iadesi olan ilk bölümü aç (iade var ama boş sekmede kalınmasın)
@@ -183,7 +192,7 @@ export default function IadeTakipPage() {
     if (autoPicked.current || searched || !orders.length) return
     autoPicked.current = true
     if (!statusCounts[statusTab]) {
-      const first = STATUS_TABS.find((t) => statusCounts[t.key] > 0)
+      const first = statusTabs.find((t) => statusCounts[t.key] > 0)
       if (first) setStatusTab(first.key)
     }
   }, [orders, searched, statusCounts, statusTab])
@@ -293,12 +302,12 @@ export default function IadeTakipPage() {
         </div>
         {/* Bölümler (Trendyol paneli gibi) */}
         {!searched && (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {STATUS_TABS.map((t) => (
+          <div className={`grid grid-cols-1 gap-2 ${statusTabs.length > 3 ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-3'}`}>
+            {statusTabs.map((t) => (
               <button
                 key={t.key}
                 onClick={() => { setStatusTab(t.key); setSelectedId(null) }}
-                className={`rounded-xl border-2 p-3 text-left transition ${statusTab === t.key ? (t.key === 'ARRIVED' ? 'border-red-500 bg-red-50' : 'border-blue-500 bg-blue-50') : 'border-slate-200 bg-white hover:border-slate-400'}`}
+                className={`rounded-xl border-2 p-3 text-left transition ${statusDef.key === t.key ? (t.key === 'ARRIVED' ? 'border-red-500 bg-red-50' : 'border-blue-500 bg-blue-50') : 'border-slate-200 bg-white hover:border-slate-400'}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-bold">{t.label}</span>
@@ -325,7 +334,7 @@ export default function IadeTakipPage() {
               <div className="py-10 text-center text-slate-400">Yükleniyor…</div>
             ) : visible.length === 0 ? (
               <div className="rounded-xl border border-dashed bg-white p-6 text-center text-sm text-slate-500">
-                {searched ? 'Sipariş bulunamadı. Sipariş/paket numarasını ya da müşteri adını deneyin.' : statusTab === 'ARRIVED' ? 'Bize ulaşan iade yok 👍' : 'Açık iade talebi yok 👍 "İadeleri Çek" ile güncelleyebilirsiniz.'}
+                {searched ? 'Sipariş bulunamadı. Sipariş/paket numarasını ya da müşteri adını deneyin.' : statusDef.key === 'ARRIVED' ? 'Bize ulaşan iade yok 👍' : statusDef.key === 'HB_DONE' ? 'Son 90 günde sonuçlanan talep yok.' : 'Açık iade talebi yok 👍 "İadeleri Çek" ile güncelleyebilirsiniz.'}
               </div>
             ) : visible.map((o) => {
               const p = processLabel(o.returnStatus)

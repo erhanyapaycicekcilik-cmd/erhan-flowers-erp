@@ -45,7 +45,9 @@ export class ReturnsService {
           // Sadece açık iadeler: platformda "talep oluşturuldu" / "bize ulaştı" olanlar
           // + platform talebi olmayan, elle iade sürecine alınmış (ör. n11, videosu çekilen) bekleyenler
           OR: [
-            { claimStatus: { in: ['Talep oluşturuldu', 'Bize ulaştı'] } },
+            { claimStatus: { in: ['Talep oluşturuldu', 'Bize ulaştı', 'Ürün bekleniyor', 'Yanıtlanacak', 'Hepsiburada bekleniyor'] } },
+            // Hepsiburada "Sonuçlandı" sekmesi: son 90 günde sonuçlanan talepler
+            { claimStatus: { startsWith: 'Sonuçlandı' }, OR: [{ claimDate: null }, { claimDate: { gte: new Date(Date.now() - 90 * 86400000) } }] },
             { claimId: null, returnStatus: 'WAITING' },
             // Platform iade talebi olmayan iadeler: N11, Trendrum, Pazarama, İdefix (iade servisi yok) +
             // Trendyol/HB'de teslim edilemeyip geri dönen veya durumu iade olan siparişler. Talebi olan (claimId) hariç: çift olmasın
