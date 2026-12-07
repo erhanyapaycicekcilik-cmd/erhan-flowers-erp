@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '../generated/prisma-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
+import { IntegrationsService } from '../integrations/integrations.service';
 import {
   BambooPricingSettings,
   DEFAULT_BAMBOO_PRICING,
@@ -17,12 +18,15 @@ import {
 
 const SETTINGS_KEY = 'bamboo_single_pricing';
 const MARKET_KEY = 'bamboo_single_market';
+const CARGO_KEY = 'bamboo_single_cargo';
 // Bu seriden açılan ilanlar (boy → variantId). 2. adım (ilan açma) buraya yazar; dolu boy bir daha açılmaz.
 export const SERIES_MAP_KEY = 'bamboo_series_map';
 const DEFAULT_MARKET_KEYWORDS = ['yapay bambu saksısız', 'yapay bambu ağacı', 'yapay bambu çubuğu', 'yapay bambu 150 cm', 'yapay bambu 200 cm'];
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; url: string | null; favorites: number; keyword: string };
 type MarketSnapshot = { fetchedAt: string; keywords: string[]; failed: string[]; items: MarketItem[] };
+type CargoItem = { size: number; amount: number; desi: number; orderNumber: string };
+type CargoSnapshot = { fetchedAt: string; days: number; invoices: number; shipments: number; matched: number; errors: string[]; items: CargoItem[] };
 
 type Listing = {
   variantId: number;
@@ -57,6 +61,7 @@ export class BambooSeriesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly scraper: TrendyolScraperService,
+    private readonly integrations: IntegrationsService,
   ) {}
 
   private async readSetting<T>(key: string): Promise<T | null> {
@@ -111,6 +116,58 @@ export class BambooSeriesService {
     if (snapshot.items.length || !(await this.readSetting<MarketSnapshot>(MARKET_KEY))) await this.writeSetting(MARKET_KEY, snapshot);
     this.logger.log(`Bambu piyasa: ${snapshot.items.length} ilan, başarısız arama ${failed.length}`);
     return { count: snapshot.items.length, failed, fetchedAt: snapshot.fetchedAt };
+  }
+
+  /**
+   * Kargo: Erhan Trendyol kargo faturalarındaki gönderi başı kesinti, tekli bambu siparişleriyle eşleştirilir
+   * (siparişte tek kalem + 1 adet + kalem tekli bambu ilanımız). Boy bazında medyan → fiyat hesabındaki kargo.
+   */
+  async refreshCargo(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const days = Math.min(180, Math.max(14, Math.trunc(Number(input.days) || 90)));
+    const result = await this.integrations.trendyolCargoCosts(days);
+    const byOrder = new Map(result.items.map((i) => [i.orderNumber, i]));
+    const sizeByKey = await this.singleListingSizeKeys();
+    const orderNumbers = [...byOrder.keys()];
+    const floraPattern = 'FLORA\\_%';
+    const items: CargoItem[] = [];
+    for (let i = 0; i < orderNumbers.length; i += 1000) {
+      const chunk = orderNumbers.slice(i, i + 1000);
+      const rows = await this.prisma.$queryRaw<Array<{ order_number: string; keys: string[]; qty: number; lines: number }>>(Prisma.sql`
+        SELECT o.order_number, ARRAY_AGG(UPPER(COALESCE(NULLIF(it.barcode, ''), it.sku, ''))) AS keys, SUM(it.quantity)::float AS qty, COUNT(*)::int AS lines
+        FROM marketplace_orders o JOIN marketplace_order_items it ON it.order_id = o.id
+        WHERE o.platform = 'TRENDYOL' AND o.external_order_id NOT LIKE ${floraPattern} AND o.order_number IN (${Prisma.join(chunk)})
+        GROUP BY o.order_number`);
+      for (const r of rows) {
+        if (r.lines !== 1 || Number(r.qty) !== 1) continue;
+        const size = sizeByKey.get(String(r.keys[0] ?? ''));
+        const c = byOrder.get(r.order_number);
+        if (size && c) items.push({ size, amount: c.amount, desi: c.desi, orderNumber: r.order_number });
+      }
+    }
+    const snapshot: CargoSnapshot = {
+      fetchedAt: new Date().toISOString(), days, invoices: result.invoices, shipments: result.items.length, matched: items.length,
+      errors: result.errors.slice(0, 5), items: items.sort((a, b) => a.size - b.size),
+    };
+    if (items.length || !(await this.readSetting<CargoSnapshot>(CARGO_KEY))) await this.writeSetting(CARGO_KEY, snapshot);
+    return { invoices: snapshot.invoices, shipments: snapshot.shipments, matched: snapshot.matched, errors: snapshot.errors };
+  }
+
+  /** Tekli bambu ilanlarımızın barkod / model kodu → boy. */
+  private async singleListingSizeKeys() {
+    const variants = await this.prisma.trendyolProductVariant.findMany({
+      where: { storeCode: 'ERHAN', OR: [{ productName: { contains: 'bambu', mode: 'insensitive' } }, { seoManualProductName: { contains: 'bambu', mode: 'insensitive' } }] },
+      select: { barcode: true, productName: true, seoManualProductName: true, currentModelCode: true, proposedModelCode: true, product: { select: { modelCode: true } } },
+    });
+    const map = new Map<string, number>();
+    for (const v of variants) {
+      const name = v.seoManualProductName || v.productName;
+      if (!classifyBambooName(name).single && !classifyBambooName(v.productName).single) continue;
+      const size = parseSizeCm(name) ?? parseSizeCm(v.productName);
+      if (!size) continue;
+      for (const k of [v.barcode, this.modelCode(v)]) if (k) map.set(k.toUpperCase(), size);
+    }
+    return map;
   }
 
   async preview(body: unknown) {
@@ -197,7 +254,9 @@ export class BambooSeriesService {
     );
     const market = await this.readSetting<MarketSnapshot>(MARKET_KEY);
     const marketCurve = referenceCurve((market?.items ?? []).map((m) => ({ size: m.size, price: m.price })), sizes);
-    const priceRows = bambooPriceTable(sizes, settings, { market: marketCurve, ours });
+    const cargo = await this.readSetting<CargoSnapshot>(CARGO_KEY);
+    const cargoCurve = referenceCurve((cargo?.items ?? []).map((c) => ({ size: c.size, price: c.amount })), sizes, { flatBelow: true });
+    const priceRows = bambooPriceTable(sizes, settings, { market: marketCurve, ours, cargo: cargoCurve });
 
     // Görsel şablonu: en çok favori → değerlendirme → satış
     const templates = [...listings].sort(compareAnchor).slice(0, 8);
@@ -266,6 +325,9 @@ export class BambooSeriesService {
       },
       market: market
         ? { fetchedAt: market.fetchedAt, keywords: market.keywords, failed: market.failed, count: market.items.length, items: market.items.slice(0, 300) }
+        : null,
+      cargo: cargo
+        ? { fetchedAt: cargo.fetchedAt, days: cargo.days, invoices: cargo.invoices, shipments: cargo.shipments, matched: cargo.matched, errors: cargo.errors }
         : null,
       rows,
       offGrid: offGrid.sort((a, b) => (a.size ?? 0) - (b.size ?? 0)),

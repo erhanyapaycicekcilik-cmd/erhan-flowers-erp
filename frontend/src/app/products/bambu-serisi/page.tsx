@@ -35,6 +35,8 @@ type Row = {
   stemCost: number;
   leafTotal: number;
   cost: number;
+  shipping: number;
+  shippingFrom: 'TRENDYOL' | 'TRENDYOL_EST' | 'MANUAL';
   costPrice: number;
   floorPrice: number;
   market: RefPoint | null;
@@ -55,13 +57,13 @@ type Row = {
 type Settings = {
   stemRefLength: number;
   stemRefPrice: number;
-  leavesAt50: number;
+  topLeaves: number;
   leafEveryCm: number;
-  leafStepCount: number;
   leafCost: number;
   laborCost: number;
   overhead: number;
   shippingCost: number;
+  shippingSource: 'MANUAL' | 'TRENDYOL';
   profitMarginPercent: number;
   minMarginPercent: number;
   vatPercent: number;
@@ -83,6 +85,7 @@ type Preview = {
     template: { variantId: number; modelCode: string | null; productName: string; favorites: number; imageCount: number } | null;
   };
   market: { fetchedAt: string; keywords: string[]; failed: string[]; count: number; items: MarketItem[] } | null;
+  cargo: { fetchedAt: string; days: number; invoices: number; shipments: number; matched: number; errors: string[] } | null;
   rows: Row[];
   offGrid: Listing[];
   unparsed: Listing[];
@@ -97,17 +100,16 @@ const SOURCE_LABEL: Record<Row['source'], string> = { MANUAL: 'elle', MARKET: 'p
 const money = (v: number) => (v > 0 ? `${Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} ₺` : '—');
 const date = (v: string | null) => (v ? new Date(v).toLocaleString('tr-TR') : '—');
 
-type NumKey = Exclude<keyof Settings, 'priceSource' | 'leaves' | 'prices'>;
+type NumKey = Exclude<keyof Settings, 'priceSource' | 'shippingSource' | 'leaves' | 'prices'>;
 const COST_FIELDS: Array<[NumKey, string]> = [
   ['stemRefLength', 'Referans gövde boyu (cm)'],
   ['stemRefPrice', 'Referans gövde adet maliyeti (₺)'],
-  ['leavesAt50', '50 cm\'de yaprak adedi'],
-  ['leafEveryCm', 'Her kaç cm\'de'],
-  ['leafStepCount', 'Kaç yaprak eklensin'],
+  ['leafEveryCm', 'Gövdede kaç cm\'de 1 yaprak'],
+  ['topLeaves', 'Tepede (ikili) yaprak'],
   ['leafCost', 'Yaprak başı maliyet (₺)'],
   ['laborCost', 'İşçilik (₺ / ilan)'],
   ['overhead', 'Paketleme / diğer (₺ / ilan)'],
-  ['shippingCost', 'Kargo maliyeti (₺ / ilan)'],
+  ['shippingCost', 'Kargo (₺) — Trendyol verisi yoksa'],
 ];
 const PRICE_FIELDS: Array<[NumKey, string]> = [
   ['profitMarginPercent', 'Hedef kâr % (maliyetten fiyat)'],
@@ -155,16 +157,17 @@ function Ref({ r }: { r: RefPoint | null }) {
 export default function BambooSeriesPage() {
   const [form, setForm] = useState<Record<string, string>>({});
   const [priceSource, setPriceSource] = useState<Settings['priceSource']>('AUTO');
+  const [shippingSource, setShippingSource] = useState<Settings['shippingSource']>('TRENDYOL');
   const [leaves, setLeaves] = useState<Record<number, string>>({});
   const [prices, setPrices] = useState<Record<number, string>>({});
   const [days, setDays] = useState('90');
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [busy, setBusy] = useState<'' | 'preview' | 'save' | 'market'>('');
+  const [busy, setBusy] = useState<'' | 'preview' | 'save' | 'market' | 'cargo'>('');
   const [message, setMessage] = useState('');
   const [filter, setFilter] = useState<'ALL' | 'OPEN' | 'CLOSED' | 'DUPLICATE'>('ALL');
 
   const pricing = () => {
-    const out: Record<string, unknown> = { priceSource };
+    const out: Record<string, unknown> = { priceSource, shippingSource };
     for (const [k] of [...COST_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
@@ -174,6 +177,7 @@ export default function BambooSeriesPage() {
   const applySettings = (s: Settings) => {
     setForm(Object.fromEntries([...COST_FIELDS, ...PRICE_FIELDS].map(([k]) => [k, String(s[k] ?? '')])));
     setPriceSource(s.priceSource ?? 'AUTO');
+    setShippingSource(s.shippingSource ?? 'TRENDYOL');
     setLeaves(Object.fromEntries(Object.entries(s.leaves ?? {}).map(([k, v]) => [Number(k), String(v)])));
     setPrices(Object.fromEntries(Object.entries(s.prices ?? {}).map(([k, v]) => [Number(k), String(v)])));
   };
@@ -218,6 +222,20 @@ export default function BambooSeriesPage() {
     }
   }
 
+  async function refreshCargo() {
+    setBusy('cargo');
+    setMessage('Trendyol kargo faturaları okunuyor (son 90 gün, birkaç dakika sürebilir)...');
+    try {
+      const r = await api<{ invoices: number; shipments: number; matched: number; errors: string[] }>('/product-center/bamboo-series/cargo/refresh', { method: 'POST', json: { days: 90 } });
+      setMessage(`Kargo: ${r.invoices} fatura, ${r.shipments} gönderi; ${r.matched} tanesi tek adet tekli bambu siparişiyle eşleşti.${r.errors.length ? ` Hata: ${r.errors[0]}` : ''}`);
+      setBusy('');
+      await load(pricing());
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Kargo verisi çekilemedi.');
+      setBusy('');
+    }
+  }
+
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -252,8 +270,24 @@ export default function BambooSeriesPage() {
           ))}
         </div>
         <div className="mt-1 text-xs text-slate-500">
-          Gövde referanstan oranla (200 cm 14 ₺ → 160 cm 11,20 ₺). Yaprak kademeli: 50 cm&apos;deki adet + her X cm&apos;de Y yaprak.
-          Maliyet = gövde + yaprak + işçilik + paketleme; kargo Ürün Merkezi kuralıyla kâr ve KDV&apos;den sonra fiyata eklenir.
+          Gövde referanstan oranla: 200 cm 14 ₺ → 100 cm yarım gövde 7 ₺, 160 cm 11,20 ₺ (gövde 10 cm kısa kesilir, tepe yaprağı tamamlar).
+          Yaprak: gövdede her 10 cm&apos;de 1 tekli + tepede 2 ikili → 100 cm = 12. Maliyet = gövde + yaprak + işçilik + paketleme;
+          kargo Ürün Merkezi kuralıyla kâr ve KDV&apos;den sonra fiyata eklenir.
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+          <label className="flex items-center gap-2">Kargo:
+            <select className="field !py-1" value={shippingSource} onChange={(e) => setShippingSource(e.target.value as Settings['shippingSource'])}>
+              <option value="TRENDYOL">Trendyol kargo faturasından (boy bazında)</option>
+              <option value="MANUAL">Elle girilen tek tutar</option>
+            </select>
+          </label>
+          <button type="button" className="btn btn-secondary !py-1" onClick={refreshCargo} disabled={busy !== ''}>
+            <RefreshCw size={14} /> {busy === 'cargo' ? 'Okunuyor...' : 'Kargo maliyetlerini çek (Trendyol)'}
+          </button>
+          {preview?.cargo
+            ? <span className="text-xs text-slate-500">Son çekim {date(preview.cargo.fetchedAt)} · {preview.cargo.matched} bambu gönderisi / {preview.cargo.shipments} gönderi</span>
+            : <span className="text-xs text-amber-700">Henüz çekilmedi — çekilene kadar elle girilen kargo kullanılır.</span>}
         </div>
 
         <div className="mb-2 mt-4 font-semibold">Fiyat</div>
@@ -339,7 +373,12 @@ export default function BambooSeriesPage() {
                       <td className="pr-3">
                         <input className="field w-16 !py-1" type="number" min={0} placeholder={String(r.leaves)} value={leaves[r.size] ?? ''} onChange={(e) => setLeaves((m) => ({ ...m, [r.size]: e.target.value }))} />
                       </td>
-                      <td className="pr-3 whitespace-nowrap" title={`Gövde ${money(r.stemCost)} + ${r.leaves} yaprak ${money(r.leafTotal)} + işçilik + paketleme`}>{money(r.cost)}</td>
+                      <td className="pr-3 whitespace-nowrap" title={`Gövde ${money(r.stemCost)} + ${r.leaves} yaprak ${money(r.leafTotal)} + işçilik + paketleme`}>
+                        {money(r.cost)}
+                        <div className={`text-[10px] ${r.shippingFrom === 'MANUAL' ? 'text-slate-400' : 'text-slate-500'}`}>
+                          + kargo {money(r.shipping)}{r.shippingFrom === 'TRENDYOL' ? ' (TY)' : r.shippingFrom === 'TRENDYOL_EST' ? ' (TY*)' : ''}
+                        </div>
+                      </td>
                       <td className="pr-3 whitespace-nowrap">{money(r.costPrice)}<div className="text-[10px] text-slate-400">alt sınır {money(r.floorPrice)}</div></td>
                       <td className="pr-3 whitespace-nowrap"><Ref r={r.ours} /></td>
                       <td className="pr-3 whitespace-nowrap"><Ref r={r.market} /></td>

@@ -2469,6 +2469,37 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Erhan Trendyol gönderi başı kargo maliyeti: son `days` gündeki kargo faturaları (DeductionInvoices, tipi "kargo")
+   * → her faturanın kalemleri (sipariş no, desi, tutar). Fatura okunamazsa atlanır, hata listesine yazılır.
+   */
+  async trendyolCargoCosts(days: number) {
+    const endMs = Date.now();
+    const startMs = endMs - Math.min(180, Math.max(7, days)) * 86400000;
+    const adapter = (await this.adapter('TRENDYOL')) as unknown as {
+      fetchFinance?: (k: 'settlements' | 'otherfinancials', t: string, a: number, b: number) => Promise<Array<Record<string, any>>>;
+      fetchCargoInvoiceItems?: (serial: string) => Promise<Array<Record<string, any>>>;
+    };
+    if (typeof adapter.fetchFinance !== 'function' || typeof adapter.fetchCargoInvoiceItems !== 'function') throw new Error('Trendyol finans servisi desteklenmiyor');
+    const deductions = await adapter.fetchFinance('otherfinancials', 'DeductionInvoices', startMs, endMs);
+    const invoices = deductions.filter((d) => /kargo|cargo/i.test(`${d.transactionType ?? ''} ${d.description ?? ''}`) && d.id);
+    const items: Array<{ orderNumber: string; desi: number; amount: number; invoice: string }> = [];
+    const errors: string[] = [];
+    for (const inv of invoices.slice(0, 60)) {
+      const serial = String(inv.id);
+      try {
+        for (const it of await adapter.fetchCargoInvoiceItems(serial)) {
+          const amount = Math.abs(Number(it.amount ?? 0));
+          const orderNumber = String(it.orderNumber ?? '').trim();
+          if (orderNumber && amount > 0) items.push({ orderNumber, desi: Number(it.desi ?? 0) || 0, amount, invoice: serial });
+        }
+      } catch (e) {
+        errors.push(this.errorMessage(e).slice(0, 160));
+      }
+    }
+    return { invoices: invoices.length, items, errors };
+  }
+
+  /**
    * Hakedişler: Trendyol cari hesap ekstresi (Erhan + Flora). Satış/iade/indirim kayıtları + ödemeler + kesinti faturaları.
    * Satış (Sale) alınamazsa mağaza hatalı sayılır; diğer tipler alınamazsa uyarı olarak eklenir.
    */

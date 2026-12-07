@@ -36,13 +36,18 @@ export function classifyBambooName(name: string): { single: boolean; reason?: st
   return { single: true };
 }
 
-/** Kademeli yaprak: 50 cm'de `leavesAt50`, her `leafEveryCm` cm'de `leafStepCount` yaprak eklenir. */
-export function leavesForHeight(height: number, s: Pick<BambooPricingSettings, 'leavesAt50' | 'leafEveryCm' | 'leafStepCount'> = DEFAULT_BAMBOO_PRICING) {
-  const every = Math.max(1, s.leafEveryCm);
-  return Math.max(0, Math.round(s.leavesAt50 + Math.floor(Math.max(0, height - BAMBOO_SERIES_MIN) / every) * s.leafStepCount));
+/**
+ * Yaprak: gövde boyunca her `leafEveryCm` cm'de 1 tekli yaprak + tepede `topLeaves` (ikili) yaprak.
+ * Varsayılan 10 cm / 2 → 100 cm = 10 + 2 = 12, 50 cm = 7, 250 cm = 27.
+ */
+export function leavesForHeight(height: number, s: Pick<BambooPricingSettings, 'topLeaves' | 'leafEveryCm'> = DEFAULT_BAMBOO_PRICING) {
+  return Math.max(0, Math.round(s.topLeaves + height / Math.max(1, s.leafEveryCm)));
 }
 
-/** Gövde maliyeti referans boydan oranla: 200 cm gövde 14 ₺ ise 160 cm = 14 × 160/200 = 11,20 ₺. */
+/**
+ * Gövde maliyeti referans boydan oranla: 200 cm gövde 14 ₺ → 100 cm = yarım gövde 7 ₺, 160 cm = 11,20 ₺.
+ * (Gövde boydan 10 cm kısa kesilir, tepedeki yaprak 10 cm'i tamamlar; artan parça kısa boylarda kullanılır.)
+ */
 export function stemCostForHeight(height: number, s: Pick<BambooPricingSettings, 'stemRefLength' | 'stemRefPrice'>) {
   return Math.round(((s.stemRefPrice * height) / Math.max(1, s.stemRefLength)) * 100) / 100;
 }
@@ -52,13 +57,13 @@ export type BambooPriceSource = 'AUTO' | 'MARKET' | 'OURS' | 'COST';
 export type BambooPricingSettings = {
   stemRefLength: number; // referans gövde boyu (cm), varsayılan 200
   stemRefPrice: number; // referans gövdenin adet maliyeti (₺)
-  leavesAt50: number; // 50 cm'de yaprak adedi
-  leafEveryCm: number; // kaç cm'de bir
-  leafStepCount: number; // kaç yaprak eklenir
+  topLeaves: number; // tepedeki (ikili) yaprak adedi
+  leafEveryCm: number; // gövde boyunca kaç cm'de 1 yaprak
   leafCost: number; // yaprak başı ₺
   laborCost: number; // ilan başı işçilik ₺ (montaj, yaprak takma)
   overhead: number; // ilan başı paketleme / diğer gider ₺
   shippingCost: number; // kargo maliyeti ₺ (kâr/KDV'den sonra fiyata eklenir — Ürün Merkezi kuralı)
+  shippingSource: 'MANUAL' | 'TRENDYOL'; // TRENDYOL = boy bazında gerçek kargo kesintisi (yoksa elle girilen)
   profitMarginPercent: number; // hedef kâr (maliyetten fiyat)
   minMarginPercent: number; // alt sınır: öneri bu kârın altına inmez
   vatPercent: number;
@@ -71,14 +76,14 @@ export type BambooPricingSettings = {
 
 export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   stemRefLength: 200,
-  stemRefPrice: 0,
-  leavesAt50: 7,
+  stemRefPrice: 14,
+  topLeaves: 2,
   leafEveryCm: 10,
-  leafStepCount: 1,
-  leafCost: 0,
+  leafCost: 1.25,
   laborCost: 0,
   overhead: 0,
   shippingCost: 0,
+  shippingSource: 'TRENDYOL',
   profitMarginPercent: 45,
   minMarginPercent: 20,
   vatPercent: 20,
@@ -111,13 +116,13 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
   return {
     stemRefLength: num(b.stemRefLength, base.stemRefLength ?? d.stemRefLength, 1, 1000),
     stemRefPrice: num(b.stemRefPrice, base.stemRefPrice ?? d.stemRefPrice),
-    leavesAt50: num(b.leavesAt50, base.leavesAt50 ?? d.leavesAt50, 0, 500),
+    topLeaves: num(b.topLeaves, base.topLeaves ?? d.topLeaves, 0, 50),
     leafEveryCm: num(b.leafEveryCm, base.leafEveryCm ?? d.leafEveryCm, 1, 200),
-    leafStepCount: num(b.leafStepCount, base.leafStepCount ?? d.leafStepCount, 0, 50),
     leafCost: num(b.leafCost, base.leafCost ?? d.leafCost),
     laborCost: num(b.laborCost, base.laborCost ?? d.laborCost),
     overhead: num(b.overhead, base.overhead ?? d.overhead),
     shippingCost: num(b.shippingCost, base.shippingCost ?? d.shippingCost),
+    shippingSource: b.shippingSource === 'MANUAL' || b.shippingSource === 'TRENDYOL' ? b.shippingSource : base.shippingSource ?? d.shippingSource,
     profitMarginPercent: num(b.profitMarginPercent, base.profitMarginPercent ?? d.profitMarginPercent, 0, 500),
     minMarginPercent: num(b.minMarginPercent, base.minMarginPercent ?? d.minMarginPercent, 0, 500),
     vatPercent: num(b.vatPercent, base.vatPercent ?? d.vatPercent, 0, 100),
@@ -144,7 +149,7 @@ export type RefPoint = { price: number; count: number; estimated: boolean };
  * Boy → fiyat noktalarından (ör. 100 cm: 249 ₺) serideki her boy için referans: o boyda veri varsa medyan,
  * yoksa iki komşu veri arasında doğrusal ara değer, uçlarda en yakın iki noktanın eğimiyle (en az %50'si) — "tahmini".
  */
-export function referenceCurve(samples: Array<{ size: number; price: number }>, sizes: number[]): Map<number, RefPoint> {
+export function referenceCurve(samples: Array<{ size: number; price: number }>, sizes: number[], opts: { flatBelow?: boolean } = {}): Map<number, RefPoint> {
   const bucket = new Map<number, number[]>();
   for (const x of samples) {
     if (!(x.price > 0) || !(x.size > 0)) continue;
@@ -161,6 +166,7 @@ export function referenceCurve(samples: Array<{ size: number; price: number }>, 
     const lo = [...pts].reverse().find((p) => p.size < size);
     const hi = pts.find((p) => p.size > size);
     if (lo && hi) price = lo.price + ((hi.price - lo.price) * (size - lo.size)) / (hi.size - lo.size);
+    else if (opts.flatBelow && !lo) price = pts[0].price; // kargo: en küçük veri boyunun altına inmez (alt barem)
     else if (pts.length === 1) price = pts[0].price * (size / pts[0].size) ** 0.5;
     else {
       const [a, b] = lo ? [pts[pts.length - 2], pts[pts.length - 1]] : [pts[0], pts[1]];
@@ -187,6 +193,8 @@ export type BambooPriceRow = {
   stemCost: number;
   leafTotal: number;
   cost: number; // gövde + yaprak + işçilik + paketleme (kargo hariç)
+  shipping: number; // bu boyda kullanılan kargo maliyeti
+  shippingFrom: 'TRENDYOL' | 'TRENDYOL_EST' | 'MANUAL';
   costPrice: number; // hedef kârla maliyetten pazaryeri fiyatı
   floorPrice: number; // en düşük kârla fiyat (öneri bunun altına inmez)
   market: RefPoint | null;
@@ -212,7 +220,7 @@ export function marginFromPrice(price: number, cost: number, s: Pick<BambooPrici
 export function bambooPriceTable(
   sizes: number[],
   s: BambooPricingSettings,
-  refs: { market?: Map<number, RefPoint>; ours?: Map<number, RefPoint> } = {},
+  refs: { market?: Map<number, RefPoint>; ours?: Map<number, RefPoint>; cargo?: Map<number, RefPoint> } = {},
 ): BambooPriceRow[] {
   const rows: BambooPriceRow[] = [];
   let prev = 0;
@@ -221,7 +229,10 @@ export function bambooPriceTable(
     const leaves = s.leaves[String(size)] ?? leavesForHeight(size, s);
     const leafTotal = r2(leaves * s.leafCost);
     const cost = r2(stemCost + leafTotal + s.laborCost + s.overhead);
-    const pricing = (margin: number) => priceFromRecipe({ cost, profitMarginPercent: margin || 0.0001, vatPercent: s.vatPercent, shippingCost: s.shippingCost }).marketplace;
+    const cargo = s.shippingSource === 'TRENDYOL' ? refs.cargo?.get(size) ?? null : null;
+    const shipping = cargo?.price ? cargo.price : s.shippingCost;
+    const shippingFrom: BambooPriceRow['shippingFrom'] = cargo?.price ? (cargo.estimated ? 'TRENDYOL_EST' : 'TRENDYOL') : 'MANUAL';
+    const pricing = (margin: number) => priceFromRecipe({ cost, profitMarginPercent: margin || 0.0001, vatPercent: s.vatPercent, shippingCost: shipping }).marketplace;
     const costPrice = cost > 0 ? pricing(s.profitMarginPercent) : 0;
     const floorPrice = cost > 0 ? pricing(s.minMarginPercent) : 0;
     const market = refs.market?.get(size) ?? null;
@@ -246,8 +257,8 @@ export function bambooPriceTable(
     if (source !== 'MANUAL' && marketplace > 0 && prev > 0 && marketplace < prev) { marketplace = prev; adjusted = true; }
     if (marketplace > 0) prev = marketplace;
     rows.push({
-      size, leaves, stemCost, leafTotal, cost, costPrice, floorPrice, market, ours, source, marketplace, floored, adjusted,
-      marginPercent: marginFromPrice(marketplace, cost, s),
+      size, leaves, stemCost, leafTotal, cost, shipping, shippingFrom, costPrice, floorPrice, market, ours, source, marketplace, floored, adjusted,
+      marginPercent: marginFromPrice(marketplace, cost, { vatPercent: s.vatPercent, shippingCost: shipping }),
     });
   }
   return rows;
