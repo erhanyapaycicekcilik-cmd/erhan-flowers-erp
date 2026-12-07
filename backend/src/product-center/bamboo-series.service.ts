@@ -6,27 +6,27 @@ import { IntegrationsService } from '../integrations/integrations.service';
 import {
   BambooPricingSettings,
   DEFAULT_BAMBOO_PRICING,
+  RefPoint,
   bambooPriceTable,
   bambooSeriesSizes,
   classifyBambooName,
   compareAnchor,
-  isMarketSingleBamboo,
+  medianPoints,
   normalizeBambooPricing,
   parseSizeCm,
   referenceCurve,
 } from '../common/bamboo-series';
 
-const SETTINGS_KEY = 'bamboo_single_pricing';
-const MARKET_KEY = 'bamboo_single_market';
-const CARGO_KEY = 'bamboo_single_cargo';
-// Bu seriden açılan ilanlar (boy → variantId). 2. adım (ilan açma) buraya yazar; dolu boy bir daha açılmaz.
+const SETTINGS_KEY = 'bamboo_pack_pricing';
+const MARKET_KEY = 'bamboo_pack_market';
+const CARGO_KEY = 'bamboo_pack_cargo';
+// Bu seriden açılan ilanlar ("paket-boy" → variantId). İlan açma adımı buraya yazar; dolu satır bir daha açılmaz.
 export const SERIES_MAP_KEY = 'bamboo_series_map';
-const DEFAULT_MARKET_KEYWORDS = ['yapay bambu saksısız', 'yapay bambu ağacı', 'yapay bambu çubuğu', 'yapay bambu 150 cm', 'yapay bambu 200 cm'];
+const DEFAULT_MARKET_KEYWORDS = ['yapay bambu 10 adet', 'yapay bambu 10 lu', 'yapay bambu 5 adet', 'ıslak doku bambu', 'yapay bambu çubuğu'];
 
-type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; url: string | null; favorites: number; keyword: string };
+type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number; keyword: string };
 type MarketSnapshot = { fetchedAt: string; keywords: string[]; failed: string[]; items: MarketItem[] };
-type CargoItem = { size: number; amount: number; desi: number; orderNumber: string };
-type CargoSnapshot = { fetchedAt: string; days: number; invoices: number; shipments: number; matched: number; errors: string[]; items: CargoItem[] };
+type CargoSnapshot = { fetchedAt: string; days: number; invoices: number; shipments: number; errors: string[]; points: Array<{ x: number; y: number; count: number }> };
 
 type Listing = {
   variantId: number;
@@ -35,6 +35,7 @@ type Listing = {
   productName: string;
   status: string;
   size: number | null;
+  pack: number;
   trendyolSalePrice: number;
   n11SalePrice: number;
   hepsiburadaSalePrice: number;
@@ -46,14 +47,15 @@ type Listing = {
   ratings: number;
   statsSyncedAt: Date | null;
   channels: Record<string, 'SUCCESS' | 'FAILED'>;
-  recipeCost: number | null;
 };
 
-// Tekli bambu (saksısız) 50–250 cm boy serisi (10'ar cm, her boy ayrı ilan) — 1. adım: SADECE OKUMA.
-// Erhan Flowers ilanlarını tarar, 21 boyla eşleştirir; fiyatı maliyet (gövde + yaprak + işçilik + paketleme, kargo),
-// bizim mevcut fiyatlarımız ve piyasa (Trendyol arama) fiyatına bakarak önerir. Hiçbir ilanı açmaz / fiyat göndermez.
-// KURAL: planda var olan ilan bir daha açılmaz — boyda ilan varsa (her durumda), planlanan model kodu sistemde varsa
-// veya boy daha önce bu seriden açıldıysa (app_settings.bamboo_series_map) o boy "açılmaz" sayılır.
+type RowState = 'MISSING' | 'EXISTS' | 'DUPLICATE' | 'OPENED_BEFORE' | 'CODE_TAKEN';
+
+// Bambu paket boy serisi (50–250 cm, 10'ar cm × 5'li ve 10'lu paket, her biri ayrı ilan) — SADECE OKUMA / önizleme.
+// Erhan Flowers ilanlarını tarar; eksik paket×boy açılacak, var olanların fiyatı aynı formülle düzeltilecek.
+// Fiyat: maliyet → dükkan → site (kargo, desiden) → e-ticaret zinciri; bizim mevcut ve piyasa fiyatı karşılaştırma için.
+// KURAL: var olan ilan bir daha açılmaz — satırda ilan varsa (her durumda), planlanan model kodu sistemde varsa
+// veya satır daha önce bu seriden açıldıysa (app_settings.bamboo_series_map) "açılmaz".
 @Injectable()
 export class BambooSeriesService {
   private readonly logger = new Logger(BambooSeriesService.name);
@@ -92,7 +94,7 @@ export class BambooSeriesService {
     return settings;
   }
 
-  /** Piyasa fiyatları: Trendyol aramasından tekli bambu ilanları (bizim mağaza hariç). Kayıt app_settings'te, ekrandan yenilenir. */
+  /** Piyasa fiyatları: Trendyol aramasından bambu paket ilanları (bizim mağaza hariç). Kayıt app_settings'te. */
   async refreshMarket(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const keywords = (Array.isArray(input.keywords) ? input.keywords.map(String) : String(input.keywords ?? '').split(','))
@@ -106,68 +108,33 @@ export class BambooSeriesService {
       for (const p of products) {
         const own = /erhan/i.test(`${p.brand ?? ''} ${p.sellerName ?? ''}`);
         const size = parseSizeCm(p.productName);
-        if (own || !size || size < 40 || size > 260 || !(p.priceCurrent > 0) || !isMarketSingleBamboo(p.productName)) continue;
+        const cls = classifyBambooName(p.productName);
+        if (own || !size || size < 40 || size > 260 || !(p.priceCurrent > 0) || !cls.ok) continue;
         const key = p.trendyolProductId || p.productUrl || `${p.productName}-${p.priceCurrent}`;
-        if (!seen.has(key)) seen.set(key, { name: p.productName, brand: p.brand, seller: p.sellerName, price: p.priceCurrent, size, url: p.productUrl, favorites: p.favoriteCount, keyword });
+        if (!seen.has(key)) seen.set(key, { name: p.productName, brand: p.brand, seller: p.sellerName, price: p.priceCurrent, size, pack: cls.pack, url: p.productUrl, favorites: p.favoriteCount, keyword });
       }
       await new Promise((r) => setTimeout(r, 800));
     }
-    const snapshot: MarketSnapshot = { fetchedAt: new Date().toISOString(), keywords: list, failed, items: [...seen.values()].sort((a, b) => a.size - b.size || a.price - b.price) };
+    const snapshot: MarketSnapshot = { fetchedAt: new Date().toISOString(), keywords: list, failed, items: [...seen.values()].sort((a, b) => a.pack - b.pack || a.size - b.size || a.price - b.price) };
     if (snapshot.items.length || !(await this.readSetting<MarketSnapshot>(MARKET_KEY))) await this.writeSetting(MARKET_KEY, snapshot);
     this.logger.log(`Bambu piyasa: ${snapshot.items.length} ilan, başarısız arama ${failed.length}`);
     return { count: snapshot.items.length, failed, fetchedAt: snapshot.fetchedAt };
   }
 
   /**
-   * Kargo: Erhan Trendyol kargo faturalarındaki gönderi başı kesinti, tekli bambu siparişleriyle eşleştirilir
-   * (siparişte tek kalem + 1 adet + kalem tekli bambu ilanımız). Boy bazında medyan → fiyat hesabındaki kargo.
+   * Kargo: Erhan Trendyol kargo faturalarındaki TÜM gönderiler (desi, kesilen tutar) → desi başına medyan.
+   * Fiyat hesabında her paket×boyun koli desisine karşılık gelen tutar bu eğriden okunur.
    */
   async refreshCargo(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const days = Math.min(180, Math.max(14, Math.trunc(Number(input.days) || 90)));
     const result = await this.integrations.trendyolCargoCosts(days);
-    const byOrder = new Map(result.items.map((i) => [i.orderNumber, i]));
-    const sizeByKey = await this.singleListingSizeKeys();
-    const orderNumbers = [...byOrder.keys()];
-    const floraPattern = 'FLORA\\_%';
-    const items: CargoItem[] = [];
-    for (let i = 0; i < orderNumbers.length; i += 1000) {
-      const chunk = orderNumbers.slice(i, i + 1000);
-      const rows = await this.prisma.$queryRaw<Array<{ order_number: string; keys: string[]; qty: number; lines: number }>>(Prisma.sql`
-        SELECT o.order_number, ARRAY_AGG(UPPER(COALESCE(NULLIF(it.barcode, ''), it.sku, ''))) AS keys, SUM(it.quantity)::float AS qty, COUNT(*)::int AS lines
-        FROM marketplace_orders o JOIN marketplace_order_items it ON it.order_id = o.id
-        WHERE o.platform = 'TRENDYOL' AND o.external_order_id NOT LIKE ${floraPattern} AND o.order_number IN (${Prisma.join(chunk)})
-        GROUP BY o.order_number`);
-      for (const r of rows) {
-        if (r.lines !== 1 || Number(r.qty) !== 1) continue;
-        const size = sizeByKey.get(String(r.keys[0] ?? ''));
-        const c = byOrder.get(r.order_number);
-        if (size && c) items.push({ size, amount: c.amount, desi: c.desi, orderNumber: r.order_number });
-      }
-    }
+    const points = medianPoints(result.items.filter((i) => i.desi > 0).map((i) => ({ x: Math.ceil(i.desi), y: i.amount })));
     const snapshot: CargoSnapshot = {
-      fetchedAt: new Date().toISOString(), days, invoices: result.invoices, shipments: result.items.length, matched: items.length,
-      errors: result.errors.slice(0, 5), items: items.sort((a, b) => a.size - b.size),
+      fetchedAt: new Date().toISOString(), days, invoices: result.invoices, shipments: result.items.length, errors: result.errors.slice(0, 5), points,
     };
-    if (items.length || !(await this.readSetting<CargoSnapshot>(CARGO_KEY))) await this.writeSetting(CARGO_KEY, snapshot);
-    return { invoices: snapshot.invoices, shipments: snapshot.shipments, matched: snapshot.matched, errors: snapshot.errors };
-  }
-
-  /** Tekli bambu ilanlarımızın barkod / model kodu → boy. */
-  private async singleListingSizeKeys() {
-    const variants = await this.prisma.trendyolProductVariant.findMany({
-      where: { storeCode: 'ERHAN', OR: [{ productName: { contains: 'bambu', mode: 'insensitive' } }, { seoManualProductName: { contains: 'bambu', mode: 'insensitive' } }] },
-      select: { barcode: true, productName: true, seoManualProductName: true, currentModelCode: true, proposedModelCode: true, product: { select: { modelCode: true } } },
-    });
-    const map = new Map<string, number>();
-    for (const v of variants) {
-      const name = v.seoManualProductName || v.productName;
-      if (!classifyBambooName(name).single && !classifyBambooName(v.productName).single) continue;
-      const size = parseSizeCm(name) ?? parseSizeCm(v.productName);
-      if (!size) continue;
-      for (const k of [v.barcode, this.modelCode(v)]) if (k) map.set(k.toUpperCase(), size);
-    }
-    return map;
+    if (points.length || !(await this.readSetting<CargoSnapshot>(CARGO_KEY))) await this.writeSetting(CARGO_KEY, snapshot);
+    return { invoices: snapshot.invoices, shipments: snapshot.shipments, desiPoints: points.length, errors: snapshot.errors };
   }
 
   async preview(body: unknown) {
@@ -175,6 +142,7 @@ export class BambooSeriesService {
     const days = Math.min(365, Math.max(7, Math.trunc(Number(input.days) || 90)));
     const settings = normalizeBambooPricing(input.pricing ?? {}, await this.getSettings());
     const sizes = bambooSeriesSizes();
+    const packCounts = new Set(settings.packs.map((p) => p.count));
 
     const variants = await this.prisma.trendyolProductVariant.findMany({
       where: {
@@ -193,28 +161,21 @@ export class BambooSeriesService {
     });
 
     const excluded: Array<{ variantId: number; productName: string; modelCode: string | null; reason: string }> = [];
-    const singles: typeof variants = [];
+    const candidates: Array<{ v: (typeof variants)[number]; name: string; pack: number }> = [];
     for (const v of variants) {
       const name = v.seoManualProductName || v.productName;
       const cls = classifyBambooName(name);
-      const clsRaw = name === v.productName ? cls : classifyBambooName(v.productName);
-      if (cls.single || clsRaw.single) singles.push(v);
-      else if (/bambu/i.test(name) && /saks[ıi]s[ıi]z/i.test(name)) {
-        excluded.push({ variantId: v.id, productName: name, modelCode: this.modelCode(v), reason: cls.reason ?? '' });
-      }
+      const raw = name === v.productName ? cls : classifyBambooName(v.productName);
+      const ok = cls.ok ? cls : raw.ok ? raw : null;
+      if (ok) candidates.push({ v, name, pack: ok.pack });
+      else excluded.push({ variantId: v.id, productName: name, modelCode: this.modelCode(v), reason: cls.reason ?? '' });
     }
 
     const sales = await this.erhanSales(days);
-    const channels = await this.channelStatuses(singles.map((v) => v.id));
-    const recipeCosts = await this.recipeCosts(singles.map((v) => v.id));
-
-    const listings: Listing[] = singles.map((v) => {
+    const channels = await this.channelStatuses(candidates.map((c) => c.v.id));
+    const listings: Listing[] = candidates.map(({ v, name, pack }) => {
       const modelCode = this.modelCode(v);
-      const name = v.seoManualProductName || v.productName;
-      const sold = Math.max(
-        sales.get(v.barcode.toUpperCase()) ?? 0,
-        modelCode ? sales.get(modelCode.toUpperCase()) ?? 0 : 0,
-      );
+      const sold = Math.max(sales.get(v.barcode.toUpperCase()) ?? 0, modelCode ? sales.get(modelCode.toUpperCase()) ?? 0 : 0);
       return {
         variantId: v.id,
         barcode: v.barcode,
@@ -222,6 +183,7 @@ export class BambooSeriesService {
         productName: name,
         status: String(v.status),
         size: parseSizeCm(name) ?? parseSizeCm(v.productName),
+        pack,
         trendyolSalePrice: Number(v.trendyolSalePrice) || 0,
         n11SalePrice: Number(v.n11SalePrice) || 0,
         hepsiburadaSalePrice: Number(v.hepsiburadaSalePrice) || 0,
@@ -233,43 +195,46 @@ export class BambooSeriesService {
         ratings: v.trendyolRatingCount ?? 0,
         statsSyncedAt: v.trendyolStatsSyncedAt,
         channels: channels.get(v.id) ?? {},
-        recipeCost: recipeCosts.get(v.id) ?? null,
       };
     });
 
+    // Seri satırı = paket × boy. Diğer paket adetleri (tekli, 3'lü…) ve seri dışı boylar ayrı listelenir, dokunulmaz.
     const sizeSet = new Set(sizes);
-    const bySize = new Map<number, Listing[]>();
-    const offGrid: Listing[] = [];
-    const unparsed: Listing[] = [];
+    const byKey = new Map<string, Listing[]>();
+    const others: Listing[] = [];
     for (const l of listings) {
-      if (l.size == null) unparsed.push(l);
-      else if (!sizeSet.has(l.size)) offGrid.push(l);
-      else bySize.set(l.size, [...(bySize.get(l.size) ?? []), l]);
+      if (l.size != null && sizeSet.has(l.size) && packCounts.has(l.pack)) {
+        const key = `${l.pack}-${l.size}`;
+        byKey.set(key, [...(byKey.get(key) ?? []), l]);
+      } else others.push(l);
     }
 
-    // Referans fiyatlar: bizim satıştaki tekli bambu ilanlarımız (seri dışı boylar dahil) + piyasa kaydı
-    const ours = referenceCurve(
-      listings.filter((l) => l.size && l.status === 'ACTIVE' && l.trendyolSalePrice > 0).map((l) => ({ size: l.size as number, price: l.trendyolSalePrice })),
-      sizes,
-    );
+    // Referanslar: paket başına bizim satıştaki fiyatlarımız ve piyasa; kargo desi eğrisi
+    const perPack = <T extends { size: number; price: number; pack: number }>(items: T[]) => {
+      const out = new Map<number, Map<number, RefPoint>>();
+      for (const count of packCounts) out.set(count, referenceCurve(items.filter((i) => i.pack === count), sizes));
+      return out;
+    };
+    const ours = perPack(listings.filter((l) => l.size && l.status === 'ACTIVE' && l.trendyolSalePrice > 0).map((l) => ({ size: l.size as number, price: l.trendyolSalePrice, pack: l.pack })));
     const market = await this.readSetting<MarketSnapshot>(MARKET_KEY);
-    const marketCurve = referenceCurve((market?.items ?? []).map((m) => ({ size: m.size, price: m.price })), sizes);
+    const marketRefs = perPack((market?.items ?? []).map((m) => ({ size: m.size, price: m.price, pack: m.pack })));
     const cargo = await this.readSetting<CargoSnapshot>(CARGO_KEY);
-    const cargoCurve = referenceCurve((cargo?.items ?? []).map((c) => ({ size: c.size, price: c.amount })), sizes, { flatBelow: true });
-    const priceRows = bambooPriceTable(sizes, settings, { market: marketCurve, ours, cargo: cargoCurve });
+    const priceRows = bambooPriceTable(sizes, settings, { market: marketRefs, ours, cargoPoints: cargo?.points ?? [] });
 
-    // Görsel şablonu: en çok favori → değerlendirme → satış
-    const templates = [...listings].sort(compareAnchor).slice(0, 8);
+    // Görsel şablonu: seri ilanları içinde en çok favori → değerlendirme → satış
+    const seriesListings = [...byKey.values()].flat();
+    const templates = [...(seriesListings.length ? seriesListings : listings)].sort(compareAnchor).slice(0, 8);
     const template = templates[0] ?? null;
-    const codeBase = template?.modelCode ? template.modelCode.toUpperCase().replace(/-\d{2,3}$/, '') : null;
+    const codeBase = template?.modelCode ? template.modelCode.toUpperCase().replace(/(-\d{2,3})?(-\d{1,3})?$/, '') : null;
 
-    // Bir daha açılmama koruması: daha önce bu seriden açılanlar + planlanan model kodu sistemde (her mağaza) var mı
+    // Bir daha açılmama koruması
     const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
     const mappedIds = Object.values(seriesMap).filter((id) => Number(id) > 0).map(Number);
     const mappedAlive = new Set(
       mappedIds.length ? (await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: mappedIds } }, select: { id: true } })).map((v) => v.id) : [],
     );
-    const plannedCodes = codeBase ? sizes.map((size) => `${codeBase}-${size}`) : [];
+    const plannedCode = (pack: number, size: number) => (codeBase ? `${codeBase}-${size}-${pack}` : null);
+    const plannedCodes = priceRows.map((r) => plannedCode(r.pack, r.size)).filter((c): c is string => Boolean(c));
     const takenCodes = new Set<string>();
     if (plannedCodes.length) {
       const [vs, ps] = await Promise.all([
@@ -284,54 +249,66 @@ export class BambooSeriesService {
     }
 
     const rows = priceRows.map((p) => {
-      const found = (bySize.get(p.size) ?? []).sort(compareAnchor);
-      const current = found[0]?.trendyolSalePrice ?? 0;
-      const plannedModelCode = codeBase ? `${codeBase}-${p.size}` : null;
-      const mappedId = Number(seriesMap[String(p.size)] || 0);
-      let state: 'MISSING' | 'EXISTS' | 'DUPLICATE' | 'OPENED_BEFORE' | 'CODE_TAKEN' = found.length === 0 ? 'MISSING' : found.length > 1 ? 'DUPLICATE' : 'EXISTS';
+      const found = (byKey.get(p.key) ?? []).sort(compareAnchor);
+      const code = plannedCode(p.pack, p.size);
+      const mappedId = Number(seriesMap[p.key] || 0);
+      let state: RowState = found.length === 0 ? 'MISSING' : found.length > 1 ? 'DUPLICATE' : 'EXISTS';
       if (state === 'MISSING' && mappedId && mappedAlive.has(mappedId)) state = 'OPENED_BEFORE';
-      else if (state === 'MISSING' && plannedModelCode && takenCodes.has(plannedModelCode)) state = 'CODE_TAKEN';
+      else if (state === 'MISSING' && code && takenCodes.has(code)) state = 'CODE_TAKEN';
+      // Var olan ilanların fiyat düzeltmesi: her ilan için şu anki → yeni
+      const priceUpdates = found.map((l) => ({
+        variantId: l.variantId,
+        modelCode: l.modelCode,
+        status: l.status,
+        current: l.trendyolSalePrice,
+        next: p.marketplace,
+        changePercent: l.trendyolSalePrice > 0 && p.marketplace > 0 ? Math.round(((p.marketplace - l.trendyolSalePrice) / l.trendyolSalePrice) * 1000) / 10 : null,
+      }));
+      const current = found[0]?.trendyolSalePrice ?? 0;
       return {
         ...p,
         state,
         willOpen: state === 'MISSING',
-        plannedModelCode: state === 'MISSING' ? plannedModelCode : null,
+        plannedModelCode: state === 'MISSING' ? code : null,
         listings: found,
+        priceUpdates,
         currentPrice: current,
-        changePercent: current > 0 && p.marketplace > 0 ? Math.round(((p.marketplace - current) / current) * 1000) / 10 : null,
+        changePercent: priceUpdates[0]?.changePercent ?? null,
       };
     });
 
+    const updates = rows.flatMap((r) => r.priceUpdates);
     const synced = listings.map((l) => l.statsSyncedAt).filter((d): d is Date => Boolean(d)).sort((a, b) => a.getTime() - b.getTime());
 
     return {
       days,
       settings,
       summary: {
-        sizes: sizes.length,
+        rows: rows.length,
+        packs: settings.packs.map((p) => p.count),
         exists: rows.filter((r) => !r.willOpen).length,
         missing: rows.filter((r) => r.willOpen).length,
         duplicate: rows.filter((r) => r.state === 'DUPLICATE').length,
-        blocked: rows.filter((r) => r.state === 'OPENED_BEFORE' || r.state === 'CODE_TAKEN').length,
         listings: listings.length,
-        offGrid: offGrid.length,
-        unparsed: unparsed.length,
-        priceDropOver10: rows.filter((r) => r.changePercent != null && r.changePercent < -10).length,
+        seriesListings: seriesListings.length,
+        others: others.length,
+        priceUpdates: updates.length,
+        priceUp: updates.filter((u) => (u.changePercent ?? 0) > 0).length,
+        priceDropOver10: updates.filter((u) => u.changePercent != null && u.changePercent < -10).length,
         floored: rows.filter((r) => r.floored).length,
-        costMissing: settings.stemRefPrice <= 0,
         statsOldest: synced[0] ?? null,
         statsMissing: listings.filter((l) => !l.statsSyncedAt).length,
         template: template ? { variantId: template.variantId, modelCode: template.modelCode, productName: template.productName, favorites: template.favorites, imageCount: template.imageCount } : null,
+        codePattern: codeBase ? `${codeBase}-<boy>-<paket>` : null,
       },
       market: market
         ? { fetchedAt: market.fetchedAt, keywords: market.keywords, failed: market.failed, count: market.items.length, items: market.items.slice(0, 300) }
         : null,
       cargo: cargo
-        ? { fetchedAt: cargo.fetchedAt, days: cargo.days, invoices: cargo.invoices, shipments: cargo.shipments, matched: cargo.matched, errors: cargo.errors }
+        ? { fetchedAt: cargo.fetchedAt, days: cargo.days, invoices: cargo.invoices, shipments: cargo.shipments, errors: cargo.errors, points: cargo.points }
         : null,
       rows,
-      offGrid: offGrid.sort((a, b) => (a.size ?? 0) - (b.size ?? 0)),
-      unparsed,
+      others: others.sort((a, b) => a.pack - b.pack || (a.size ?? 0) - (b.size ?? 0)),
       excluded,
       templates,
     };
@@ -378,18 +355,6 @@ export class BambooSeriesService {
       entry[r.platform] = r.status === 'SUCCESS' ? 'SUCCESS' : 'FAILED';
       map.set(r.variant_id, entry);
     }
-    return map;
-  }
-
-  /** Kayıtlı reçetedeki toplam maliyet (bilgi amaçlı). */
-  private async recipeCosts(variantIds: number[]) {
-    const map = new Map<number, number>();
-    if (!variantIds.length) return map;
-    const drafts = await this.prisma.productCostDraft.findMany({
-      where: { variantId: { in: variantIds } },
-      select: { variantId: true, totalCost: true },
-    });
-    for (const d of drafts) if (d.variantId && Number(d.totalCost) > 0) map.set(d.variantId, Number(d.totalCost));
     return map;
   }
 }
