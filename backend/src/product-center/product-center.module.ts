@@ -7,10 +7,12 @@ import { IntegrationsModule } from '../integrations/integrations.module';
 import { ImageProcessingModule } from '../image-processing/image-processing.module';
 import { ProductCenterController } from './product-center.controller';
 import { ProductCenterService } from './product-center.service';
+import { BambooSeriesService } from './bamboo-series.service';
+import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, ProductionCostsModule, IntegrationsModule, ConfigModule, ImageProcessingModule],
   controllers: [ProductCenterController],
-  providers: [ProductCenterService],
+  providers: [ProductCenterService, BambooSeriesService, TrendyolScraperService],
 })
 export class ProductCenterModule {}

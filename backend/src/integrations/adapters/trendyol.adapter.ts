@@ -655,6 +655,41 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     return all;
   }
 
+  /**
+   * Kargo faturası kalemleri (gönderi başı kargo kesintisi): otherfinancials/DeductionInvoices'taki kargo faturasının
+   * id'si (faturanın seri numarası) ile `finance/che/sellers/{id}/cargo-invoice/{seri}/items`. Alanlar: orderNumber, desi, amount, shipmentPackageType.
+   */
+  async fetchCargoInvoiceItems(invoiceSerialNumber: string): Promise<Array<Record<string, any>>> {
+    const supplierId = this.env('SUPPLIER_ID');
+    const apiBaseUrl = this.env('API_URL').replace(/\/+$/, '');
+    const all: Array<Record<string, any>> = [];
+    for (let page = 0; page < 50; page += 1) {
+      const url = new URL(`${apiBaseUrl}/finance/che/sellers/${supplierId}/cargo-invoice/${encodeURIComponent(invoiceSerialNumber)}/items`);
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('size', '500');
+      let response: Response | null = null;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        response = await fetch(url, {
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+            'User-Agent': `${supplierId} - SelfIntegration`,
+            Accept: 'application/json',
+          },
+        });
+        if (response.status !== 429) break;
+        await this.delay(1500 * attempt);
+      }
+      if (!response || !response.ok) {
+        throw new Error(`Trendyol kargo faturası (${invoiceSerialNumber}) alınamadı. HTTP ${response?.status}: ${response ? await this.safeErrorText(response) : ''}`);
+      }
+      const data = (await response.json().catch(() => ({}))) as { content?: Array<Record<string, any>>; totalPages?: number };
+      const content = Array.isArray(data.content) ? data.content : [];
+      all.push(...content);
+      if (content.length === 0 || page + 1 >= Number(data.totalPages ?? 1)) break;
+    }
+    return all;
+  }
+
   private async requestOrdersRange(start: number, end: number, page: number, size: number, attempt = 1): Promise<{ content?: Array<Record<string, any>>; totalPages?: number }> {
     const supplierId = this.env('SUPPLIER_ID');
     const apiBaseUrl = this.env('API_URL').replace(/\/+$/, '');

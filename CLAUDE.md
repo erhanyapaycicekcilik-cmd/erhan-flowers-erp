@@ -162,6 +162,19 @@ Sonra tarayıcıda: **http://localhost:3200**
 
 - **Kategori numarası bulma**: `GET /integrations/platform-categories/search?platform=TRENDYOL|HEPSIBURADA|N11&q=` (OWNER, 12 saat önbellek; Erhan hesaplarıyla): Trendyol `product/product-categories`, HB `get-all-categories?leaf=true`, N11 `/cdn/categories` → yaprak kategoriler yol ile. UI `components/PlatformCategoryFinder.tsx` (Kombinasyon İlan ekranında): "Bunu kullan" → `PATCH /categories/:id`. N11 de artık ürünün `n11CategoryId`'sini .env `CATEGORY_ID`'den önce kullanır
 
+## Bambu Paket Serisi (`/products/bambu-serisi`, OWNER; menü Ürünler)
+
+- Hedef: **sadece Erhan Flowers**; bambu çubuğu **5'li ve 10'lu paket** × 50–250 cm, **10'ar cm** (2 × 21 = 42 ilan, her biri ayrı ilan; Trendyol varyant grubu yok). Eksik paket×boy açılacak, **var olan ilanların fiyatı aynı formülle düzeltilecek**. Plan: 1) önizleme (yapıldı, hiçbir şey göndermez) 2) eksikleri açma: en çok favorili ilanın görselleri + boy başına ölçülü kapak 3) var olanların fiyat düzeltmesi + yayın
+- Backend `product-center/bamboo-series.service.ts` + `common/bamboo-series.ts`: `POST /product-center/bamboo-series/preview` (`{days, pricing?}`), `GET|POST …/settings` (`app_settings.bamboo_pack_pricing`), `POST …/market/refresh` (`bamboo_pack_market`), `POST …/cargo/refresh` (`bamboo_pack_cargo`)
+- Seriye giren ilan: adında bambu, paravan/duvar/set değil, saksılı değil (`classifyBambooName`); paket adedi addan (`parsePackCount`: "10 Adet", "10'lu", "5 li" → yoksa 1 = tekli, seri dışı). Boy addaki "180 Cm". Diğer paket adetleri / 10'un katı olmayan boylar "seri dışı", dokunulmaz
+- Bambu başı maliyet: gövde = 14 ₺ × boy / 200 (100 cm yarım gövde 7 ₺; gövde 10 cm kısa kesilir, tepe yaprağı tamamlar) + yaprak (gövdede her 10 cm'de 1 + tepede 2 → 100 cm = 12) × (1,25 ₺ yaprak + 1 ₺ işçilik + 1 ₺ genel gider + 1 ₺ masraf). Paket maliyeti = adet × bambu başı + paket gideri (`packs[].packOverhead`)
+- **Fiyat zinciri** (`bambooChannelPrices`; Ürün Merkezi ×1,35 kuralı kullanılmaz): dükkan = maliyet × 1,50 × 1,20 · site = (dükkan ÷ 1,20 + kargo) × 1,20 · e-ticaret = site ÷ 1,20 × 1,25 (komisyon) × 1,20, …9 → pazaryerine giden. Not: erhanflowers.com genel kuralı Trendyol −%25, değiştirilmedi
+- **Kargo desiden**: koli = (boy + 5 cm) × paket kesiti (5'li 15×15, 10'lu 20×20) ÷ 3000, yukarı yuvarlı (10'lu 180 cm = 25 desi). Desi → ₺: Trendyol kargo faturalarındaki tüm gönderilerden desi başı medyan (`IntegrationsService.trendyolCargoCosts` → DeductionInvoices kargo faturaları → `TrendyolAdapter.fetchCargoInvoiceItems`), yoksa elle tarife (`cargoTable` desi:₺), yoksa tek tutar
+- Fiyat kaynağı `priceSource` (varsayılan COST = zincir; AUTO = piyasa → bizim mevcut → maliyet). Bizim / piyasa referansı **aynı paket adedinden**. Öneri `minMarginPercent` (%20) altına inmez; aynı pakette büyük boy küçükten ucuz olamaz; elle fiyat `prices["paket-boy"]`
+- **Bir daha açılmama kuralı**: satırda (paket-boy) Erhan ilanı varsa her durumda açılmaz (fiyatı düzeltilir); planlanan model kodu `<şablon kodu>-<boy>-<paket>` herhangi bir mağazada varsa CODE_TAKEN; satır daha önce bu seriden açıldıysa (`app_settings.bamboo_series_map`, "paket-boy" → variantId) OPENED_BEFORE
+- Görsel şablonu: seri ilanlarından en çok favori → değerlendirme → satış (`compareAnchor`; `trendyolFavoriteCount/RatingCount`, Pazar Zekâsı senkronu)
+- Örnek mevcut ilan: ERH-BT3036 "Yapay Çiçek 180 Cm Islak Doku Bambu 10 Adet" 1.037,98 ₺ (12.2026) — 25 desi kargoyla malzeme+komisyon+KDV+kargoyu ancak karşılıyor
+
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
 - Backend `backend/src/products/bulk-price.service.ts`: `POST /products/bulk-price/preview|apply` (`{mode:'PERCENT'|'AMOUNT', value, search?, minPrice?, maxPrice?, roundTo9?, variantIds?}`), `GET /products/bulk-price/status`, `POST /products/bulk-price/undo`

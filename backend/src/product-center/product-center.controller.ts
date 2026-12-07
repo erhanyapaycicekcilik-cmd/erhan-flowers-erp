@@ -11,13 +11,48 @@ const execFileAsync = promisify(execFile);
 import { AuthGuard } from '../auth/auth.guard';
 import { OwnerGuard } from '../auth/owner.guard';
 import { ProductCenterService } from './product-center.service';
+import { BambooSeriesService } from './bamboo-series.service';
 
 type AuthenticatedRequest = Request & { user?: { id: number; role: string } };
 
 @UseGuards(AuthGuard)
 @Controller('product-center')
 export class ProductCenterController {
-  constructor(private readonly productCenter: ProductCenterService) {}
+  constructor(
+    private readonly productCenter: ProductCenterService,
+    private readonly bambooSeries: BambooSeriesService,
+  ) {}
+
+  // Tekli bambu (saksısız) 50–250 cm boy serisi — sadece okuma + fiyat ayarı
+  @Post('bamboo-series/preview')
+  @UseGuards(OwnerGuard)
+  bambooSeriesPreview(@Body() body: unknown) {
+    return this.bambooSeries.preview(body);
+  }
+
+  @Post('bamboo-series/market/refresh')
+  @UseGuards(OwnerGuard)
+  bambooSeriesMarket(@Body() body: unknown) {
+    return this.bambooSeries.refreshMarket(body);
+  }
+
+  @Post('bamboo-series/cargo/refresh')
+  @UseGuards(OwnerGuard)
+  bambooSeriesCargo(@Body() body: unknown) {
+    return this.bambooSeries.refreshCargo(body);
+  }
+
+  @Get('bamboo-series/settings')
+  @UseGuards(OwnerGuard)
+  bambooSeriesSettings() {
+    return this.bambooSeries.getSettings();
+  }
+
+  @Post('bamboo-series/settings')
+  @UseGuards(OwnerGuard)
+  bambooSeriesSaveSettings(@Body() body: unknown) {
+    return this.bambooSeries.saveSettings(body);
+  }
 
   @Get('entries')
   entries(@Query('search') search?: string, @Query('store') store?: string) {

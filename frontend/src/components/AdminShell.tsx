@@ -66,6 +66,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/products/ortak-stok', label: 'Ortak Stok (Erhan + Flora)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/kombinasyon', label: 'Bambu Paravan / Kombinasyon İlan', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/products/bambu-serisi', label: "Bambu Paket Serisi (5'li + 10'lu, 50–250)", icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/excel-export', label: 'Excel İndir / Aktar', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/katalog', label: 'PDF Katalog', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/urun-karti', label: 'Ürün Fiyat Kartı', icon: Boxes, roles: OWNER_MANAGER },
