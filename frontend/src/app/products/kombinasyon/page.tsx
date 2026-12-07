@@ -525,10 +525,19 @@ export default function CombinationListingPage() {
     setBusy('send'); setSendResults([]);
     const all: SendResult[] = [];
     try {
-      for (let i = 0; i < ids.length; i += 10) {
-        setMessage(`Gönderiliyor… ${Math.min(i + 10, ids.length)} / ${ids.length}`);
-        const out = await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: ids.slice(i, i + 10), platforms } });
-        all.push(...out.results);
+      // Küçük parçalar (Cloudflare 100 sn sınırı); bir parça hata verirse bir kez tekrar denenir, sonra sıradakine geçilir
+      const STEP = 2;
+      for (let i = 0; i < ids.length; i += STEP) {
+        const part = ids.slice(i, i + STEP);
+        setMessage(`Gönderiliyor… ${Math.min(i + STEP, ids.length)} / ${ids.length}`);
+        let results: SendResult[] | null = null;
+        for (let attempt = 0; attempt < 2 && !results; attempt += 1) {
+          try { results = (await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms } })).results; }
+          catch (e) {
+            if (attempt === 1) results = part.flatMap((id) => platforms.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message} — tekrar gönderin` } as unknown as SendResult)));
+          }
+        }
+        all.push(...results!);
         setSendResults([...all]);
       }
       setMessage(`Gönderim bitti: ${all.filter((r) => r.ok).length} başarılı, ${all.filter((r) => !r.ok).length} hatalı. Trendyol/HB onayı birkaç dakika sürebilir.`);
