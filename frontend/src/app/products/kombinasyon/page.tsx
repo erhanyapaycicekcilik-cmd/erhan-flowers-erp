@@ -18,7 +18,7 @@ type PotRow = { length: number; counts: string };
 type ColorRow = { name: string; code: string; potCards: Record<string, number> };
 type Row = {
   key: string; potLength: number; color: string; count: number; height: number; modelCode: string; productName: string;
-  cost: number; price: number; stock: number; bambooUnitCost?: number; potUnitCost?: number; overhead?: number; shopPrice?: number; sitePrice?: number; warnings: string[]; exists: boolean; variantId: number | null; images?: string[]; colorCode?: string;
+  cost: number; price: number; stock: number; bambooUnitCost?: number; potUnitCost?: number; leavesPerBamboo?: number; leafQty?: number; leafUnitCost?: number; leafCost?: number; overhead?: number; shopPrice?: number; sitePrice?: number; warnings: string[]; exists: boolean; variantId: number | null; images?: string[]; colorCode?: string;
 };
 type Summary = {
   modelCode: string; productName: string; store: string; imageCount: number; images?: string[]; extrasCost: number; extrasItems: string[];
@@ -44,6 +44,10 @@ const DEFAULT = {
   ] as ColorRow[],
   heights: '100, 120, 140, 160, 180, 200',
   bambooCards: {} as Record<string, number>,
+  // Yaprak: bambu başına adet (boya göre; boşsa 100 cm = 12, her 20 cm +2) + tek yaprak stok kartı
+  leafCardId: 0,
+  leafCost: 0,
+  leavesOverride: {} as Record<string, number>,
   // Sabit maliyet listesi (stok kartı fiyatından bağımsız)
   fixedEnabled: true,
   potCosts: { '50': 750, '70': 900, '100': 1250, '120': 1500 } as Record<string, number>,
@@ -429,6 +433,11 @@ export default function CombinationListingPage() {
     }));
   }, [heights, cfg.bambooBase, cfg.bambooStep, cfg.bambooCostOverride]);
 
+  const leaves = useMemo(() => Object.fromEntries(heights.map((h) => {
+    const o = cfg.leavesOverride?.[String(h)];
+    return [String(h), o != null && Number(o) >= 0 && String(o) !== '' ? Number(o) : Math.max(0, 12 + 2 * Math.round((h - 100) / 20))];
+  })), [heights, cfg.leavesOverride]);
+
   function patch(next: Partial<typeof DEFAULT>) {
     setCfg((c) => ({ ...c, ...next }));
     setPreview(null);
@@ -443,7 +452,9 @@ export default function CombinationListingPage() {
       colors: cfg.colors,
       heights,
       bambooCards: cfg.bambooCards,
-      fixed: cfg.fixedEnabled ? { potCosts: cfg.potCosts, bambooCosts, overhead: cfg.overhead, defaultStock: cfg.defaultStock } : undefined,
+      leafCardId: cfg.leafCardId || undefined,
+      leaves,
+      fixed: cfg.fixedEnabled ? { potCosts: cfg.potCosts, bambooCosts, overhead: cfg.overhead, defaultStock: cfg.defaultStock, leafCost: Number(cfg.leafCost) > 0 ? Number(cfg.leafCost) : undefined } : undefined,
       prices: Object.fromEntries(Object.entries(prices).filter(([, v]) => Number(v) > 0).map(([k, v]) => [k, Number(v)])),
       ...extra,
     };
@@ -464,6 +475,19 @@ export default function CombinationListingPage() {
       const out = await api<{ source: Summary; items: Row[] }>('/product-center/matrix/preview', { method: 'POST', json: body() });
       setPreview(out);
     } catch { /* yok */ }
+  }
+
+  async function updateCosts() {
+    const n = preview?.items.filter((r) => r.exists).length ?? 0;
+    if (!n) return;
+    const keepPrice = !window.confirm(`${n} açılmış ilanın reçetesi (bambu gövde + yaprak + saksı) ve maliyeti güncellenecek.\n\nFiyatlar da yeni maliyete göre güncellensin mi?\nTamam = fiyat da güncellensin · İptal = sadece maliyet/reçete`);
+    setBusy('update'); setMessage('');
+    try {
+      const out = await api<{ updated: number; items: Array<{ ok: boolean; modelCode: string; error?: string }> }>('/product-center/matrix/update-costs', { method: 'POST', json: body({ keepPrice }) });
+      const bad = out.items.filter((x) => !x.ok);
+      setMessage(`${out.updated} ilanın reçetesi/maliyeti güncellendi${keepPrice ? ' (fiyatlar aynı kaldı)' : ' ve fiyatları yenilendi'}.${bad.length ? ` Hata: ${bad.slice(0, 3).map((x) => `${x.modelCode}: ${x.error}`).join('; ')}` : ''}${keepPrice ? '' : ' Pazaryerlerine yeni fiyatı göndermek için "Pazaryerlerine gönder"e basın.'}`);
+      await refreshQuiet();
+    } catch (e) { setMessage((e as Error).message); } finally { setBusy(''); }
   }
 
   async function create() {
@@ -559,12 +583,13 @@ export default function CombinationListingPage() {
           {cfg.fixedEnabled ? (
             <>
               <p className="mt-1 text-sm text-slate-600">
-                Maliyet = <b>bambu adet fiyatı × bambu adedi + saksı maliyeti + genel gider</b>. Stok kartı fiyatı değişse de maliyet sabit kalır (reçeteye elle kalem olarak yazılır).
+                Maliyet = <b>(bambu gövde fiyatı + yaprak adedi × yaprak fiyatı) × bambu adedi + saksı maliyeti + genel gider</b>. Stok kartı fiyatı değişse de maliyet sabit kalır (reçeteye elle kalem olarak yazılır).
                 Saksı maliyetleri aşağıdaki tabloda, bambu fiyatları bambu boylarının yanında.
               </p>
               <div className="mt-2 flex flex-wrap gap-3 text-sm">
-                <label>İlk boy bambu (adet, TL)<input className="field mt-1 w-24" type="number" value={cfg.bambooBase} onChange={(e) => patch({ bambooBase: Number(e.target.value) })} /></label>
+                <label>İlk boy bambu gövde (adet, TL)<input className="field mt-1 w-24" type="number" value={cfg.bambooBase} onChange={(e) => patch({ bambooBase: Number(e.target.value) })} /></label>
                 <label>Her 20 cm için + (TL)<input className="field mt-1 w-24" type="number" value={cfg.bambooStep} onChange={(e) => patch({ bambooStep: Number(e.target.value) })} /></label>
+                <label>Yaprak (adet, TL)<input className={`field mt-1 w-24 ${Number(cfg.leafCost) > 0 || cfg.leafCardId ? '' : 'border-red-400'}`} type="number" step="0.01" value={cfg.leafCost || ''} onChange={(e) => patch({ leafCost: Number(e.target.value) })} /></label>
                 <label>Genel gider (ilan başı, TL)<input className="field mt-1 w-28" type="number" value={cfg.overhead} onChange={(e) => patch({ overhead: Number(e.target.value) })} /></label>
                 <label>Stok (kart seçilmezse)<input className="field mt-1 w-24" type="number" value={cfg.defaultStock} onChange={(e) => patch({ defaultStock: Number(e.target.value) })} /></label>
               </div>
@@ -618,7 +643,11 @@ export default function CombinationListingPage() {
           <div className="panel p-4">
             <div className="mb-2 font-bold">Bambu boyları</div>
             <input className="field mb-2" value={cfg.heights} onChange={(e) => patch({ heights: e.target.value })} />
+            <div className="mb-2">
+              <CardPicker cards={cards} value={cfg.leafCardId} placeholder={`Bambu yaprağı stok kartı${cfg.fixedEnabled ? ' (stok için, isteğe bağlı)' : ''}`} onChange={(id) => patch({ leafCardId: id })} />
+            </div>
             <table className="w-full text-sm">
+              <thead><tr className="text-left text-xs text-slate-500"><th className="pb-1">Boy</th>{cfg.fixedEnabled && <th>Gövde (TL)</th>}<th>Yaprak / bambu</th><th>Gövde stok kartı</th></tr></thead>
               <tbody>
                 {heights.map((h) => (
                   <tr key={h} className="border-t">
@@ -630,7 +659,12 @@ export default function CombinationListingPage() {
                         <div className="text-[11px] text-slate-500">adet {bambooCosts[String(h)]} TL</div>
                       </td>
                     )}
-                    <td><CardPicker cards={cards} value={cfg.bambooCards[String(h)]} placeholder={`${h} cm bambu stok kartı${cfg.fixedEnabled ? ' (stok için, isteğe bağlı)' : ''}`} onChange={(id) => patch({ bambooCards: { ...cfg.bambooCards, [String(h)]: id } })} /></td>
+                    <td className="w-24 pr-2">
+                      <input className="field w-20 !py-1" type="number" min={0} placeholder={String(leaves[String(h)])} value={cfg.leavesOverride?.[String(h)] ?? ''}
+                        onChange={(e) => { const o = { ...cfg.leavesOverride }; if (e.target.value === '') delete o[String(h)]; else o[String(h)] = Number(e.target.value); patch({ leavesOverride: o }); }} />
+                      <div className="text-[11px] text-slate-500">{leaves[String(h)]} yaprak</div>
+                    </td>
+                    <td><CardPicker cards={cards} value={cfg.bambooCards[String(h)]} placeholder={`${h} cm bambu gövde kartı${cfg.fixedEnabled ? ' (stok için, isteğe bağlı)' : ''}`} onChange={(id) => patch({ bambooCards: { ...cfg.bambooCards, [String(h)]: id } })} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -642,6 +676,7 @@ export default function CombinationListingPage() {
         <div className="panel flex flex-wrap items-center gap-2 p-4">
           <button type="button" className="btn btn-secondary" onClick={loadPreview} disabled={Boolean(busy) || !cfg.sourceCode}><Eye size={16} /> {busy === 'preview' ? 'Hesaplanıyor…' : 'Önizle (maliyet + fiyat)'}</button>
           <button type="button" className="btn btn-primary" onClick={create} disabled={Boolean(busy) || !preview}><Grid3x3 size={16} /> {busy === 'create' ? 'Oluşturuluyor…' : 'İlanları oluştur'}</button>
+          <button type="button" className="btn btn-secondary" onClick={updateCosts} disabled={Boolean(busy) || !preview?.items.some((r) => r.exists)} title="Açılmış ilanların reçetesine bambu gövde + yaprak + saksı kalemlerini yazar">{busy === 'update' ? 'Güncelleniyor…' : 'Açılmış ilanların maliyetini güncelle'}</button>
           <span className="mx-2 h-6 w-px bg-slate-200" />
           {PLATFORMS.map((p) => (
             <label key={p.key} className="flex items-center gap-1 text-sm">
@@ -674,9 +709,10 @@ export default function CombinationListingPage() {
                       <td className="pr-2">{r.height} cm</td>
                       <td className="pr-2 font-mono text-xs">{r.modelCode}</td>
                       <td className="pr-2 text-xs">{r.productName}</td>
-                      <td className="pr-2 text-right" title={`Bambu ${r.bambooUnitCost ?? 0} × ${r.count} + saksı ${r.potUnitCost ?? 0} + gider ${r.overhead ?? 0}`}>
+                      <td className="pr-2 text-right" title={`Gövde ${r.bambooUnitCost ?? 0} × ${r.count} + yaprak ${r.leafUnitCost ?? 0} × ${r.leafQty ?? 0} (${r.leavesPerBamboo ?? 0}/bambu) + saksı ${r.potUnitCost ?? 0} + gider ${r.overhead ?? 0}`}>
                         {money(r.cost)}
-                        <div className="text-[11px] text-slate-500">{r.bambooUnitCost ?? 0}×{r.count} + {r.potUnitCost ?? 0} + {r.overhead ?? 0}</div>
+                        <div className="text-[11px] text-slate-500">{r.bambooUnitCost ?? 0}×{r.count} + yaprak {Math.round(r.leafCost ?? 0)} + {r.potUnitCost ?? 0} + {r.overhead ?? 0}</div>
+                        <div className="text-[11px] text-slate-500">{r.leafQty ?? 0} yaprak ({r.leavesPerBamboo ?? 0}×{r.count})</div>
                         {r.shopPrice ? <div className="text-[11px] text-slate-500">dükkan {money(r.shopPrice)}</div> : null}
                       </td>
                       <td className="pr-2">
