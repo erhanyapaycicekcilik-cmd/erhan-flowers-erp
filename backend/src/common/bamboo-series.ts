@@ -1,6 +1,6 @@
 // Tekli bambu (saksısız) boy serisi: 50–250 cm, 10'ar cm (21 boy, her biri ayrı ilan). Ad çözümleme + maliyetten fiyat tablosu.
 // Sadece hesap yapar; veritabanına / pazaryerine dokunmaz.
-import { isPotlessName, priceFromRecipe, psychRound } from './potless';
+import { isPotlessName, psychRound } from './potless';
 
 export const BAMBOO_SERIES_MIN = 50;
 export const BAMBOO_SERIES_MAX = 250;
@@ -60,11 +60,13 @@ export type BambooPricingSettings = {
   topLeaves: number; // tepedeki (ikili) yaprak adedi
   leafEveryCm: number; // gövde boyunca kaç cm'de 1 yaprak
   leafCost: number; // yaprak başı ₺
-  laborCost: number; // ilan başı işçilik ₺ (montaj, yaprak takma)
-  overhead: number; // ilan başı paketleme / diğer gider ₺
+  laborPerLeaf: number; // yaprak başı işçilik ₺
+  overheadPerLeaf: number; // yaprak başı genel gider ₺
+  expensePerLeaf: number; // yaprak başı masraf ₺
+  commissionPercent: number; // e-ticaret komisyonu (site fiyatı vergisiz × (1 + komisyon))
   shippingCost: number; // kargo maliyeti ₺ (kâr/KDV'den sonra fiyata eklenir — Ürün Merkezi kuralı)
   shippingSource: 'MANUAL' | 'TRENDYOL'; // TRENDYOL = boy bazında gerçek kargo kesintisi (yoksa elle girilen)
-  profitMarginPercent: number; // hedef kâr (maliyetten fiyat)
+  profitMarginPercent: number; // dükkan kârı (maliyet üstüne)
   minMarginPercent: number; // alt sınır: öneri bu kârın altına inmez
   vatPercent: number;
   priceSource: BambooPriceSource; // AUTO = piyasa → bizim mevcut → maliyet
@@ -80,14 +82,16 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   topLeaves: 2,
   leafEveryCm: 10,
   leafCost: 1.25,
-  laborCost: 0,
-  overhead: 0,
+  laborPerLeaf: 1,
+  overheadPerLeaf: 1,
+  expensePerLeaf: 1,
+  commissionPercent: 25,
   shippingCost: 0,
   shippingSource: 'TRENDYOL',
-  profitMarginPercent: 45,
+  profitMarginPercent: 50,
   minMarginPercent: 20,
   vatPercent: 20,
-  priceSource: 'AUTO',
+  priceSource: 'COST',
   marketOffsetPercent: -5,
   oursOffsetPercent: 0,
   leaves: {},
@@ -119,8 +123,10 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     topLeaves: num(b.topLeaves, base.topLeaves ?? d.topLeaves, 0, 50),
     leafEveryCm: num(b.leafEveryCm, base.leafEveryCm ?? d.leafEveryCm, 1, 200),
     leafCost: num(b.leafCost, base.leafCost ?? d.leafCost),
-    laborCost: num(b.laborCost, base.laborCost ?? d.laborCost),
-    overhead: num(b.overhead, base.overhead ?? d.overhead),
+    laborPerLeaf: num(b.laborPerLeaf, base.laborPerLeaf ?? d.laborPerLeaf),
+    overheadPerLeaf: num(b.overheadPerLeaf, base.overheadPerLeaf ?? d.overheadPerLeaf),
+    expensePerLeaf: num(b.expensePerLeaf, base.expensePerLeaf ?? d.expensePerLeaf),
+    commissionPercent: num(b.commissionPercent, base.commissionPercent ?? d.commissionPercent, 0, 300),
     shippingCost: num(b.shippingCost, base.shippingCost ?? d.shippingCost),
     shippingSource: b.shippingSource === 'MANUAL' || b.shippingSource === 'TRENDYOL' ? b.shippingSource : base.shippingSource ?? d.shippingSource,
     profitMarginPercent: num(b.profitMarginPercent, base.profitMarginPercent ?? d.profitMarginPercent, 0, 500),
@@ -192,10 +198,13 @@ export type BambooPriceRow = {
   leaves: number;
   stemCost: number;
   leafTotal: number;
-  cost: number; // gövde + yaprak + işçilik + paketleme (kargo hariç)
+  leafExtra: number; // yaprak × (işçilik + genel gider + masraf)
+  cost: number; // gövde + yaprak + yaprak başı işçilik/gider/masraf (kargo hariç)
+  shop: number; // dükkan fiyatı (KDV dahil)
+  site: number; // site fiyatı (KDV dahil, kargo dahil)
   shipping: number; // bu boyda kullanılan kargo maliyeti
   shippingFrom: 'TRENDYOL' | 'TRENDYOL_EST' | 'MANUAL';
-  costPrice: number; // hedef kârla maliyetten pazaryeri fiyatı
+  costPrice: number; // maliyetten e-ticaret (pazaryeri) fiyatı — zincirin son halkası
   floorPrice: number; // en düşük kârla fiyat (öneri bunun altına inmez)
   market: RefPoint | null;
   ours: RefPoint | null;
@@ -203,13 +212,29 @@ export type BambooPriceRow = {
   marketplace: number; // önerilen pazaryeri fiyatı
   floored: boolean; // referans alt sınırın altında kaldığı için alt sınıra çekildi
   adjusted: boolean; // küçük boydan ucuz çıktığı için ona eşitlendi
-  marginPercent: number | null; // önerilen fiyatla gerçekleşen kâr (KDV, kargo ve %35 pazaryeri payı ayrıldıktan sonra maliyete göre)
+  marginPercent: number | null; // önerilen fiyatla gerçekleşen kâr (KDV, komisyon ve kargo ayrıldıktan sonra maliyete göre)
 };
 
-/** Fiyattan geri hesap: pazaryeri = ((maliyet×(1+kâr))×(1+KDV) + kargo) × 1,35 → kâr %. */
-export function marginFromPrice(price: number, cost: number, s: Pick<BambooPricingSettings, 'vatPercent' | 'shippingCost'>) {
+/**
+ * Fiyat zinciri (bu seriye özel):
+ *   dükkan = maliyet × (1 + kâr) × (1 + KDV)
+ *   site   = (dükkan ÷ (1 + KDV) + kargo) × (1 + KDV)
+ *   e-ticaret = site ÷ (1 + KDV) × (1 + komisyon) × (1 + KDV)  → …9'a yuvarlanır, pazaryerine bu gider
+ */
+export function bambooChannelPrices(cost: number, shipping: number, s: Pick<BambooPricingSettings, 'vatPercent' | 'commissionPercent'>, marginPercent: number) {
+  const vat = 1 + s.vatPercent / 100;
+  if (!(cost > 0)) return { shop: 0, site: 0, marketplace: 0 };
+  const shop = r2(cost * (1 + marginPercent / 100) * vat);
+  const site = r2((shop / vat + shipping) * vat);
+  const marketplace = psychRound((site / vat) * (1 + s.commissionPercent / 100) * vat);
+  return { shop, site, marketplace };
+}
+
+/** Fiyattan geri hesap (zincirin tersi) → maliyet üstü kâr %. */
+export function marginFromPrice(price: number, cost: number, s: Pick<BambooPricingSettings, 'vatPercent' | 'commissionPercent'> & { shippingCost: number }) {
   if (!(price > 0) || !(cost > 0)) return null;
-  const shopNet = (price / 1.35 - s.shippingCost) / (1 + s.vatPercent / 100);
+  const vat = 1 + s.vatPercent / 100;
+  const shopNet = price / vat / (1 + s.commissionPercent / 100) - s.shippingCost;
   return Math.round(((shopNet / cost) - 1) * 1000) / 10;
 }
 
@@ -228,13 +253,14 @@ export function bambooPriceTable(
     const stemCost = stemCostForHeight(size, s);
     const leaves = s.leaves[String(size)] ?? leavesForHeight(size, s);
     const leafTotal = r2(leaves * s.leafCost);
-    const cost = r2(stemCost + leafTotal + s.laborCost + s.overhead);
+    const leafExtra = r2(leaves * (s.laborPerLeaf + s.overheadPerLeaf + s.expensePerLeaf));
+    const cost = r2(stemCost + leafTotal + leafExtra);
     const cargo = s.shippingSource === 'TRENDYOL' ? refs.cargo?.get(size) ?? null : null;
     const shipping = cargo?.price ? cargo.price : s.shippingCost;
     const shippingFrom: BambooPriceRow['shippingFrom'] = cargo?.price ? (cargo.estimated ? 'TRENDYOL_EST' : 'TRENDYOL') : 'MANUAL';
-    const pricing = (margin: number) => priceFromRecipe({ cost, profitMarginPercent: margin || 0.0001, vatPercent: s.vatPercent, shippingCost: shipping }).marketplace;
-    const costPrice = cost > 0 ? pricing(s.profitMarginPercent) : 0;
-    const floorPrice = cost > 0 ? pricing(s.minMarginPercent) : 0;
+    const chain = bambooChannelPrices(cost, shipping, s, s.profitMarginPercent);
+    const costPrice = chain.marketplace;
+    const floorPrice = bambooChannelPrices(cost, shipping, s, s.minMarginPercent).marketplace;
     const market = refs.market?.get(size) ?? null;
     const ours = refs.ours?.get(size) ?? null;
     const manualPrice = s.prices[String(size)];
@@ -257,8 +283,8 @@ export function bambooPriceTable(
     if (source !== 'MANUAL' && marketplace > 0 && prev > 0 && marketplace < prev) { marketplace = prev; adjusted = true; }
     if (marketplace > 0) prev = marketplace;
     rows.push({
-      size, leaves, stemCost, leafTotal, cost, shipping, shippingFrom, costPrice, floorPrice, market, ours, source, marketplace, floored, adjusted,
-      marginPercent: marginFromPrice(marketplace, cost, { vatPercent: s.vatPercent, shippingCost: shipping }),
+      size, leaves, stemCost, leafTotal, leafExtra, cost, shop: chain.shop, site: chain.site, shipping, shippingFrom, costPrice, floorPrice, market, ours, source, marketplace, floored, adjusted,
+      marginPercent: marginFromPrice(marketplace, cost, { vatPercent: s.vatPercent, commissionPercent: s.commissionPercent, shippingCost: shipping }),
     });
   }
   return rows;

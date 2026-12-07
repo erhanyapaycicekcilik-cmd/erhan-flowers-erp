@@ -34,7 +34,10 @@ type Row = {
   leaves: number;
   stemCost: number;
   leafTotal: number;
+  leafExtra: number;
   cost: number;
+  shop: number;
+  site: number;
   shipping: number;
   shippingFrom: 'TRENDYOL' | 'TRENDYOL_EST' | 'MANUAL';
   costPrice: number;
@@ -60,8 +63,10 @@ type Settings = {
   topLeaves: number;
   leafEveryCm: number;
   leafCost: number;
-  laborCost: number;
-  overhead: number;
+  laborPerLeaf: number;
+  overheadPerLeaf: number;
+  expensePerLeaf: number;
+  commissionPercent: number;
   shippingCost: number;
   shippingSource: 'MANUAL' | 'TRENDYOL';
   profitMarginPercent: number;
@@ -107,12 +112,14 @@ const COST_FIELDS: Array<[NumKey, string]> = [
   ['leafEveryCm', 'Gövdede kaç cm\'de 1 yaprak'],
   ['topLeaves', 'Tepede (ikili) yaprak'],
   ['leafCost', 'Yaprak başı maliyet (₺)'],
-  ['laborCost', 'İşçilik (₺ / ilan)'],
-  ['overhead', 'Paketleme / diğer (₺ / ilan)'],
+  ['laborPerLeaf', 'İşçilik (₺ / yaprak)'],
+  ['overheadPerLeaf', 'Genel gider (₺ / yaprak)'],
+  ['expensePerLeaf', 'Masraf (₺ / yaprak)'],
   ['shippingCost', 'Kargo (₺) — Trendyol verisi yoksa'],
 ];
 const PRICE_FIELDS: Array<[NumKey, string]> = [
-  ['profitMarginPercent', 'Hedef kâr % (maliyetten fiyat)'],
+  ['profitMarginPercent', 'Kâr % (dükkan)'],
+  ['commissionPercent', 'E-ticaret komisyonu %'],
   ['minMarginPercent', 'En düşük kâr % (alt sınır)'],
   ['vatPercent', 'KDV %'],
   ['marketOffsetPercent', 'Piyasaya göre % (−5 = %5 altı)'],
@@ -156,7 +163,7 @@ function Ref({ r }: { r: RefPoint | null }) {
 
 export default function BambooSeriesPage() {
   const [form, setForm] = useState<Record<string, string>>({});
-  const [priceSource, setPriceSource] = useState<Settings['priceSource']>('AUTO');
+  const [priceSource, setPriceSource] = useState<Settings['priceSource']>('COST');
   const [shippingSource, setShippingSource] = useState<Settings['shippingSource']>('TRENDYOL');
   const [leaves, setLeaves] = useState<Record<number, string>>({});
   const [prices, setPrices] = useState<Record<number, string>>({});
@@ -176,7 +183,7 @@ export default function BambooSeriesPage() {
 
   const applySettings = (s: Settings) => {
     setForm(Object.fromEntries([...COST_FIELDS, ...PRICE_FIELDS].map(([k]) => [k, String(s[k] ?? '')])));
-    setPriceSource(s.priceSource ?? 'AUTO');
+    setPriceSource(s.priceSource ?? 'COST');
     setShippingSource(s.shippingSource ?? 'TRENDYOL');
     setLeaves(Object.fromEntries(Object.entries(s.leaves ?? {}).map(([k, v]) => [Number(k), String(v)])));
     setPrices(Object.fromEntries(Object.entries(s.prices ?? {}).map(([k, v]) => [Number(k), String(v)])));
@@ -271,8 +278,8 @@ export default function BambooSeriesPage() {
         </div>
         <div className="mt-1 text-xs text-slate-500">
           Gövde referanstan oranla: 200 cm 14 ₺ → 100 cm yarım gövde 7 ₺, 160 cm 11,20 ₺ (gövde 10 cm kısa kesilir, tepe yaprağı tamamlar).
-          Yaprak: gövdede her 10 cm&apos;de 1 tekli + tepede 2 ikili → 100 cm = 12. Maliyet = gövde + yaprak + işçilik + paketleme;
-          kargo Ürün Merkezi kuralıyla kâr ve KDV&apos;den sonra fiyata eklenir.
+          Yaprak: gövdede her 10 cm&apos;de 1 tekli + tepede 2 ikili → 100 cm = 12. Maliyet = gövde + yaprak × (yaprak fiyatı + işçilik + genel gider + masraf).
+          <br /><b>Dükkan</b> = maliyet × (1 + kâr) × (1 + KDV) · <b>Site</b> = (dükkan − KDV + kargo) + KDV · <b>E-ticaret</b> = (site − KDV) × (1 + komisyon) + KDV, sonu …9 — pazaryerine bu fiyat gider.
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
@@ -294,10 +301,10 @@ export default function BambooSeriesPage() {
         <div className="grid gap-3 md:grid-cols-5">
           <label className="text-sm">Fiyat neye göre?
             <select className="field mt-1" value={priceSource} onChange={(e) => setPriceSource(e.target.value as Settings['priceSource'])}>
+              <option value="COST">Maliyet zinciri (dükkan → site → e-ticaret)</option>
               <option value="AUTO">Otomatik: piyasa → bizim fiyat → maliyet</option>
               <option value="MARKET">Piyasa fiyatı</option>
               <option value="OURS">Bizim mevcut fiyatımız</option>
-              <option value="COST">Maliyetten (hedef kâr)</option>
             </select>
           </label>
           {PRICE_FIELDS.map(([key, label]) => (
@@ -358,7 +365,7 @@ export default function BambooSeriesPage() {
               <thead>
                 <tr className="border-b text-left text-slate-500">
                   <th className="py-2 pr-3">Boy</th><th className="pr-3">Durum</th><th className="pr-3">İlan</th><th className="pr-3">Yaprak</th>
-                  <th className="pr-3">Maliyet</th><th className="pr-3">Maliyetten</th><th className="pr-3">Bizim</th><th className="pr-3">Piyasa</th>
+                  <th className="pr-3">Maliyet</th><th className="pr-3">Dükkan</th><th className="pr-3">Site</th><th className="pr-3">E-ticaret (maliyetten)</th><th className="pr-3">Bizim</th><th className="pr-3">Piyasa</th>
                   <th className="pr-3">Öneri</th><th className="pr-3">Kâr</th><th className="pr-3">Şu an TY → değişim</th><th className="pr-3">Satış / Fav.</th><th>Platformlar</th>
                 </tr>
               </thead>
@@ -373,13 +380,15 @@ export default function BambooSeriesPage() {
                       <td className="pr-3">
                         <input className="field w-16 !py-1" type="number" min={0} placeholder={String(r.leaves)} value={leaves[r.size] ?? ''} onChange={(e) => setLeaves((m) => ({ ...m, [r.size]: e.target.value }))} />
                       </td>
-                      <td className="pr-3 whitespace-nowrap" title={`Gövde ${money(r.stemCost)} + ${r.leaves} yaprak ${money(r.leafTotal)} + işçilik + paketleme`}>
+                      <td className="pr-3 whitespace-nowrap" title={`Gövde ${money(r.stemCost)} + ${r.leaves} yaprak ${money(r.leafTotal)} + işçilik/gider/masraf ${money(r.leafExtra)}`}>
                         {money(r.cost)}
                         <div className={`text-[10px] ${r.shippingFrom === 'MANUAL' ? 'text-slate-400' : 'text-slate-500'}`}>
                           + kargo {money(r.shipping)}{r.shippingFrom === 'TRENDYOL' ? ' (TY)' : r.shippingFrom === 'TRENDYOL_EST' ? ' (TY*)' : ''}
                         </div>
                       </td>
-                      <td className="pr-3 whitespace-nowrap">{money(r.costPrice)}<div className="text-[10px] text-slate-400">alt sınır {money(r.floorPrice)}</div></td>
+                      <td className="pr-3 whitespace-nowrap">{money(r.shop)}</td>
+                      <td className="pr-3 whitespace-nowrap">{money(r.site)}</td>
+                      <td className="pr-3 whitespace-nowrap font-semibold">{money(r.costPrice)}<div className="text-[10px] font-normal text-slate-400">alt sınır {money(r.floorPrice)}</div></td>
                       <td className="pr-3 whitespace-nowrap"><Ref r={r.ours} /></td>
                       <td className="pr-3 whitespace-nowrap"><Ref r={r.market} /></td>
                       <td className="pr-3">
@@ -401,7 +410,7 @@ export default function BambooSeriesPage() {
             </table>
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Kâr = önerilen fiyattan KDV, kargo ve %35 pazaryeri payı ayrıldıktan sonra maliyete göre. Yaprak / fiyat kutularına yazıp &quot;Yeniden hesapla&quot;; kalıcı olması için &quot;Fiyat ayarlarını kaydet&quot;.
+            Kâr = önerilen fiyattan KDV, komisyon ve kargo ayrıldıktan sonra maliyete göre. Yaprak / fiyat kutularına yazıp &quot;Yeniden hesapla&quot;; kalıcı olması için &quot;Fiyat ayarlarını kaydet&quot;.
             %10&apos;dan fazla düşüş fiyat koruması nedeniyle fiyat revizyonu adımında ayrıca onay isteyecek.
           </div>
         </div>
