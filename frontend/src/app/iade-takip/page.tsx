@@ -16,6 +16,8 @@ type Item = { id: number; productName: string; quantity: string; unitPrice: stri
 type DamageReport = {
   reportNo: string; type: string; typeLabel: string; cargoCompany: string; description: string; receivedAt: string; file: string; createdAt: string
   whatsapp?: { ok: boolean; message: string; at: string; to: string }
+  email?: { ok: boolean; message: string; at: string }
+  videoIds?: number[]
 }
 type ReturnOrder = {
   id: number
@@ -570,6 +572,52 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
   const [dmgDesc, setDmgDesc] = useState('')
   const [received, setReceived] = useState(() => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16))
   const report = order.damageReport
+  const [shareFiles, setShareFiles] = useState<File[] | null>(null)
+  const [preparing, setPreparing] = useState(false)
+
+  // Telefonun Paylaş menüsü: PDF + videolar dosya olarak (WhatsApp, Mail, Drive…). Büyük videolar önce indirilir.
+  async function prepareShare() {
+    if (!report) return
+    setPreparing(true)
+    try {
+      const files: File[] = []
+      const pdf = await fetch(reportUrl(report.file), { credentials: 'include' })
+      if (!pdf.ok) throw new Error(`Tutanak indirilemedi (HTTP ${pdf.status})`)
+      files.push(new File([await pdf.blob()], report.file, { type: 'application/pdf' }))
+      const ids = report.videoIds?.length ? report.videoIds : order.returnVideos.map((v) => v.id)
+      for (const v of order.returnVideos.filter((x) => ids.includes(x.id))) {
+        const r = await fetch(videoUrl(v.filename), { credentials: 'include' })
+        if (r.ok) files.push(new File([await r.blob()], v.originalName || v.filename, { type: v.mimeType || 'video/mp4' }))
+      }
+      const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean }
+      if (!nav.share || !nav.canShare?.({ files })) {
+        // Bilgisayar: dosyaları indir
+        for (const f of files) {
+          const a = document.createElement('a')
+          a.href = URL.createObjectURL(f)
+          a.download = f.name
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+        }
+        setMsg('Bu cihazda Paylaş menüsü yok — tutanak ve videolar indirildi; WhatsApp Web / e-postaya sürükleyip ekleyin.')
+        return
+      }
+      setShareFiles(files)
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Dosyalar hazırlanamadı')
+    } finally {
+      setPreparing(false)
+    }
+  }
+  async function shareNow() {
+    if (!shareFiles || !report) return
+    try {
+      await navigator.share({ files: shareFiles, title: `Hasar tutanağı ${report.reportNo}`, text: `Kargo hasar tutanağı ${report.reportNo} · Sipariş ${order.orderNumber} · ${report.typeLabel}` })
+      setShareFiles(null)
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') setMsg(e instanceof Error ? e.message : 'Paylaşılamadı')
+    }
+  }
 
   async function openReject() {
     setMode('reject')
@@ -690,7 +738,10 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
           <a href={reportUrl(report.file)} target="_blank" rel="noreferrer" className="rounded bg-amber-600 px-2 py-1 text-xs font-semibold text-white">PDF aç / yazdır</a>
           <span className={`text-xs ${report.whatsapp?.ok ? 'text-green-700' : 'text-red-700'}`}>
             <MessageCircle size={13} className="mr-0.5 inline" />
-            {report.whatsapp ? `${report.whatsapp.message} · ${new Date(report.whatsapp.at).toLocaleString('tr-TR')}` : 'WhatsApp\'a gönderilmedi'}
+            {report.whatsapp ? `${report.whatsapp.message} · ${new Date(report.whatsapp.at).toLocaleString('tr-TR')}` : 'WhatsApp otomatik gönderilmedi'}
+          </span>
+          <span className={`w-full text-xs ${report.email?.ok ? 'text-green-700' : 'text-red-700'}`}>
+            ✉️ {report.email ? `${report.email.message} · ${new Date(report.email.at).toLocaleString('tr-TR')}` : 'E-posta gönderilmedi'}
           </span>
           <button
             onClick={() => {
@@ -703,6 +754,26 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
             className="rounded bg-green-600 px-2 py-1 text-xs font-bold text-white"
           >
             WhatsApp'ta Aç
+          </button>
+          {shareFiles ? (
+            <button onClick={() => void shareNow()} className="rounded bg-blue-600 px-2 py-1 text-xs font-bold text-white animate-pulse">
+              📤 Şimdi Paylaş ({shareFiles.length} dosya)
+            </button>
+          ) : (
+            <button disabled={preparing} onClick={() => void prepareShare()} className="rounded bg-blue-600 px-2 py-1 text-xs font-bold text-white disabled:opacity-50">
+              {preparing ? 'Videolar hazırlanıyor…' : '📤 Paylaş (PDF + videolar)'}
+            </button>
+          )}
+          <button
+            disabled={busy}
+            onClick={() => void run(async () => {
+              const r = await api<{ ok: boolean; message: string; order: ReturnOrder }>(`/returns/${order.id}/damage-report/email`, { method: 'POST' })
+              onUpdate(r.order)
+              if (!r.ok) throw new Error(r.message)
+            }, 'E-posta gönderildi ✓')}
+            className="rounded border border-slate-500 px-2 py-1 text-xs font-semibold text-slate-700"
+          >
+            ✉️ E-posta gönder
           </button>
           <button
             disabled={busy}
@@ -721,7 +792,7 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
   )
 }
 
-type WaSettings = { provider: 'OFF' | 'META' | 'CALLMEBOT'; to: string; autoSend: boolean; metaToken: string; metaPhoneNumberId: string; metaTemplate: string; metaTemplateLang: string; callmebotApiKey: string }
+type WaSettings = { provider: 'OFF' | 'META' | 'CALLMEBOT'; to: string; autoSend: boolean; emails: string; emailAuto: boolean; metaToken: string; metaPhoneNumberId: string; metaTemplate: string; metaTemplateLang: string; callmebotApiKey: string }
 
 function WhatsappSettingsModal({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<WaSettings | null>(null)
@@ -734,13 +805,18 @@ function WhatsappSettingsModal({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <div className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-xl bg-white p-5" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between"><h2 className="text-lg font-bold">Tutanak → WhatsApp</h2><button onClick={onClose}>✕</button></div>
+        <div className="flex items-center justify-between"><h2 className="text-lg font-bold">Tutanak → WhatsApp / E-posta</h2><button onClick={onClose}>✕</button></div>
         {!s ? <div className="text-sm text-slate-500">{msg || 'Yükleniyor…'}</div> : (
           <>
             <label className="block text-sm font-semibold">Gönderilecek numara
               <input value={s.to} onChange={(e) => set({ to: e.target.value })} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal" placeholder="905385245453" />
             </label>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.autoSend} onChange={(e) => set({ autoSend: e.target.checked })} /> Tutanak oluşunca otomatik gönder</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.autoSend} onChange={(e) => set({ autoSend: e.target.checked })} /> Tutanak oluşunca WhatsApp'a otomatik gönder</label>
+            <div className="space-y-1 rounded-lg border p-3 text-sm">
+              <div className="font-semibold">✉️ E-posta (PDF + videolar ekli)</div>
+              <input value={s.emails} onChange={(e) => set({ emails: e.target.value })} placeholder="ornek@gmail.com, diger@gmail.com (boşsa işletme bildirim adresi)" className="w-full rounded-lg border px-3 py-2 font-normal" />
+              <label className="flex items-center gap-2"><input type="checkbox" checked={s.emailAuto} onChange={(e) => set({ emailAuto: e.target.checked })} /> Tutanak oluşunca e-postayı otomatik gönder</label>
+            </div>
             <div className="space-y-1 text-sm">
               <div className="font-semibold">Gönderim yöntemi</div>
               {([['OFF', 'Kapalı'], ['META', 'WhatsApp Business Cloud API (PDF dosyası olarak)'], ['CALLMEBOT', 'CallMeBot — ücretsiz (PDF bağlantısı olarak)']] as const).map(([k, l]) => (

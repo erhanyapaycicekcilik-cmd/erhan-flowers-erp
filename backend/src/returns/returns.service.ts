@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
 import { Prisma } from '../generated/prisma-client'
 import { IntegrationsService } from '../integrations/integrations.service'
+import { MailService } from '../mail/mail.service'
 import * as fs from 'fs'
 import { basename, extname, join } from 'path'
 import { randomBytes } from 'crypto'
@@ -14,7 +15,7 @@ const RETURN_PROCESS = ['WAITING', 'REJECT_REQUESTED', 'REJECTED', 'ACCEPTED', '
 
 @Injectable()
 export class ReturnsService {
-  constructor(private readonly prisma: PrismaService, private readonly integrations: IntegrationsService) {}
+  constructor(private readonly prisma: PrismaService, private readonly integrations: IntegrationsService, private readonly mail: MailService) {}
 
   /** Platformlardan (şimdilik Trendyol Erhan + Flora) iade taleplerini hemen çek */
   syncFromPlatforms(days = 30, auto = false) {
@@ -433,6 +434,7 @@ export class ReturnsService {
     const report: Record<string, unknown> = {
       reportNo, type: body.type, typeLabel: DAMAGE_TYPES[body.type].label, cargoCompany, description: body.description ?? '',
       receivedAt: received.toISOString(), file, token, createdAt: new Date().toISOString(),
+      videoIds: chosen.map((v) => v.id),
     }
     // Eski tutanak dosyası silinir (tek güncel tutanak)
     const old = (o.damageReport as { file?: string } | null)?.file
@@ -442,7 +444,11 @@ export class ReturnsService {
       data: { damageReport: report as Prisma.InputJsonValue, ...(o.returnStatus ? {} : { returnStatus: 'WAITING', returnUpdatedAt: new Date() }) },
     })
     const settings = await readReturnWhatsapp(this.prisma)
-    if (body.send !== false && settings.autoSend && settings.provider !== 'OFF') await this.sendReportWhatsapp(id)
+    // Kendiliğinden gönderim: e-posta (sunucu SMTP'si hazır) + WhatsApp (yöntem seçildiyse)
+    if (body.send !== false) {
+      if (settings.emailAuto) await this.sendReportEmail(id).catch(() => undefined)
+      if (settings.autoSend && settings.provider !== 'OFF') await this.sendReportWhatsapp(id).catch(() => undefined)
+    }
     return this.getReturn(id)
   }
 
@@ -452,8 +458,65 @@ export class ReturnsService {
     const report = o.damageReport as Record<string, any> | null
     if (!report?.token) throw new BadRequestException('Önce hasar tutanağı oluşturun.')
     const settings = await readReturnWhatsapp(this.prisma)
-    const text = `Kargo hasar tutanağı ${report.reportNo}\nSipariş: ${o.orderNumber} (${o.platform.replace('_FLORA', '')})\nKargo: ${report.cargoCompany || '-'} · Takip: ${o.cargoTrackingNumber || '-'}\nTespit: ${report.typeLabel}${report.description ? `\nNot: ${report.description}` : ''}\n\nTutanak (PDF): ${this.publicReportUrl(report.token)}`
+    const media = await this.reportMedia(id, report)
+    const mediaLines = media.map((m, i) => `${/^image\//.test(m.mime) ? 'Fotoğraf' : 'Video'} ${i + 1}: ${m.url}`).join('\n')
+    const text = `Kargo hasar tutanağı ${report.reportNo}\nSipariş: ${o.orderNumber} (${o.platform.replace('_FLORA', '')})\nKargo: ${report.cargoCompany || '-'} · Takip: ${o.cargoTrackingNumber || '-'}\nTespit: ${report.typeLabel}${report.description ? `\nNot: ${report.description}` : ''}\n\nTutanak (PDF): ${this.publicReportUrl(report.token)}${mediaLines ? `\n${mediaLines}` : ''}`
     return { url: `https://wa.me/${settings.to}?text=${encodeURIComponent(text)}`, to: settings.to }
+  }
+
+  /** Tutanağa eklenen video/fotoğraflar (yoksa siparişin tüm medyası), herkese açık bağlantılarıyla */
+  private async reportMedia(id: number, report: Record<string, any>) {
+    const videos = await this.prisma.returnVideo.findMany({ where: { orderId: id }, orderBy: { createdAt: 'asc' } })
+    const ids: number[] = Array.isArray(report.videoIds) && report.videoIds.length ? report.videoIds : videos.map((v) => v.id)
+    const base = this.publicReportUrl(report.token)
+    return videos.filter((v) => ids.includes(v.id)).map((v) => {
+      const path = this.getVideoPath(v.filename)
+      return { id: v.id, path, name: v.originalName || v.filename, mime: v.mimeType || 'video/mp4', size: fs.existsSync(path) ? fs.statSync(path).size : 0, url: `${base}/media/${v.id}` }
+    })
+  }
+
+  /** Oturumsuz medya bağlantısı: tutanak anahtarı + o siparişin videosu */
+  async reportMediaByToken(token: string, videoId: number) {
+    if (!/^[a-f0-9]{32}$/.test(token)) return null
+    const o = await this.prisma.marketplaceOrder.findFirst({ where: { damageReport: { path: ['token'], equals: token } }, select: { id: true } })
+    if (!o) return null
+    const v = await this.prisma.returnVideo.findFirst({ where: { id: videoId, orderId: o.id } })
+    return v ? { path: this.getVideoPath(v.filename), mime: v.mimeType || 'application/octet-stream', name: v.originalName || v.filename } : null
+  }
+
+  /** Tutanak e-postası: PDF + videolar ek (toplam ~20 MB'a kadar), büyükler bağlantı */
+  async sendReportEmail(id: number) {
+    const o = await this.prisma.marketplaceOrder.findUniqueOrThrow({ where: { id } })
+    const report = o.damageReport as Record<string, any> | null
+    if (!report?.file) throw new BadRequestException('Önce hasar tutanağı oluşturun.')
+    const settings = await readReturnWhatsapp(this.prisma)
+    const media = await this.reportMedia(id, report)
+    const attachments: Array<{ filename: string; path: string; contentType?: string }> = [{ filename: report.file, path: this.reportPath(report.file), contentType: 'application/pdf' }]
+    let budget = 20 * 1024 * 1024 - (fs.existsSync(this.reportPath(report.file)) ? fs.statSync(this.reportPath(report.file)).size : 0)
+    const links: string[] = []
+    for (const m of media) {
+      if (m.size && m.size <= budget) { attachments.push({ filename: m.name, path: m.path, contentType: m.mime }); budget -= m.size }
+      else links.push(`<li><a href="${m.url}">${m.name}</a> (${(m.size / 1024 / 1024).toFixed(1)} MB)</li>`)
+    }
+    const esc = (v: unknown) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+    const html = `<div style="font-family:Arial,sans-serif;font-size:14px">
+      <h2 style="margin:0 0 8px">Kargo Hasar Tutanağı ${esc(report.reportNo)}</h2>
+      <p><b>Sipariş:</b> ${esc(o.orderNumber)} (${esc(o.platform.replace('_FLORA', ''))})<br/><b>Müşteri:</b> ${esc(o.customerName)}<br/>
+      <b>Kargo:</b> ${esc(report.cargoCompany || '-')} · <b>Takip:</b> ${esc(o.cargoTrackingNumber || '-')}<br/><b>Tespit:</b> ${esc(report.typeLabel)}</p>
+      ${report.description ? `<p><b>Açıklama:</b> ${esc(report.description)}</p>` : ''}
+      <p>Tutanak PDF ve ${attachments.length - 1} video/fotoğraf ektedir.</p>
+      ${links.length ? `<p>Ek sınırını aşan videolar:</p><ul>${links.join('')}</ul>` : ''}
+    </div>`
+    const result = await this.mail.sendWithAttachments({
+      to: settings.emails ? settings.emails.split(/,\s*/) : [],
+      subject: `Kargo hasar tutanağı ${report.reportNo} · ${o.orderNumber}`,
+      html, attachments,
+    })
+    await this.prisma.marketplaceOrder.update({
+      where: { id },
+      data: { damageReport: { ...report, email: { ...result, at: new Date().toISOString() } } as Prisma.InputJsonValue },
+    })
+    return { ...result, order: await this.getReturn(id) }
   }
 
   async sendReportWhatsapp(id: number) {
@@ -464,7 +527,8 @@ export class ReturnsService {
     const caption = `Kargo hasar tutanağı ${report.reportNo}\nSipariş: ${o.orderNumber} (${o.platform.replace('_FLORA', '')})\nKargo: ${report.cargoCompany || '-'} · Takip: ${o.cargoTrackingNumber || '-'}\nTespit: ${report.typeLabel}${report.description ? `\nNot: ${report.description}` : ''}`
     let result: { ok: boolean; message: string }
     try {
-      result = await sendReturnReportWhatsapp(settings, { pdfPath: this.reportPath(report.file), filename: report.file, caption, publicUrl: this.publicReportUrl(report.token) })
+      const media = await this.reportMedia(id, report)
+      result = await sendReturnReportWhatsapp(settings, { pdfPath: this.reportPath(report.file), filename: report.file, caption, publicUrl: this.publicReportUrl(report.token), media })
     } catch (e) {
       result = { ok: false, message: e instanceof Error ? e.message : 'WhatsApp gönderilemedi' }
     }

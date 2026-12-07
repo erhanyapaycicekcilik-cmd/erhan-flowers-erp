@@ -71,6 +71,11 @@ export class ReturnsController {
     return this.svc.createDamageReport(Number(id), body)
   }
 
+  @Post(':id/damage-report/email')
+  sendReportEmail(@Param('id') id: string) {
+    return this.svc.sendReportEmail(Number(id))
+  }
+
   @Get(':id/damage-report/whatsapp-link')
   reportWhatsappLink(@Param('id') id: string) {
     return this.svc.reportWhatsappLink(Number(id))
@@ -142,6 +147,15 @@ export class ReturnsController {
 @Controller('public/return-reports')
 export class PublicReturnReportsController {
   constructor(private readonly svc: ReturnsService) {}
+
+  @Get(':token/media/:videoId')
+  async media(@Param('token') token: string, @Param('videoId') videoId: string, @Res() res: Response) {
+    const m = await this.svc.reportMediaByToken(token, Number(videoId))
+    if (!m || !fs.existsSync(m.path)) return res.status(404).json({ error: 'Not found' })
+    res.setHeader('Content-Type', m.mime)
+    res.setHeader('Content-Disposition', `inline; filename="${m.name.replace(/[^\w.-]/g, '_')}"`)
+    return res.sendFile(m.path)
+  }
 
   @Get(':token')
   async get(@Param('token') token: string, @Res() res: Response) {
