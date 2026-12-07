@@ -37,8 +37,14 @@ type Row = {
   stemCost: number;
   unitCost: number;
   leafTotal: number;
+  material: number;
+  materialManual: boolean;
+  labor: number;
+  overhead: number;
+  expense: number;
   leafExtra: number;
   cost: number;
+  profit: number;
   desi: number;
   shipping: number;
   shippingFrom: 'TRENDYOL' | 'TRENDYOL_EST' | 'TABLE' | 'MANUAL';
@@ -63,7 +69,7 @@ type Row = {
   changePercent: number | null;
 };
 
-type Pack = { count: number; boxWidthCm: number; boxHeightCm: number; packOverhead: number };
+type Pack = { count: number; boxWidthCm: number; boxHeightCm: number; packLabor: number; packOverhead: number; packExpense: number };
 
 type Settings = {
   stemRefLength: number;
@@ -74,6 +80,7 @@ type Settings = {
   laborPerLeaf: number;
   overheadPerLeaf: number;
   expensePerLeaf: number;
+  costBasis: 'PACK' | 'LEAF';
   packs: Pack[];
   boxExtraCm: number;
   commissionPercent: number;
@@ -88,6 +95,7 @@ type Settings = {
   oursOffsetPercent: number;
   leaves: Record<string, number>;
   prices: Record<string, number>;
+  costs: Record<string, number>;
 };
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number };
@@ -117,13 +125,15 @@ const CARGO_LABEL: Record<Row['shippingFrom'], string> = { TRENDYOL: 'TY', TREND
 const money = (v: number) => (v > 0 ? `${Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} ₺` : '—');
 const date = (v: string | null) => (v ? new Date(v).toLocaleString('tr-TR') : '—');
 
-type NumKey = Exclude<keyof Settings, 'priceSource' | 'shippingSource' | 'leaves' | 'prices' | 'packs' | 'cargoTable'>;
+type NumKey = Exclude<keyof Settings, 'priceSource' | 'shippingSource' | 'leaves' | 'prices' | 'costs' | 'packs' | 'cargoTable' | 'costBasis'>;
 const COST_FIELDS: Array<[NumKey, string]> = [
   ['stemRefLength', 'Referans gövde boyu (cm)'],
   ['stemRefPrice', 'Referans gövde adet maliyeti (₺)'],
   ['leafEveryCm', 'Gövdede kaç cm\'de 1 yaprak'],
   ['topLeaves', 'Tepede (ikili) yaprak'],
   ['leafCost', 'Yaprak başı maliyet (₺)'],
+];
+const LEAF_EXTRA_FIELDS: Array<[NumKey, string]> = [
   ['laborPerLeaf', 'İşçilik (₺ / yaprak)'],
   ['overheadPerLeaf', 'Genel gider (₺ / yaprak)'],
   ['expensePerLeaf', 'Masraf (₺ / yaprak)'],
@@ -183,6 +193,8 @@ export default function BambooSeriesPage() {
   const [priceSource, setPriceSource] = useState<Settings['priceSource']>('COST');
   const [shippingSource, setShippingSource] = useState<Settings['shippingSource']>('TRENDYOL');
   const [packs, setPacks] = useState<Pack[]>([]);
+  const [costBasis, setCostBasis] = useState<Settings['costBasis']>('PACK');
+  const [costs, setCosts] = useState<Record<string, string>>({});
   const [boxExtraCm, setBoxExtraCm] = useState('5');
   const [shippingCost, setShippingCost] = useState('');
   const [cargoText, setCargoText] = useState('');
@@ -196,18 +208,21 @@ export default function BambooSeriesPage() {
   const [filter, setFilter] = useState<'ALL' | 'OPEN' | 'UPDATE'>('ALL');
 
   const pricing = () => {
-    const out: Record<string, unknown> = { priceSource, shippingSource, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
-    for (const [k] of [...COST_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
+    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
+    for (const [k] of [...COST_FIELDS, ...LEAF_EXTRA_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
+    out.costs = Object.fromEntries(Object.entries(costs).filter(([, v]) => v !== '' && Number(v) > 0));
     return out;
   };
 
   const applySettings = (s: Settings) => {
-    setForm(Object.fromEntries([...COST_FIELDS, ...PRICE_FIELDS].map(([k]) => [k, String(s[k] ?? '')])));
+    setForm(Object.fromEntries([...COST_FIELDS, ...LEAF_EXTRA_FIELDS, ...PRICE_FIELDS].map(([k]) => [k, String(s[k] ?? '')])));
     setPriceSource(s.priceSource ?? 'COST');
     setShippingSource(s.shippingSource ?? 'TRENDYOL');
     setPacks(s.packs ?? []);
+    setCostBasis(s.costBasis ?? 'PACK');
+    setCosts(Object.fromEntries(Object.entries(s.costs ?? {}).map(([k, v]) => [k, String(v)])));
     setBoxExtraCm(String(s.boxExtraCm ?? 5));
     setShippingCost(String(s.shippingCost ?? ''));
     setCargoText(cargoTableText(s.cargoTable ?? {}));
@@ -290,7 +305,7 @@ export default function BambooSeriesPage() {
       </div>
 
       <div className="rounded-md border border-line bg-white p-4">
-        <div className="mb-2 font-semibold">Bambu başı maliyet</div>
+        <div className="mb-2 font-semibold">Malzeme (bambu başı)</div>
         <div className="grid gap-3 md:grid-cols-4">
           {COST_FIELDS.map(([key, label]) => (
             <label key={key} className="text-sm">{label}
@@ -300,22 +315,46 @@ export default function BambooSeriesPage() {
         </div>
         <div className="mt-1 text-xs text-slate-500">
           Gövde referanstan oranla (200 cm 14 ₺ → 100 cm 7 ₺). Yaprak: gövdede her 10 cm&apos;de 1 + tepede 2 → 100 cm = 12.
-          Bambu başı maliyet = gövde + yaprak × (yaprak + işçilik + genel gider + masraf); paket = adet × bambu başı + paket gideri.
+          Paket malzemesi = adet × (gövde + yaprak × yaprak fiyatı); tabloda satır satır elle de yazılabilir.
         </div>
 
-        <div className="mb-2 mt-4 font-semibold">Paketler ve koli</div>
+        <div className="mb-2 mt-4 flex flex-wrap items-center gap-3 font-semibold">
+          İşçilik / genel gider / masraf
+          <select className="field !py-1 w-auto text-sm font-normal" value={costBasis} onChange={(e) => setCostBasis(e.target.value as Settings['costBasis'])}>
+            <option value="PACK">Paket başına sabit tutar</option>
+            <option value="LEAF">Yaprak başına (eski)</option>
+          </select>
+        </div>
+        {costBasis === 'LEAF' && (
+          <div className="mb-2 grid gap-3 md:grid-cols-4">
+            {LEAF_EXTRA_FIELDS.map(([key, label]) => (
+              <label key={key} className="text-sm">{label}
+                <input className="field mt-1" type="number" min={0} value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="text-xs text-slate-500">
+          Paket maliyeti = malzeme + işçilik + genel gider + masraf → üstüne kâr % (dükkan) → kargo (site) → komisyon (e-ticaret).
+        </div>
+
+        <div className="mb-2 mt-4 font-semibold">Paketler, paket giderleri ve koli</div>
         <div className="space-y-2 text-sm">
           {packs.map((p, i) => (
             <div key={i} className="flex flex-wrap items-center gap-2">
               <input className="field w-16 !py-1" type="number" min={1} value={p.count} onChange={(e) => updatePack(i, { count: Number(e.target.value) })} /> adet ·
               koli kesiti <input className="field w-16 !py-1" type="number" min={1} value={p.boxWidthCm} onChange={(e) => updatePack(i, { boxWidthCm: Number(e.target.value) })} /> ×
               <input className="field w-16 !py-1" type="number" min={1} value={p.boxHeightCm} onChange={(e) => updatePack(i, { boxHeightCm: Number(e.target.value) })} /> cm ·
-              paket gideri <input className="field w-20 !py-1" type="number" min={0} value={p.packOverhead} onChange={(e) => updatePack(i, { packOverhead: Number(e.target.value) })} /> ₺
+              {costBasis === 'PACK' && (<>
+                işçilik <input className="field w-20 !py-1" type="number" min={0} value={p.packLabor} onChange={(e) => updatePack(i, { packLabor: Number(e.target.value) })} /> ₺ ·
+                genel gider <input className="field w-20 !py-1" type="number" min={0} value={p.packOverhead} onChange={(e) => updatePack(i, { packOverhead: Number(e.target.value) })} /> ₺ ·
+                masraf <input className="field w-20 !py-1" type="number" min={0} value={p.packExpense} onChange={(e) => updatePack(i, { packExpense: Number(e.target.value) })} /> ₺
+              </>)}
               <button type="button" className="text-xs text-red-600 underline" onClick={() => setPacks((ps) => ps.filter((_, j) => j !== i))}>sil</button>
             </div>
           ))}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setPacks((ps) => [...ps, { count: 3, boxWidthCm: 12, boxHeightCm: 12, packOverhead: 0 }])}>+ paket ekle</button>
+            <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setPacks((ps) => [...ps, { count: 3, boxWidthCm: 12, boxHeightCm: 12, packLabor: 0, packOverhead: 0, packExpense: 0 }])}>+ paket ekle</button>
             <span className="ml-4">Koli boyu = bambu boyu + <input className="field inline w-16 !py-1" type="number" min={0} value={boxExtraCm} onChange={(e) => setBoxExtraCm(e.target.value)} /> cm</span>
             <span className="text-xs text-slate-500">Desi = boy × en × yükseklik ÷ 3000 (10&apos;lu 180 cm: 185 × 20 × 20 ÷ 3000 ≈ 25)</span>
           </div>
@@ -416,7 +455,8 @@ export default function BambooSeriesPage() {
               <thead>
                 <tr className="border-b text-left text-slate-500">
                   <th className="py-2 pr-3">Boy</th><th className="pr-3">Durum</th><th className="pr-3">İlan</th><th className="pr-3">Yaprak</th>
-                  <th className="pr-3">Paket maliyeti</th><th className="pr-3">Desi / kargo</th><th className="pr-3">Dükkan</th><th className="pr-3">Site</th>
+                  <th className="pr-3">Malzeme</th><th className="pr-3">+ Gider</th><th className="pr-3">= Maliyet</th><th className="pr-3">+ Kâr</th>
+                  <th className="pr-3">Desi / kargo</th><th className="pr-3">Dükkan</th><th className="pr-3">Site</th>
                   <th className="pr-3">E-ticaret (maliyetten)</th><th className="pr-3">Bizim</th><th className="pr-3">Piyasa</th>
                   <th className="pr-3">Yeni fiyat</th><th className="pr-3">Adet başı</th><th className="pr-3">Kâr</th><th className="pr-3">Şu an → değişim</th><th>Platformlar</th>
                 </tr>
@@ -432,9 +472,15 @@ export default function BambooSeriesPage() {
                       <td className="pr-3">
                         <input className="field w-16 !py-1" type="number" min={0} placeholder={String(r.leaves)} value={leaves[r.size] ?? ''} onChange={(e) => setLeaves((m) => ({ ...m, [r.size]: e.target.value }))} />
                       </td>
-                      <td className="pr-3 whitespace-nowrap" title={`Bambu başı ${money(r.unitCost)} (gövde ${money(r.stemCost)} + ${r.leaves} yaprak) × ${r.pack}`}>
-                        {money(r.cost)}<div className="text-[10px] text-slate-400">bambu başı {money(r.unitCost)}</div>
+                      <td className="pr-3" title={`Bambu başı ${money(r.unitCost)} (gövde ${money(r.stemCost)} + ${r.leaves} yaprak) × ${r.pack}`}>
+                        <input className="field w-24 !py-1" type="number" min={0} placeholder={String(r.material)} value={costs[r.key] ?? ''} onChange={(e) => setCosts((m) => ({ ...m, [r.key]: e.target.value }))} />
+                        <div className="text-[10px] text-slate-400">{r.materialManual ? 'elle' : `bambu başı ${money(r.unitCost)}`}</div>
                       </td>
+                      <td className="pr-3 whitespace-nowrap text-xs" title={`İşçilik ${money(r.labor)} + genel gider ${money(r.overhead)} + masraf ${money(r.expense)}`}>
+                        {money(r.leafExtra)}<div className="text-[10px] text-slate-400">{money(r.labor)} / {money(r.overhead)} / {money(r.expense)}</div>
+                      </td>
+                      <td className="pr-3 whitespace-nowrap font-semibold">{money(r.cost)}</td>
+                      <td className="pr-3 whitespace-nowrap">{money(r.profit)}<div className="text-[10px] text-slate-400">%{preview.settings.profitMarginPercent}</div></td>
                       <td className="pr-3 whitespace-nowrap">{r.desi} desi<div className="text-[10px] text-slate-500">{money(r.shipping)} ({CARGO_LABEL[r.shippingFrom]})</div></td>
                       <td className="pr-3 whitespace-nowrap">{money(r.shop)}</td>
                       <td className="pr-3 whitespace-nowrap">{money(r.site)}</td>
@@ -462,7 +508,7 @@ export default function BambooSeriesPage() {
             </table>
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Kâr = yeni fiyattan KDV, komisyon ve kargo ayrıldıktan sonra paket maliyetine göre. Yaprak / fiyat kutularına yazıp &quot;Yeniden hesapla&quot;; kalıcı olması için &quot;Ayarları kaydet&quot;.
+            Kâr = yeni fiyattan KDV, komisyon ve kargo ayrıldıktan sonra paket maliyetine göre. Malzeme / yaprak / fiyat kutularına yazıp &quot;Yeniden hesapla&quot;; kalıcı olması için &quot;Ayarları kaydet&quot;.
             %10&apos;dan fazla indirim fiyat koruması nedeniyle gönderimde ayrıca onay isteyecek.
           </div>
         </div>

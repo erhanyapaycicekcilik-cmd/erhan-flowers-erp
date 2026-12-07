@@ -43,7 +43,18 @@ export function classifyBambooName(name: string): { ok: boolean; pack: number; r
   return { ok: true, pack };
 }
 
-export type BambooPack = { count: number; boxWidthCm: number; boxHeightCm: number; packOverhead: number };
+/** Paket: adet, koli kesiti ve paket başına giderler (₺, paket başına; costBasis = PACK iken). */
+export type BambooPack = {
+  count: number;
+  boxWidthCm: number;
+  boxHeightCm: number;
+  packLabor: number; // paket başı işçilik
+  packOverhead: number; // paket başı genel gider
+  packExpense: number; // paket başı masraf (koli, bant, poşet…)
+};
+
+/** PACK = giderler paket başına sabit tutar; LEAF = eski yöntem, yaprak başı işçilik/gider/masraf. */
+export type BambooCostBasis = 'PACK' | 'LEAF';
 
 export type BambooPriceSource = 'AUTO' | 'MARKET' | 'OURS' | 'COST';
 
@@ -56,6 +67,7 @@ export type BambooPricingSettings = {
   laborPerLeaf: number; // yaprak başı işçilik ₺
   overheadPerLeaf: number; // yaprak başı genel gider ₺
   expensePerLeaf: number; // yaprak başı masraf ₺
+  costBasis: BambooCostBasis; // giderler paket başına (varsayılan) mı yaprak başına mı
   packs: BambooPack[]; // açılacak paketler (varsayılan 5'li + 10'lu), koli kesiti ve paket başı gider
   boxExtraCm: number; // koli boyu = bambu boyu + bu (cm)
   commissionPercent: number;
@@ -70,11 +82,12 @@ export type BambooPricingSettings = {
   oursOffsetPercent: number;
   leaves: Record<string, number>; // boy → bambu başı yaprak adedi (elle)
   prices: Record<string, number>; // "paket-boy" (ör. "10-180") → elle e-ticaret fiyatı
+  costs: Record<string, number>; // "paket-boy" → elle paket malzeme maliyeti (gövde + yaprak yerine)
 };
 
 export const DEFAULT_BAMBOO_PACKS: BambooPack[] = [
-  { count: 5, boxWidthCm: 15, boxHeightCm: 15, packOverhead: 0 },
-  { count: 10, boxWidthCm: 20, boxHeightCm: 20, packOverhead: 0 },
+  { count: 5, boxWidthCm: 15, boxHeightCm: 15, packLabor: 10, packOverhead: 10, packExpense: 10 },
+  { count: 10, boxWidthCm: 20, boxHeightCm: 20, packLabor: 20, packOverhead: 15, packExpense: 15 },
 ];
 
 export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
@@ -86,6 +99,7 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   laborPerLeaf: 1,
   overheadPerLeaf: 1,
   expensePerLeaf: 1,
+  costBasis: 'PACK',
   packs: DEFAULT_BAMBOO_PACKS,
   boxExtraCm: 5,
   commissionPercent: 25,
@@ -100,6 +114,7 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   oursOffsetPercent: 0,
   leaves: {},
   prices: {},
+  costs: {},
 };
 
 const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
@@ -124,7 +139,9 @@ function normalizePacks(v: unknown, fallback: BambooPack[]): BambooPack[] {
       count: Math.trunc(Number(p?.count)),
       boxWidthCm: num(p?.boxWidthCm, 20, 1, 200),
       boxHeightCm: num(p?.boxHeightCm, 20, 1, 200),
+      packLabor: num(p?.packLabor, 0),
       packOverhead: num(p?.packOverhead, 0),
+      packExpense: num(p?.packExpense, 0),
     }))
     .filter((p) => p.count >= 1 && p.count <= 100);
   const unique = Array.from(new Map(out.map((p) => [p.count, p])).values()).sort((a, b) => a.count - b.count);
@@ -144,6 +161,7 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     laborPerLeaf: num(b.laborPerLeaf, base.laborPerLeaf ?? d.laborPerLeaf),
     overheadPerLeaf: num(b.overheadPerLeaf, base.overheadPerLeaf ?? d.overheadPerLeaf),
     expensePerLeaf: num(b.expensePerLeaf, base.expensePerLeaf ?? d.expensePerLeaf),
+    costBasis: b.costBasis === 'LEAF' || b.costBasis === 'PACK' ? b.costBasis : base.costBasis ?? d.costBasis,
     packs: normalizePacks(b.packs, base.packs ?? d.packs),
     boxExtraCm: num(b.boxExtraCm, base.boxExtraCm ?? d.boxExtraCm, 0, 100),
     commissionPercent: num(b.commissionPercent, base.commissionPercent ?? d.commissionPercent, 0, 300),
@@ -158,6 +176,7 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     oursOffsetPercent: num(b.oursOffsetPercent, base.oursOffsetPercent ?? d.oursOffsetPercent, -90, 200),
     leaves: 'leaves' in b ? numMap(b.leaves) : base.leaves ?? {},
     prices: 'prices' in b ? numMap(b.prices, /^\d+-\d+$/) : base.prices ?? {},
+    costs: 'costs' in b ? numMap(b.costs, /^\d+-\d+$/) : base.costs ?? {},
   };
 }
 
@@ -261,10 +280,16 @@ export type BambooPriceRow = {
   size: number;
   leaves: number; // bambu başı
   stemCost: number; // bambu başı
-  unitCost: number; // bambu başı: gövde + yaprak + yaprak başı işçilik/gider/masraf
+  unitCost: number; // bambu başı malzeme: gövde + yaprak
   leafTotal: number; // paket: yaprak malzemesi
-  leafExtra: number; // paket: yaprak başı işçilik/gider/masraf
-  cost: number; // paket maliyeti = adet × bambu başı + paket gideri (kargo hariç)
+  material: number; // paket malzeme maliyeti (adet × bambu başı, ya da elle girilen)
+  materialManual: boolean; // malzeme elle girildi
+  labor: number; // paket: işçilik
+  overhead: number; // paket: genel gider
+  expense: number; // paket: masraf
+  leafExtra: number; // paket: işçilik + genel gider + masraf toplamı
+  cost: number; // paket maliyeti = malzeme + işçilik + genel gider + masraf (kargo hariç)
+  profit: number; // dükkan kârı ₺ (maliyet × kâr %)
   desi: number;
   shipping: number;
   shippingFrom: 'TRENDYOL' | 'TRENDYOL_EST' | 'TABLE' | 'MANUAL';
@@ -303,9 +328,14 @@ export function bambooPriceTable(
       const key = `${pack.count}-${size}`;
       const stemCost = stemCostForHeight(size, s);
       const leaves = s.leaves[String(size)] ?? leavesForHeight(size, s);
-      const perLeaf = s.leafCost + s.laborPerLeaf + s.overheadPerLeaf + s.expensePerLeaf;
-      const unitCost = r2(stemCost + leaves * perLeaf);
-      const cost = r2(unitCost * pack.count + pack.packOverhead);
+      const unitCost = r2(stemCost + leaves * s.leafCost);
+      const manualCost = s.costs[key];
+      const material = manualCost > 0 ? manualCost : r2(unitCost * pack.count);
+      const perLeaf = s.costBasis === 'LEAF';
+      const labor = r2(perLeaf ? leaves * pack.count * s.laborPerLeaf : pack.packLabor);
+      const overhead = r2(perLeaf ? leaves * pack.count * s.overheadPerLeaf : pack.packOverhead);
+      const expense = r2(perLeaf ? leaves * pack.count * s.expensePerLeaf : pack.packExpense);
+      const cost = r2(material + labor + overhead + expense);
       const desi = packDesi(size, pack, s.boxExtraCm);
 
       let shipping = s.shippingCost;
@@ -341,8 +371,9 @@ export function bambooPriceTable(
       rows.push({
         key, pack: pack.count, size, leaves, stemCost, unitCost,
         leafTotal: r2(leaves * s.leafCost * pack.count),
-        leafExtra: r2(leaves * (s.laborPerLeaf + s.overheadPerLeaf + s.expensePerLeaf) * pack.count),
-        cost, desi, shipping, shippingFrom, shop: chain.shop, site: chain.site, costPrice: chain.marketplace, floorPrice,
+        material, materialManual: manualCost > 0, labor, overhead, expense,
+        leafExtra: r2(labor + overhead + expense),
+        cost, profit: r2(cost * s.profitMarginPercent / 100), desi, shipping, shippingFrom, shop: chain.shop, site: chain.site, costPrice: chain.marketplace, floorPrice,
         market, ours, source, marketplace, perPiece: r2(marketplace / pack.count), floored, adjusted,
         marginPercent: marginFromPrice(marketplace, cost, { vatPercent: s.vatPercent, commissionPercent: s.commissionPercent, shippingCost: shipping }),
       });
