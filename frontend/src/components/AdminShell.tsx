@@ -98,6 +98,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/staff/photo-archive', label: 'Fotoğraf Arşivi', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/iade-takip', label: 'İadeler (video)', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/iade-takip', label: 'İadeler (tüm platformlar)', icon: ShoppingCart, roles: ['OWNER', 'MANAGER'] },
+      { href: '/paylas', label: 'Video Paylaş (WhatsApp → sipariş)', icon: ShoppingCart, roles: ALL },
       { href: '/sales', label: 'Satış Merkezi', icon: ShoppingCart, roles: OWNER_MANAGER, enabled: process.env.NEXT_PUBLIC_ENABLE_SALES_CENTER === 'true' },
       { href: '/crm', label: 'CRM', icon: Users, roles: OWNER_MANAGER },
       { href: '/musteri-sorulari', label: 'Müşteri Soruları', icon: MessageSquare, roles: OWNER_MANAGER },
