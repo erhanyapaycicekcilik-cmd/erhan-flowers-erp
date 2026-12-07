@@ -1,10 +1,10 @@
-// Tekli bambu (saksısız) boy serisi: 50–250 cm, 5'er cm. Ad çözümleme + maliyetten fiyat tablosu.
+// Tekli bambu (saksısız) boy serisi: 50–250 cm, 10'ar cm (21 boy, her biri ayrı ilan). Ad çözümleme + maliyetten fiyat tablosu.
 // Sadece hesap yapar; veritabanına / pazaryerine dokunmaz.
 import { isPotlessName, priceFromRecipe } from './potless';
 
 export const BAMBOO_SERIES_MIN = 50;
 export const BAMBOO_SERIES_MAX = 250;
-export const BAMBOO_SERIES_STEP = 5;
+export const BAMBOO_SERIES_STEP = 10;
 
 export function bambooSeriesSizes(min = BAMBOO_SERIES_MIN, max = BAMBOO_SERIES_MAX, step = BAMBOO_SERIES_STEP) {
   const out: number[] = [];
@@ -47,9 +47,6 @@ export function stemCostForHeight(height: number, s: Pick<BambooPricingSettings,
   return Math.round(((s.stemRefPrice * height) / Math.max(1, s.stemRefLength)) * 100) / 100;
 }
 
-/** Trendyol grubu: bu boy aralığındaki ilanlar `anchorSize` boyundaki ilanın varyantı olur. */
-export type BambooGroupRule = { from: number; to: number; anchorSize: number };
-
 export type BambooPricingSettings = {
   stemRefLength: number; // referans gövde boyu (cm), varsayılan 200
   stemRefPrice: number; // referans gövdenin adet maliyeti (₺)
@@ -63,13 +60,7 @@ export type BambooPricingSettings = {
   shippingCost: number;
   leaves: Record<string, number>; // boy → yaprak adedi (elle değiştirilen)
   prices: Record<string, number>; // boy → elle pazaryeri fiyatı
-  groups: BambooGroupRule[];
 };
-
-export const DEFAULT_BAMBOO_GROUPS: BambooGroupRule[] = [
-  { from: 100, to: 145, anchorSize: 100 },
-  { from: 150, to: 200, anchorSize: 150 },
-];
 
 export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   stemRefLength: 200,
@@ -84,7 +75,6 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   shippingCost: 0,
   leaves: {},
   prices: {},
-  groups: DEFAULT_BAMBOO_GROUPS,
 };
 
 const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
@@ -99,13 +89,6 @@ const numMap = (v: unknown) => {
     if (key > 0 && String(x ?? '').trim() !== '' && Number.isFinite(n) && n >= 0) out[String(key)] = Math.round(n * 100) / 100;
   }
   return out;
-};
-const groupList = (v: unknown, fallback: BambooGroupRule[]) => {
-  if (!Array.isArray(v)) return fallback;
-  return v
-    .map((g: any) => ({ from: Math.trunc(Number(g?.from)), to: Math.trunc(Number(g?.to)), anchorSize: Math.trunc(Number(g?.anchorSize)) }))
-    .filter((g) => g.from > 0 && g.to >= g.from && g.anchorSize >= g.from && g.anchorSize <= g.to)
-    .sort((a, b) => a.from - b.from);
 };
 
 export function normalizeBambooPricing(input: unknown, base: BambooPricingSettings = DEFAULT_BAMBOO_PRICING): BambooPricingSettings {
@@ -123,12 +106,7 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     shippingCost: num(b.shippingCost, base.shippingCost ?? 0),
     leaves: 'leaves' in b ? numMap(b.leaves) : base.leaves ?? {},
     prices: 'prices' in b ? numMap(b.prices) : base.prices ?? {},
-    groups: 'groups' in b ? groupList(b.groups, base.groups ?? DEFAULT_BAMBOO_GROUPS) : base.groups ?? DEFAULT_BAMBOO_GROUPS,
   };
-}
-
-export function groupForSize(size: number, groups: BambooGroupRule[]) {
-  return groups.find((g) => size >= g.from && size <= g.to) ?? null;
 }
 
 export type BambooPriceRow = {
@@ -169,7 +147,7 @@ export function bambooPriceTable(sizes: number[], s: BambooPricingSettings): Bam
   return rows;
 }
 
-/** Grup ana ilanı kuralı: en çok favori, eşitse en çok değerlendirme (tavsiye), sonra satış. */
+/** Görsel şablonu sırası: en çok favori, eşitse en çok değerlendirme (tavsiye), sonra satış. */
 export function compareAnchor(a: { favorites: number; ratings: number; sold: number }, b: { favorites: number; ratings: number; sold: number }) {
   return b.favorites - a.favorites || b.ratings - a.ratings || b.sold - a.sold;
 }

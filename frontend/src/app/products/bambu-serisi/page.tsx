@@ -39,11 +39,7 @@ type Row = {
   state: 'MISSING' | 'EXISTS' | 'DUPLICATE';
   listings: Listing[];
   changePercent: number | null;
-  group: { from: number; to: number; anchorSize: number; isAnchor: boolean; anchorVariantId: number | null; anchorModelCode: string | null } | null;
 };
-
-type GroupRule = { from: number; to: number; anchorSize: number };
-type Group = GroupRule & { anchor: Listing | null; candidates: Listing[]; sizes: number[]; missingSizes: number[] };
 
 type Settings = {
   stemRefLength: number;
@@ -58,7 +54,6 @@ type Settings = {
   shippingCost: number;
   leaves: Record<string, number>;
   prices: Record<string, number>;
-  groups: GroupRule[];
 };
 
 type Preview = {
@@ -66,14 +61,13 @@ type Preview = {
   settings: Settings;
   summary: {
     sizes: number; exists: number; missing: number; duplicate: number; listings: number; offGrid: number; unparsed: number;
-    priceDropOver10: number; costMissing: boolean; statsOldest: string | null; statsMissing: number; ungroupedSizes: number[];
+    priceDropOver10: number; costMissing: boolean; statsOldest: string | null; statsMissing: number;
   };
   rows: Row[];
   offGrid: Listing[];
   unparsed: Listing[];
   excluded: Array<{ variantId: number; productName: string; modelCode: string | null; reason: string }>;
   templates: Listing[];
-  groups: Group[];
 };
 
 const PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'];
@@ -125,7 +119,6 @@ export default function BambooSeriesPage() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState<'' | 'preview' | 'save'>('');
   const [message, setMessage] = useState('');
-  const [groups, setGroups] = useState<GroupRule[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'MISSING' | 'EXISTS' | 'DUPLICATE'>('ALL');
 
   const pricing = () => {
@@ -133,7 +126,6 @@ export default function BambooSeriesPage() {
     for (const [k] of FIELDS) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
-    out.groups = groups;
     return out;
   };
 
@@ -141,7 +133,6 @@ export default function BambooSeriesPage() {
     setForm(Object.fromEntries(FIELDS.map(([k]) => [k, String(s[k] ?? '')])));
     setLeaves(Object.fromEntries(Object.entries(s.leaves ?? {}).map(([k, v]) => [Number(k), String(v)])));
     setPrices(Object.fromEntries(Object.entries(s.prices ?? {}).map(([k, v]) => [Number(k), String(v)])));
-    setGroups(s.groups ?? []);
   };
 
   async function load(body?: Record<string, unknown>) {
@@ -184,7 +175,7 @@ export default function BambooSeriesPage() {
       <div className="mb-4">
         <h2 className="flex items-center gap-2 text-lg font-bold"><Ruler size={20} /> Tekli Bambu (Saksısız) — 50–250 cm Boy Serisi</h2>
         <p className="text-sm text-slate-500">
-          <b>1. adım — sadece okuma.</b> Erhan Flowers&apos;taki tekli saksısız bambu ilanlarını 50, 55 … 250 cm (41 boy) ile eşleştirir;
+          <b>1. adım — sadece okuma.</b> Erhan Flowers&apos;taki tekli saksısız bambu ilanlarını 50, 60 … 250 cm (21 boy, her boy ayrı ilan) ile eşleştirir;
           eksik boyları, aynı boyda birden fazla ilanı ve maliyetten hesaplanan yeni fiyatı gösterir. Bu ekran ilan açmaz, fiyat göndermez.
           Fiyat = maliyet × (1 + kâr) × (1 + KDV) + kargo, × 1,35, sonu …9. Büyük boy küçük boydan ucuz olamaz.
         </p>
@@ -202,18 +193,6 @@ export default function BambooSeriesPage() {
         <div className="text-xs text-slate-500 md:col-span-4">
           Gövde maliyeti referans gövdeden oranla: ör. 200 cm gövde 14 ₺ ise 160 cm = 14 × 160/200 = 11,20 ₺. Yaprak kademeli artar
           (50 cm&apos;deki adet + her X cm&apos;de Y yaprak); tabloda boy başına değiştirilebilir.
-        </div>
-        <div className="text-sm md:col-span-4">
-          <div className="font-semibold">Trendyol grupları — aralıktaki boylar, o boydaki en çok favori + tavsiye alan ilana varyant olarak eklenir</div>
-          {groups.map((g, i) => (
-            <div key={i} className="mt-1 flex flex-wrap items-center gap-2">
-              <input className="field w-20 !py-1" type="number" value={g.from} onChange={(e) => setGroups((gs) => gs.map((x, j) => (j === i ? { ...x, from: Number(e.target.value) } : x)))} />–
-              <input className="field w-20 !py-1" type="number" value={g.to} onChange={(e) => setGroups((gs) => gs.map((x, j) => (j === i ? { ...x, to: Number(e.target.value) } : x)))} /> cm →
-              <input className="field w-20 !py-1" type="number" value={g.anchorSize} onChange={(e) => setGroups((gs) => gs.map((x, j) => (j === i ? { ...x, anchorSize: Number(e.target.value) } : x)))} /> cm ilanına
-              <button type="button" className="text-xs text-red-600 underline" onClick={() => setGroups((gs) => gs.filter((_, j) => j !== i))}>sil</button>
-            </div>
-          ))}
-          <button type="button" className="mt-1 text-xs text-emerald-700 underline" onClick={() => setGroups((gs) => [...gs, { from: 50, to: 95, anchorSize: 50 }])}>+ grup ekle</button>
         </div>
         <div className="flex flex-wrap gap-2 md:col-span-4">
           <button type="button" className="btn btn-secondary" onClick={() => load(pricing())} disabled={busy !== ''}>
@@ -233,7 +212,7 @@ export default function BambooSeriesPage() {
           <button type="button" onClick={() => setFilter('EXISTS')} className={`rounded-md border p-3 text-left ${filter === 'EXISTS' ? 'border-emerald-500' : 'border-line'} bg-white`}><div className="text-xs text-slate-500">Var</div><div className="text-xl font-bold text-emerald-700">{s.exists}</div></button>
           <button type="button" onClick={() => setFilter('MISSING')} className={`rounded-md border p-3 text-left ${filter === 'MISSING' ? 'border-emerald-500' : 'border-line'} bg-white`}><div className="text-xs text-slate-500">Eksik (açılacak)</div><div className="text-xl font-bold text-amber-600">{s.missing}</div></button>
           <button type="button" onClick={() => setFilter('DUPLICATE')} className={`rounded-md border p-3 text-left ${filter === 'DUPLICATE' ? 'border-emerald-500' : 'border-line'} bg-white`}><div className="text-xs text-slate-500">Aynı boyda 2+ ilan</div><div className="text-xl font-bold text-red-600">{s.duplicate}</div></button>
-          <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">5&apos;in katı olmayan / boysuz</div><div className="text-xl font-bold">{s.offGrid} / {s.unparsed}</div></div>
+          <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">Seri dışı boy / boysuz</div><div className="text-xl font-bold">{s.offGrid} / {s.unparsed}</div></div>
           <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">%10+ fiyat düşüşü</div><div className="text-xl font-bold text-red-600">{s.priceDropOver10}</div></div>
         </div>
       )}
@@ -246,34 +225,10 @@ export default function BambooSeriesPage() {
         </div>
       )}
 
-      {preview && preview.groups.length > 0 && (
-        <div className="mt-4 rounded-md border border-line bg-white p-4">
-          <div className="mb-1 font-bold">Trendyol grupları</div>
-          <div className="mb-2 text-xs text-slate-500">Kural: o boydaki ilanlardan en çok favori, eşitse en çok değerlendirme (tavsiye) alan ilan grubun ana ilanıdır.</div>
-          {preview.groups.map((g) => (
-            <div key={`${g.from}-${g.to}`} className="mb-3 border-b pb-2 text-sm">
-              <div className="font-semibold">{g.from}–{g.to} cm → {g.anchorSize} cm ilanı</div>
-              {g.anchor ? (
-                <div className="mt-1 flex flex-wrap items-start gap-4">
-                  <ListingCell l={g.anchor} />
-                  <span>{g.anchor.favorites} favori · {g.anchor.ratings} değerlendirme · {g.anchor.sold} satış · {g.anchor.imageCount} görsel</span>
-                  {g.anchor.trendyolProductUrl && <a className="text-emerald-700 underline" href={g.anchor.trendyolProductUrl} target="_blank" rel="noreferrer">Trendyol&apos;da aç</a>}
-                </div>
-              ) : <div className="text-red-600">{g.anchorSize} cm tekli bambu ilanı bulunamadı — ana ilan yok.</div>}
-              {g.candidates.length > 1 && <div className="mt-1 text-xs text-slate-500">Diğer {g.anchorSize} cm ilanlar: {g.candidates.slice(1).map((c) => `${c.modelCode || c.barcode} (${c.favorites} fav.)`).join(', ')}</div>}
-              <div className="mt-1 text-xs">Eksik boylar ({g.missingSizes.length}): {g.missingSizes.join(', ') || '—'}</div>
-            </div>
-          ))}
-          {preview.summary.ungroupedSizes.length > 0 && (
-            <div className="text-xs text-amber-700">Gruba girmeyen boylar (ayrı ilan açılır): {preview.summary.ungroupedSizes.join(', ')}</div>
-          )}
-        </div>
-      )}
-
       {preview && preview.templates.length > 0 && (
         <div className="mt-4 rounded-md border border-line bg-white p-4">
           <div className="mb-1 font-bold">En çok favorili tekli bambu ilanları</div>
-          <div className="mb-2 text-xs text-slate-500">Sıra: favori → değerlendirme → satış (son {preview.days} gün). Yeni boylar grubunun ana ilanının görselleriyle açılacak.</div>
+          <div className="mb-2 text-xs text-slate-500">Sıra: favori → değerlendirme → satış (son {preview.days} gün). Eksik boylar en üstteki ilanın görselleriyle (+ her boya ölçülü kapak) açılacak.</div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b text-left text-slate-500"><th className="py-2 pr-3">İlan</th><th className="pr-3">Boy</th><th className="pr-3">Satış</th><th className="pr-3">Favori</th><th className="pr-3">Yorum</th><th className="pr-3">Görsel</th><th>Trendyol</th></tr></thead>
@@ -302,7 +257,7 @@ export default function BambooSeriesPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-left text-slate-500">
-                  <th className="py-2 pr-3">Boy</th><th className="pr-3">Durum</th><th className="pr-3">Trendyol grubu</th><th className="pr-3">Mevcut ilan</th><th className="pr-3">Şu an (TY / HB / N11)</th>
+                  <th className="py-2 pr-3">Boy</th><th className="pr-3">Durum</th><th className="pr-3">Mevcut ilan</th><th className="pr-3">Şu an (TY / HB / N11)</th>
                   <th className="pr-3">Yaprak</th><th className="pr-3">Maliyet</th><th className="pr-3">Önerilen fiyat</th><th className="pr-3">Değişim</th>
                   <th className="pr-3">Satış / Fav.</th><th>Platformlar</th>
                 </tr>
@@ -317,11 +272,6 @@ export default function BambooSeriesPage() {
                         {r.state === 'MISSING' && <span className="text-amber-600">Eksik</span>}
                         {r.state === 'EXISTS' && <span className="text-emerald-600">Var</span>}
                         {r.state === 'DUPLICATE' && <span className="text-red-600">{r.listings.length} ilan</span>}
-                      </td>
-                      <td className="pr-3 whitespace-nowrap text-xs">
-                        {!r.group ? <span className="text-slate-400">ayrı ilan</span>
-                          : r.group.isAnchor ? <span className="font-semibold">ana ilan ({r.group.anchorSize})</span>
-                          : <span>{r.group.anchorSize} cm → {r.group.anchorModelCode ?? <span className="text-red-600">ana ilan yok</span>}</span>}
                       </td>
                       <td className="pr-3">{r.listings.length ? r.listings.map((l) => <ListingCell key={l.variantId} l={l} />) : '—'}</td>
                       <td className="pr-3 whitespace-nowrap">{main ? `${money(main.trendyolSalePrice)} / ${money(main.hepsiburadaSalePrice)} / ${money(main.n11SalePrice)}` : '—'}</td>
@@ -353,7 +303,7 @@ export default function BambooSeriesPage() {
       {preview && (preview.offGrid.length > 0 || preview.unparsed.length > 0) && (
         <div className="mt-4 rounded-md border border-line bg-white p-4">
           <div className="mb-2 font-bold">Serinin dışında kalan tekli bambu ilanları</div>
-          <div className="mb-2 text-xs text-slate-500">5&apos;in katı olmayan boylar (ör. 72 cm) veya adında boy okunamayanlar. Bu adımda dokunulmuyor.</div>
+          <div className="mb-2 text-xs text-slate-500">10&apos;un katı olmayan boylar (ör. 75 cm) veya adında boy okunamayanlar. Bu adımda dokunulmuyor.</div>
           <table className="w-full text-sm">
             <tbody>
               {[...preview.offGrid, ...preview.unparsed].map((l) => (

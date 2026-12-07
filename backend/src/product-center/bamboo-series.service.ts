@@ -8,7 +8,6 @@ import {
   bambooSeriesSizes,
   classifyBambooName,
   compareAnchor,
-  groupForSize,
   normalizeBambooPricing,
   parseSizeCm,
 } from '../common/bamboo-series';
@@ -36,8 +35,8 @@ type Listing = {
   recipeCost: number | null;
 };
 
-// Tekli bambu (saksısız) 50–250 cm boy serisi — 1. adım: SADECE OKUMA.
-// Erhan Flowers ilanlarını tarar, 41 boyla eşleştirir, maliyetten fiyat önizlemesi ve şablon (en çok satan) önerisi verir.
+// Tekli bambu (saksısız) 50–250 cm boy serisi (10'ar cm, her boy ayrı ilan) — 1. adım: SADECE OKUMA.
+// Erhan Flowers ilanlarını tarar, 21 boyla eşleştirir, maliyetten fiyat önizlemesi ve görsel şablonu (en çok favorili) önerisi verir.
 // Hiçbir ilanı açmaz / fiyat göndermez; sadece fiyat ayarları app_settings'e kaydedilebilir.
 @Injectable()
 export class BambooSeriesService {
@@ -145,32 +144,14 @@ export class BambooSeriesService {
     const rows = priceRows.map((p) => {
       const found = (bySize.get(p.size) ?? []).sort(compareAnchor);
       const current = found[0]?.trendyolSalePrice ?? 0;
-      const rule = groupForSize(p.size, settings.groups);
-      const anchor = rule ? (bySize.get(rule.anchorSize) ?? []).slice().sort(compareAnchor)[0] ?? null : null;
       return {
         ...p,
-        group: rule
-          ? { from: rule.from, to: rule.to, anchorSize: rule.anchorSize, isAnchor: rule.anchorSize === p.size, anchorVariantId: anchor?.variantId ?? null, anchorModelCode: anchor?.modelCode ?? null }
-          : null,
         state: found.length === 0 ? 'MISSING' : found.length > 1 ? 'DUPLICATE' : 'EXISTS',
         listings: found,
         changePercent: current > 0 && p.marketplace > 0 ? Math.round(((p.marketplace - current) / current) * 1000) / 10 : null,
       };
     });
 
-    // Her grubun ana ilanı: o boydaki ilanlardan en çok favori + tavsiye (değerlendirme) alan
-    const groups = settings.groups.map((g) => {
-      const candidates = (bySize.get(g.anchorSize) ?? []).slice().sort(compareAnchor);
-      const members = sizes.filter((size) => size >= g.from && size <= g.to);
-      return {
-        ...g,
-        anchor: candidates[0] ?? null,
-        candidates,
-        sizes: members,
-        missingSizes: members.filter((size) => !(bySize.get(size)?.length)),
-      };
-    });
-    const ungroupedSizes = sizes.filter((size) => !groupForSize(size, settings.groups));
     const templates = [...listings].sort(compareAnchor).slice(0, 8);
     const synced = listings.map((l) => l.statsSyncedAt).filter((d): d is Date => Boolean(d)).sort((a, b) => a.getTime() - b.getTime());
 
@@ -187,7 +168,6 @@ export class BambooSeriesService {
         unparsed: unparsed.length,
         priceDropOver10: rows.filter((r) => r.changePercent != null && r.changePercent < -10).length,
         costMissing: settings.stemRefPrice <= 0,
-        ungroupedSizes,
         statsOldest: synced[0] ?? null,
         statsMissing: listings.filter((l) => !l.statsSyncedAt).length,
       },
@@ -196,7 +176,6 @@ export class BambooSeriesService {
       unparsed,
       excluded,
       templates,
-      groups,
     };
   }
 
