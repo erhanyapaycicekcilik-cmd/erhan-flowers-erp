@@ -37,6 +37,12 @@ export class ReturnsController {
     return this.svc.saveWhatsappSettings(body)
   }
 
+  /** Sipariş hazırlanırken çekilen kanıt fotoğraf/videoları: ?orderId= (iade siparişi) veya ?q= (arama) */
+  @Get('preparation-proof')
+  preparationProof(@Query('orderId') orderId?: string, @Query('q') q?: string) {
+    return this.svc.preparationProof({ orderId: orderId ? Number(orderId) : undefined, q })
+  }
+
   @Get('reports/:file')
   async downloadReport(@Param('file') file: string, @Res() res: Response) {
     const p = this.svc.reportPath(file)

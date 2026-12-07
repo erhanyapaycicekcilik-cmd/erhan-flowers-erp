@@ -8,6 +8,8 @@ import { randomBytes } from 'crypto'
 import { buildDamageReportPdf, DAMAGE_TYPES, videoFrame } from './damage-report'
 import { maskWhatsapp, readReturnWhatsapp, ReturnWhatsappSettings, saveReturnWhatsapp, sendReturnReportWhatsapp } from './return-whatsapp'
 
+type SaleItemRow = { name: string; barcode: string | null; qty: number; price: number; image: string | null }
+
 const RETURN_PROCESS = ['WAITING', 'REJECT_REQUESTED', 'REJECTED', 'ACCEPTED', 'CANCELLED', 'CLOSED']
 
 @Injectable()
@@ -79,6 +81,7 @@ export class ReturnsService {
       }),
       this.prisma.marketplaceOrder.count({ where }),
     ])
+    await this.fillFromSales(items)
     await this.fillItemImages(items)
     return { items, total, page, limit }
   }
@@ -115,7 +118,116 @@ export class ReturnsService {
   }
 
   async getReturn(id: number) {
-    return this.prisma.marketplaceOrder.findUniqueOrThrow({ where: { id }, include: this.include })
+    const o = await this.prisma.marketplaceOrder.findUniqueOrThrow({ where: { id }, include: this.include })
+    await this.fillFromSales([o])
+    await this.fillItemImages([o])
+    return o
+  }
+
+  /** Sipariş için ERP'deki eşleşme anahtarları (platform sipariş no / paket no; Flora öneki ve CLAIM_ kayıtları ayıklanır) */
+  private orderKeys(o: { orderNumber: string; externalOrderId: string }) {
+    const ext = o.externalOrderId.replace(/^FLORA_/, '')
+    return Array.from(new Set([o.orderNumber, ext.startsWith('CLAIM_') ? '' : ext, `FLORA_${o.orderNumber}`].filter(Boolean)))
+  }
+
+  /** Satış kaydındaki kalemler (ad, barkod, adet, fiyat, görsel) — anahtar → kalemler */
+  private async saleItemsByKeys(keys: string[]) {
+    if (!keys.length) return new Map<string, SaleItemRow[]>()
+    const rows = await this.prisma.$queryRaw<Array<SaleItemRow & { keys: string[] }>>`
+      SELECT ARRAY[rs.platform_order_number, rs.external_order_id, rs.sale_number] AS keys,
+             rsi.product_name_snapshot AS name, rsi.barcode, rsi.quantity::float AS qty, rsi.unit_price::float AS price,
+             COALESCE(NULLIF(rsi.external_image_url, ''), NULLIF(sc.image_path, ''),
+               (SELECT img->>'url' FROM trendyol_product_variants v,
+                  jsonb_array_elements(CASE WHEN jsonb_typeof(v.images) = 'array' THEN v.images ELSE '[]'::jsonb END) img
+                WHERE v.id = rsi.variant_id AND COALESCE(img->>'url', '') <> '' LIMIT 1)) AS image
+      FROM retail_sales rs
+      JOIN retail_sale_items rsi ON rsi.sale_id = rs.id
+      LEFT JOIN stock_cards sc ON sc.id = rsi.stock_card_id
+      WHERE rs.platform_order_number = ANY(${keys}) OR rs.external_order_id = ANY(${keys})
+    `.catch(() => [] as Array<SaleItemRow & { keys: string[] }>)
+    const map = new Map<string, SaleItemRow[]>()
+    for (const r of rows) for (const k of r.keys) if (k) map.set(k, [...(map.get(k) ?? []), r])
+    return map
+  }
+
+  /**
+   * İade kaydında ürün adı/görseli yoksa (ör. HB talebi "Hepsiburada ürünü", ₺0) satıştaki kalemle doldur:
+   * önce aynı siparişin pazaryeri kaydı, yoksa ERP satış kaydı (personel ekranı).
+   */
+  private async fillFromSales(orders: Array<{ id: number; orderNumber: string; externalOrderId: string; platform: string; totalAmount: unknown; items: Array<Record<string, any>> }>) {
+    const weak = (i: Record<string, any>) => !i.productImageUrl || !i.barcode || /ürünü$/i.test(String(i.productName ?? '')) || Number(i.unitPrice ?? 0) === 0
+    const need = orders.filter((o) => !o.items.length || o.items.some(weak))
+    if (!need.length) return
+    // 1) Aynı siparişin asıl pazaryeri kaydı (iade talebi ayrı kayıt açtıysa)
+    const nums = Array.from(new Set(need.map((o) => o.orderNumber)))
+    const originals = await this.prisma.marketplaceOrder.findMany({
+      where: { orderNumber: { in: nums }, NOT: { externalOrderId: { contains: 'CLAIM_' } } },
+      include: { items: true },
+    })
+    const sales = await this.saleItemsByKeys(Array.from(new Set(need.flatMap((o) => this.orderKeys(o)))))
+    for (const o of need) {
+      const orig = originals.find((x) => x.id !== o.id && x.orderNumber === o.orderNumber && x.platform === o.platform && x.items.length)
+      const saleItems = this.orderKeys(o).map((k) => sales.get(k)).find((x) => x?.length) ?? []
+      const src: Array<{ name: string; barcode: string | null; qty: number; price: number; image: string | null }> = orig
+        ? orig.items.map((i) => ({ name: i.productName ?? '', barcode: i.barcode, qty: Number(i.quantity ?? 1), price: Number(i.unitPrice ?? 0), image: i.productImageUrl }))
+        : saleItems.map((i) => ({ name: i.name, barcode: i.barcode, qty: i.qty, price: i.price, image: i.image }))
+      if (!src.length) continue
+      if (!o.items.length) {
+        o.items = src.map((x, idx) => ({ id: -(o.id * 100 + idx), productName: x.name, barcode: x.barcode, sku: null, quantity: x.qty, unitPrice: x.price, productImageUrl: x.image, stockCard: null }))
+      } else {
+        o.items.forEach((it, idx) => {
+          const m = src.find((x) => it.barcode && x.barcode === it.barcode) ?? (src.length === o.items.length ? src[idx] : src.length === 1 ? src[0] : null)
+          if (!m) return
+          if (/ürünü$/i.test(String(it.productName ?? '')) || !it.productName) it.productName = m.name
+          if (!it.barcode) it.barcode = m.barcode
+          if (!it.productImageUrl && m.image) it.productImageUrl = m.image
+          if (!Number(it.unitPrice ?? 0) && m.price) { it.unitPrice = m.price; it.totalPrice = m.price * Number(it.quantity ?? 1) }
+        })
+      }
+      if (!Number(o.totalAmount ?? 0)) o.totalAmount = src.reduce((sum, x) => sum + x.price * x.qty, 0) as never
+    }
+  }
+
+  /**
+   * Sipariş hazırlanırken personel ekranında çekilen kanıt fotoğraf/videoları (ürün doğru gitti mi?).
+   * orderId verilirse o siparişin satış kaydı; q verilirse sipariş no / müşteri / barkod / ürün adı araması.
+   */
+  async preparationProof(params: { orderId?: number; q?: string }) {
+    let keys: string[] = []
+    if (params.orderId) {
+      const o = await this.prisma.marketplaceOrder.findUniqueOrThrow({ where: { id: params.orderId }, select: { orderNumber: true, externalOrderId: true } })
+      keys = this.orderKeys(o)
+    }
+    const term = (params.q ?? '').trim()
+    if (!keys.length && term.length < 2) return []
+    const like = `%${term}%`
+    const where = keys.length
+      ? Prisma.sql`(rs.platform_order_number = ANY(${keys}) OR rs.external_order_id = ANY(${keys}))`
+      : Prisma.sql`(rs.sale_number ILIKE ${like} OR rs.platform_order_number ILIKE ${like} OR rs.external_order_id ILIKE ${like} OR rc.display_name ILIKE ${like}
+          OR EXISTS (SELECT 1 FROM retail_sale_items i WHERE i.sale_id = rs.id AND (i.barcode ILIKE ${like} OR i.product_name_snapshot ILIKE ${like})))
+          AND EXISTS (SELECT 1 FROM retail_sale_proof_photos p WHERE p.sale_id = rs.id)`
+    const sales = await this.prisma.$queryRaw<Array<{ id: number; saleNumber: string; platformOrderNumber: string | null; channel: string; customerName: string | null; createdAt: Date; status: string }>>`
+      SELECT rs.id, rs.sale_number AS "saleNumber", rs.platform_order_number AS "platformOrderNumber", rs.channel::text AS channel,
+             rc.display_name AS "customerName", rs.created_at AS "createdAt", rs.status::text AS status
+      FROM retail_sales rs
+      LEFT JOIN retail_customers rc ON rc.id = rs.customer_id
+      WHERE ${where}
+      ORDER BY rs.created_at DESC
+      LIMIT 20
+    `
+    if (!sales.length) return []
+    const ids = sales.map((x) => x.id)
+    const [photos, items] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ id: number; saleId: number; imagePath: string; thumbnailPath: string | null; photoType: string; takenAt: Date; expiresAt: Date }>>`
+        SELECT id, sale_id AS "saleId", image_path AS "imagePath", thumbnail_path AS "thumbnailPath", photo_type AS "photoType", taken_at AS "takenAt", expires_at AS "expiresAt"
+        FROM retail_sale_proof_photos WHERE sale_id = ANY(${ids}) ORDER BY taken_at ASC`,
+      this.saleItemsByKeys(sales.flatMap((x) => [x.saleNumber, x.platformOrderNumber ?? ''].filter(Boolean))),
+    ])
+    return sales.map((x) => ({
+      ...x,
+      items: items.get(x.saleNumber) ?? (x.platformOrderNumber ? items.get(x.platformOrderNumber) : undefined) ?? [],
+      photos: photos.filter((p) => p.saleId === x.id),
+    }))
   }
 
   /** İade süreci durumu (null = süreçten çıkar) */
