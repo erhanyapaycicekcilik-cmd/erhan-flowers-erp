@@ -773,7 +773,7 @@ export class SalesService {
     return result;
   }
 
-  async saveProofPhotoAndMarkReady(id: number, file: { filename: string; path?: string }, userId: number, photoType = 'BARCODE') {
+  async saveProofPhotoAndMarkReady(id: number, file: { filename: string; path?: string }, userId: number, photoType = 'BARCODE', opts: { keepStatus?: boolean } = {}) {
     const exists = await this.prisma.$queryRaw<{ status: string }[]>`
       SELECT status FROM retail_sales WHERE id = ${id}
     `;
@@ -785,7 +785,8 @@ export class SalesService {
     await this.insertProofMedia(file, userId, safeType, { saleId: id });
 
     // Retail sale statüsünü READY yap
-    const alreadyReady = exists[0].status === 'READY' || exists[0].status === 'COMPLETED';
+    // keepStatus: WhatsApp'tan sonradan paylaşılan video — kargoya verilmiş siparişi "Hazır"a geri almasın
+    const alreadyReady = opts.keepStatus || exists[0].status === 'READY' || exists[0].status === 'COMPLETED';
     if (!alreadyReady) {
       // updateStatus READY olunca stoğu da düşer (deductSaleStockOnReady)
       await this.updateStatus(id, { status: 'READY', note: 'Ürün hazırlandı — fotoğraf yüklendi.' }, userId);
@@ -794,7 +795,7 @@ export class SalesService {
   }
 
   /** Web sitesi siparişi (web_orders) için kanıt videosu/fotoğrafı — retail_sales ile karışmaz. */
-  async saveWebOrderProofAndMarkReady(webOrderId: number, file: { filename: string; path?: string }, userId: number, photoType = 'PACKAGE') {
+  async saveWebOrderProofAndMarkReady(webOrderId: number, file: { filename: string; path?: string }, userId: number, photoType = 'PACKAGE', opts: { keepStatus?: boolean } = {}) {
     const rows = await this.prisma.$queryRaw<{ status: string }[]>`
       SELECT status::text AS status FROM web_orders WHERE id = ${webOrderId}
     `;
@@ -804,6 +805,7 @@ export class SalesService {
     }
     const safeType = ['BARCODE', 'PACKAGE'].includes(photoType) ? photoType : 'PACKAGE';
     await this.insertProofMedia(file, userId, safeType, { webOrderId });
+    if (opts.keepStatus) return { uploaded: true, photoType: safeType, readyTriggered: false };
     const readyTriggered = ['PENDING', 'CONFIRMED', 'PREPARING'].includes(rows[0].status);
     if (readyTriggered) {
       await this.prisma.$executeRaw`
@@ -1799,6 +1801,44 @@ export class SalesService {
 
   private quantityText(value: number) {
     return (Math.round(value * 1000) / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 3 });
+  }
+
+  /**
+   * Telefondan "Paylaş → ERP" ile gelen video/fotoğraf için sipariş arama (son 120 gün):
+   * satışlar (dükkan/telefon/pazaryeri, personel ekranındakiler) + web siparişleri.
+   */
+  async shareTargetSearch(q: string) {
+    const term = String(q ?? '').trim();
+    if (term.length < 2) return [];
+    const like = `%${term}%`;
+    const digits = term.replace(/\D/g, '');
+    const phoneLike = digits.length >= 4 ? `%${digits.slice(-10)}%` : '__no_phone__';
+    const since = new Date(Date.now() - 120 * 86400000);
+    return this.prisma.$queryRaw<Array<Record<string, unknown>>>`
+      SELECT * FROM (
+        SELECT 'sale' AS kind, rs.id, rs.sale_number AS number, rs.platform_order_number AS "platformOrderNumber",
+               rs.channel::text AS channel, rs.status::text AS status, COALESCE(rs.order_date, rs.created_at) AS date,
+               rc.display_name AS "customerName",
+               (SELECT STRING_AGG(i.product_name_snapshot, ', ') FROM retail_sale_items i WHERE i.sale_id = rs.id) AS products,
+               (SELECT COUNT(*)::int FROM retail_sale_proof_photos p WHERE p.sale_id = rs.id) AS "proofCount"
+        FROM retail_sales rs
+        LEFT JOIN retail_customers rc ON rc.id = rs.customer_id
+        WHERE rs.created_at >= ${since} AND rs.status::text <> 'DRAFT'
+          AND (rs.sale_number ILIKE ${like} OR rs.platform_order_number ILIKE ${like} OR rs.external_order_id ILIKE ${like}
+               OR rc.display_name ILIKE ${like} OR regexp_replace(COALESCE(rc.phone, ''), '\D', '', 'g') LIKE ${phoneLike}
+               OR EXISTS (SELECT 1 FROM retail_sale_items i WHERE i.sale_id = rs.id AND (i.barcode ILIKE ${like} OR i.product_name_snapshot ILIKE ${like})))
+        UNION ALL
+        SELECT 'web', wo.id, wo.order_number, NULL, 'WEBSITE', wo.status::text, wo.created_at, wo.customer_name,
+               (SELECT STRING_AGG(i.product_name, ', ') FROM web_order_items i WHERE i.order_id = wo.id),
+               (SELECT COUNT(*)::int FROM retail_sale_proof_photos p WHERE p.web_order_id = wo.id)
+        FROM web_orders wo
+        WHERE wo.created_at >= ${since}
+          AND (wo.order_number ILIKE ${like} OR wo.customer_name ILIKE ${like} OR regexp_replace(wo.customer_phone, '\D', '', 'g') LIKE ${phoneLike}
+               OR EXISTS (SELECT 1 FROM web_order_items i WHERE i.order_id = wo.id AND i.product_name ILIKE ${like}))
+      ) x
+      ORDER BY date DESC
+      LIMIT 30
+    `;
   }
 
   async searchProofPhotoArchive(query: { customerName?: string; saleNumber?: string; productName?: string; barcode?: string; channel?: string; dateFrom?: string; dateTo?: string; limit?: number }) {

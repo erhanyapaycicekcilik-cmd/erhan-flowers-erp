@@ -100,6 +100,12 @@ export class SalesController {
   @Patch('customer-tags/:id')
   updateCustomerTag(@Param('id') id: string, @Body() body: unknown) { return this.sales.updateCustomerTag(Number(id), body); }
 
+  /** Telefondan "Paylaş → ERP": video/fotoğrafın ekleneceği siparişi ara */
+  @Get('share-search')
+  shareSearch(@Query('q') q?: string) {
+    return this.sales.shareTargetSearch(q ?? '');
+  }
+
   @Get()
   listSales() {
     return this.sales.listSales();
@@ -188,11 +194,12 @@ export class SalesController {
     @UploadedFiles() files: Express.Multer.File[],
     @Req() request: AuthenticatedRequest,
     @Query('photoType') photoType?: string,
+    @Query('keepStatus') keepStatus?: string,
   ) {
     if (!files?.length) throw new BadRequestException('Dosya gelmedi');
     const results = [];
     for (const file of files) {
-      const result = await this.sales.saveProofPhotoAndMarkReady(Number(id), file, request.user!.id, photoType);
+      const result = await this.sales.saveProofPhotoAndMarkReady(Number(id), file, request.user!.id, photoType, { keepStatus: keepStatus === '1' });
       results.push(result);
     }
     return { uploaded: results.length, results };
@@ -219,7 +226,7 @@ export class SalesController {
 
   @Post('proof-chunks/assemble')
   async completeProofUpload(
-    @Body() body: { uploadId?: string; total?: number; filename?: string; orderId?: number; web?: boolean; photoType?: string },
+    @Body() body: { uploadId?: string; total?: number; filename?: string; orderId?: number; web?: boolean; photoType?: string; keepStatus?: boolean },
     @Req() request: AuthenticatedRequest,
   ) {
     const uploadId = String(body?.uploadId ?? '');
@@ -261,8 +268,8 @@ export class SalesController {
 
     const file = { filename, path: target };
     const result = body?.web
-      ? await this.sales.saveWebOrderProofAndMarkReady(orderId, file, request.user!.id, body?.photoType)
-      : await this.sales.saveProofPhotoAndMarkReady(orderId, file, request.user!.id, body?.photoType);
+      ? await this.sales.saveWebOrderProofAndMarkReady(orderId, file, request.user!.id, body?.photoType, { keepStatus: !!body?.keepStatus })
+      : await this.sales.saveProofPhotoAndMarkReady(orderId, file, request.user!.id, body?.photoType, { keepStatus: !!body?.keepStatus });
     return { uploaded: 1, results: [result] };
   }
 
@@ -288,11 +295,12 @@ export class SalesController {
     @UploadedFiles() files: Express.Multer.File[],
     @Req() request: AuthenticatedRequest,
     @Query('photoType') photoType?: string,
+    @Query('keepStatus') keepStatus?: string,
   ) {
     if (!files?.length) throw new BadRequestException('Dosya gelmedi');
     const results = [];
     for (const file of files) {
-      results.push(await this.sales.saveWebOrderProofAndMarkReady(Number(id), file, request.user!.id, photoType));
+      results.push(await this.sales.saveWebOrderProofAndMarkReady(Number(id), file, request.user!.id, photoType, { keepStatus: keepStatus === '1' }));
     }
     return { uploaded: results.length, results };
   }
