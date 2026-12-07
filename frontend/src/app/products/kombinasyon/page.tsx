@@ -483,7 +483,20 @@ export default function CombinationListingPage() {
     const keepPrice = !window.confirm(`${n} açılmış ilanın reçetesi (bambu gövde + yaprak + saksı) ve maliyeti güncellenecek.\n\nFiyatlar da yeni maliyete göre güncellensin mi?\nTamam = fiyat da güncellensin · İptal = sadece maliyet/reçete`);
     setBusy('update'); setMessage('');
     try {
-      const out = await api<{ updated: number; items: Array<{ ok: boolean; modelCode: string; error?: string }> }>('/product-center/matrix/update-costs', { method: 'POST', json: body({ keepPrice }) });
+      // Küçük parçalar halinde (Cloudflare 100 sn sınırı → tek istekte "Failed to fetch")
+      const keys = preview!.items.filter((r) => r.exists).map((r) => r.key);
+      const out = { updated: 0, items: [] as Array<{ ok: boolean; modelCode: string; error?: string }> };
+      for (let i = 0; i < keys.length; i += 6) {
+        const part = keys.slice(i, i + 6);
+        setMessage(`Güncelleniyor… ${Math.min(i + part.length, keys.length)} / ${keys.length}`);
+        let res: { updated: number; items: Array<{ ok: boolean; modelCode: string; error?: string }> } | null = null;
+        for (let attempt = 0; attempt < 2 && !res; attempt += 1) {
+          try { res = await api('/product-center/matrix/update-costs', { method: 'POST', json: body({ keepPrice, keys: part }) }); }
+          catch (e) { if (attempt === 1) res = { updated: 0, items: part.map((k) => ({ ok: false, modelCode: k, error: (e as Error).message })) }; }
+        }
+        out.updated += res!.updated;
+        out.items.push(...res!.items);
+      }
       const bad = out.items.filter((x) => !x.ok);
       setMessage(`${out.updated} ilanın reçetesi/maliyeti güncellendi${keepPrice ? ' (fiyatlar aynı kaldı)' : ' ve fiyatları yenilendi'}.${bad.length ? ` Hata: ${bad.slice(0, 3).map((x) => `${x.modelCode}: ${x.error}`).join('; ')}` : ''}${keepPrice ? '' : ' Pazaryerlerine yeni fiyatı göndermek için "Pazaryerlerine gönder"e basın.'}`);
       await refreshQuiet();
