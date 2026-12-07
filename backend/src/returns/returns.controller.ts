@@ -74,6 +74,11 @@ export class ReturnsController {
     return this.svc.createDamageReport(Number(id), body)
   }
 
+  @Get(':id/damage-report/whatsapp-link')
+  reportWhatsappLink(@Param('id') id: string) {
+    return this.svc.reportWhatsappLink(Number(id))
+  }
+
   @Post(':id/damage-report/whatsapp')
   sendReport(@Param('id') id: string) {
     return this.svc.sendReportWhatsapp(Number(id))

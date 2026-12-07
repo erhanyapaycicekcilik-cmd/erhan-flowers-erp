@@ -408,7 +408,16 @@ export class ReturnsService {
     const reportNo = `TUT-${day}-${o.id}`
     const file = `hasar-tutanagi-${o.orderNumber.replace(/[^\w-]/g, '')}-${Date.now()}.pdf`
     const received = body.receivedAt ? new Date(body.receivedAt) : new Date()
-    const cargoCompany = (body.cargoCompany ?? '').trim() || o.cargoProvider || String((o.claimPayload as any)?.cargoProviderName ?? '') || ''
+    let cargoCompany = (body.cargoCompany ?? '').trim() || o.cargoProvider || String((o.claimPayload as any)?.cargoProviderName ?? (o.claimPayload as any)?.cargoCompany ?? '') || ''
+    if (!cargoCompany) {
+      // Satış kaydındaki kargo firması (personel ekranı)
+      const keys = this.orderKeys(o)
+      const row = await this.prisma.retailSale.findFirst({
+        where: { OR: [{ platformOrderNumber: { in: keys } }, { externalOrderId: { in: keys } }], cargoProvider: { not: null } },
+        select: { cargoProvider: true },
+      })
+      cargoCompany = row?.cargoProvider ?? ''
+    }
     await buildDamageReportPdf({
       reportNo, store, platform: `${platformName}${store === 'FLORA' ? ' (Flora)' : ''}`,
       orderNumber: o.orderNumber, claimId: o.claimId, customerName: o.customerName,
@@ -435,6 +444,16 @@ export class ReturnsService {
     const settings = await readReturnWhatsapp(this.prisma)
     if (body.send !== false && settings.autoSend && settings.provider !== 'OFF') await this.sendReportWhatsapp(id)
     return this.getReturn(id)
+  }
+
+  /** Ayarsız gönderim: WhatsApp'ı tutanak bağlantısıyla açan wa.me linki (personel de kullanır) */
+  async reportWhatsappLink(id: number) {
+    const o = await this.prisma.marketplaceOrder.findUniqueOrThrow({ where: { id } })
+    const report = o.damageReport as Record<string, any> | null
+    if (!report?.token) throw new BadRequestException('Önce hasar tutanağı oluşturun.')
+    const settings = await readReturnWhatsapp(this.prisma)
+    const text = `Kargo hasar tutanağı ${report.reportNo}\nSipariş: ${o.orderNumber} (${o.platform.replace('_FLORA', '')})\nKargo: ${report.cargoCompany || '-'} · Takip: ${o.cargoTrackingNumber || '-'}\nTespit: ${report.typeLabel}${report.description ? `\nNot: ${report.description}` : ''}\n\nTutanak (PDF): ${this.publicReportUrl(report.token)}`
+    return { url: `https://wa.me/${settings.to}?text=${encodeURIComponent(text)}`, to: settings.to }
   }
 
   async sendReportWhatsapp(id: number) {

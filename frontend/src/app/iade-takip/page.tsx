@@ -661,7 +661,10 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
             ))}
           </div>
           <div className="grid gap-2 sm:grid-cols-2">
-            <input value={cargo} onChange={(e) => setCargo(e.target.value)} placeholder="Kargo firması (ör. Sürat Kargo)" className="rounded-lg border px-3 py-2 text-sm" />
+            <input value={cargo} onChange={(e) => setCargo(e.target.value)} list="cargo-firms" placeholder="Kargo firması (seçin veya yazın)" className={`rounded-lg border px-3 py-2 text-sm ${cargo.trim() ? '' : 'border-red-400'}`} />
+            <datalist id="cargo-firms">
+              {['Sürat Kargo', 'Yurtiçi Kargo', 'Aras Kargo', 'MNG Kargo', 'PTT Kargo', 'HepsiJet', 'Trendyol Express', 'Kolay Gelsin', 'DHL eCommerce', 'Sendeo'].map((c) => <option key={c} value={c} />)}
+            </datalist>
             <input type="datetime-local" value={received} onChange={(e) => setReceived(e.target.value)} className="rounded-lg border px-3 py-2 text-sm" title="Paketin teslim alındığı tarih" />
           </div>
           <textarea value={dmgDesc} onChange={(e) => setDmgDesc(e.target.value)} rows={2} placeholder="Açıklama — ör. Saksı ikiye ayrılmış, koli dışı ezik" className="w-full rounded-lg border px-3 py-2 text-sm" />
@@ -690,6 +693,18 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
             {report.whatsapp ? `${report.whatsapp.message} · ${new Date(report.whatsapp.at).toLocaleString('tr-TR')}` : 'WhatsApp\'a gönderilmedi'}
           </span>
           <button
+            onClick={() => {
+              // Açılır pencere engellenmesin diye pencere tıklamada açılır, adres sonra verilir
+              const w = window.open('about:blank', '_blank')
+              api<{ url: string }>(`/returns/${order.id}/damage-report/whatsapp-link`)
+                .then((r) => { if (w) w.location.href = r.url; else window.location.href = r.url })
+                .catch((e) => { w?.close(); setMsg(e instanceof Error ? e.message : 'WhatsApp bağlantısı alınamadı') })
+            }}
+            className="rounded bg-green-600 px-2 py-1 text-xs font-bold text-white"
+          >
+            WhatsApp'ta Aç
+          </button>
+          <button
             disabled={busy}
             onClick={() => void run(async () => {
               const r = await api<{ ok: boolean; message: string; order: ReturnOrder }>(`/returns/${order.id}/damage-report/whatsapp`, { method: 'POST' })
@@ -698,7 +713,7 @@ function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpda
             }, 'WhatsApp\'a gönderildi ✓')}
             className="rounded border border-green-600 px-2 py-1 text-xs font-semibold text-green-700"
           >
-            WhatsApp'a tekrar gönder
+            Otomatik gönder (API)
           </button>
         </div>
       )}
