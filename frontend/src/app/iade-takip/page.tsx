@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, Download, ExternalLink, RefreshCw, Search, Trash2, Upload, Video } from 'lucide-react'
+import { Camera, Download, ExternalLink, FileText, MessageCircle, RefreshCw, Search, Settings, Trash2, Upload, Video } from 'lucide-react'
 import { AdminShell } from '@/components/AdminShell'
 import { OrdersTabs } from '@/components/OrdersTabs'
 import { api, apiBaseUrl, apiFileUrl, getStoredToken } from '@/lib/api'
@@ -13,6 +13,10 @@ import { api, apiBaseUrl, apiFileUrl, getStoredToken } from '@/lib/api'
 
 type ReturnVideo = { id: number; filename: string; originalName: string | null; mimeType: string | null; sizeByte: number | null; note: string | null; createdAt: string }
 type Item = { id: number; productName: string; quantity: string; unitPrice: string; barcode: string | null; sku: string | null; productImageUrl: string | null; stockCard?: { imagePath: string | null } | null }
+type DamageReport = {
+  reportNo: string; type: string; typeLabel: string; cargoCompany: string; description: string; receivedAt: string; file: string; createdAt: string
+  whatsapp?: { ok: boolean; message: string; at: string; to: string }
+}
 type ReturnOrder = {
   id: number
   platform: string
@@ -32,6 +36,7 @@ type ReturnOrder = {
   claimStatus: string | null
   claimReason: string | null
   claimDate: string | null
+  damageReport: DamageReport | null
   items: Item[]
   returnVideos: ReturnVideo[]
 }
@@ -61,7 +66,6 @@ function platformLabel(o: ReturnOrder) {
 }
 /** Üstteki platform sekmeleri — her biri ayrı ekran gibi */
 const PLATFORM_TABS: { key: string; label: string; color: string; auto: boolean }[] = [
-  { key: 'ALL', label: 'Tümü', color: 'bg-slate-900 text-white', auto: true },
   { key: 'TRENDYOL', label: 'Trendyol', color: 'bg-orange-500 text-white', auto: true },
   { key: 'TRENDYOL_FLORA', label: 'Trendyol (Flora)', color: 'bg-pink-500 text-white', auto: true },
   { key: 'HEPSIBURADA', label: 'Hepsiburada', color: 'bg-orange-600 text-white', auto: true },
@@ -71,28 +75,47 @@ const PLATFORM_TABS: { key: string; label: string; color: string; auto: boolean 
   { key: 'IDEFIX', label: 'İdefix', color: 'bg-yellow-500 text-white', auto: false },
   { key: 'OTHER', label: 'Diğer', color: 'bg-slate-600 text-white', auto: false },
 ]
-/** Trendyol panelindeki gibi iki bölüm: müşteri talep açtı (paket yolda) / paket bize ulaştı (aksiyon bekliyor) */
-const STATUS_TABS: { key: string; label: string; hint: string; match: (o: ReturnOrder) => boolean }[] = [
-  {
-    key: 'CREATED', label: '📦 Talep Oluşturuldu', hint: 'Müşteri iade talebi açtı, paket kargoyla bize geliyor',
-    match: (o) => o.claimStatus === 'Talep oluşturuldu' || o.claimStatus === 'Ürün bekleniyor',
-  },
-  {
-    key: 'ARRIVED', label: '📥 Bize Ulaştı', hint: 'Paket depoya geldi — açılış videosunu çekin, kabul / red edin',
-    match: (o) => o.claimStatus === 'Bize ulaştı' || o.claimStatus === 'Yanıtlanacak' || (!o.claimId && o.returnStatus === 'WAITING'),
-  },
-  {
-    key: 'PLATFORM', label: '↩️ İade Durumunda', hint: 'Platform iade talebi olmayanlar: n11, Trendrum, Pazarama, İdefix iadeleri + teslim edilemeyip geri dönen kargolar — paket gelince video çekin',
-    match: (o) => !o.claimId && !o.returnStatus,
-  },
+type StatusTab = { key: string; label: string; hint: string; match: (o: ReturnOrder) => boolean }
+const ALL_TAB: StatusTab = { key: 'ALL', label: 'Tüm İadeler', hint: 'Bu platformdaki tüm iade kayıtları (son 90 gün)', match: () => true }
+const NO_CLAIM_TAB: StatusTab = {
+  key: 'PLATFORM', label: 'İade Durumunda', hint: 'Platform iade talebi olmayanlar: teslim edilemeyip dönen kargolar, n11/Trendrum/Pazarama/İdefix iadeleri — paket gelince video çekin',
+  match: (o) => !o.claimId,
+}
+const DAMAGE_TAB: StatusTab = { key: 'DAMAGE', label: 'Kargo İtirazı', hint: 'Hasar tutanağı düzenlenen (kırık / eksik gelen) paketler', match: (o) => !!o.damageReport }
+const is = (...labels: string[]) => (o: ReturnOrder) => labels.includes(o.claimStatus ?? '')
+/** Her platformun kendi panelindeki sıralama */
+const TRENDYOL_TABS: StatusTab[] = [
+  ALL_TAB,
+  { key: 'CREATED', label: 'Talep Oluşturulan', hint: 'Müşteri iade talebi açtı, paket kargoyla geliyor', match: is('Talep Oluşturulan', 'Talep oluşturuldu') },
+  { key: 'ARRIVED', label: 'Aksiyon Bekleyen', hint: 'Paket depoya ulaştı — açılış videosunu çekin, onaylayın ya da red talebi oluşturun', match: is('Aksiyon Bekleyen', 'Bize ulaştı') },
+  { key: 'ACCEPTED', label: 'Onaylanan', hint: 'Onaylanan iadeler (son 90 gün)', match: is('Onaylanan') },
+  { key: 'REJECTED', label: 'Reddedilen', hint: 'Reddedilen iadeler (son 90 gün)', match: is('Reddedilen') },
+  { key: 'DISPUTE', label: 'İhtilaflı', hint: 'Red talebi Trendyol incelemesinde', match: is('İhtilaflı') },
+  { key: 'ANALYSIS', label: 'Analiz', hint: 'Trendyol analizinde', match: is('Analiz') },
+  { key: 'SUSPENDED', label: 'Askıda', hint: 'Askıdaki iadeler (kontrol)', match: is('Askıda') },
+  DAMAGE_TAB,
+  NO_CLAIM_TAB,
 ]
-/** Hepsiburada sekmesinde HB panelindeki (Müşteri talepleri) sekmeler */
-const HB_STATUS_TABS: typeof STATUS_TABS = [
-  { key: 'CREATED', label: '📦 Ürün Bekleniyor', hint: 'Müşteri talep açtı, ürün kargoyla bize geliyor', match: (o) => o.claimStatus === 'Ürün bekleniyor' || o.claimStatus === 'Talep oluşturuldu' },
-  { key: 'ARRIVED', label: '✍️ Yanıtlanacak', hint: 'Ürün geldi / onay bekliyor — videoyu çekin, HB panelinden kabul / red edin', match: (o) => o.claimStatus === 'Yanıtlanacak' || o.claimStatus === 'Bize ulaştı' || (!o.claimId && o.returnStatus === 'WAITING') },
-  { key: 'HB_WAIT', label: '⏳ Hepsiburada Bekleniyor', hint: 'İtiraz / red talebi Hepsiburada incelemesinde', match: (o) => o.claimStatus === 'Hepsiburada bekleniyor' },
-  { key: 'HB_DONE', label: '✅ Sonuçlandı', hint: 'Son 90 günde sonuçlanan talepler (kabul, red, para iadesi, iptal)', match: (o) => !!o.claimStatus?.startsWith('Sonuçlandı') },
-  STATUS_TABS[2],
+const HB_STATUS_TABS: StatusTab[] = [
+  ALL_TAB,
+  { key: 'CREATED', label: 'Ürün Bekleniyor', hint: 'Müşteri talep açtı, ürün kargoyla bize geliyor', match: is('Ürün bekleniyor', 'Talep oluşturuldu') },
+  { key: 'ARRIVED', label: 'Yanıtlanacak', hint: 'Ürün geldi / onay bekliyor — videoyu çekin, HB panelinden kabul / red edin', match: is('Yanıtlanacak', 'Bize ulaştı') },
+  { key: 'HB_WAIT', label: 'Hepsiburada Bekleniyor', hint: 'İtiraz / red talebi Hepsiburada incelemesinde', match: is('Hepsiburada bekleniyor') },
+  { key: 'HB_DONE', label: 'Sonuçlandı', hint: 'Son 90 günde sonuçlanan talepler (kabul, red, para iadesi, iptal)', match: (o) => !!o.claimStatus?.startsWith('Sonuçlandı') },
+  DAMAGE_TAB,
+  NO_CLAIM_TAB,
+]
+const OTHER_TABS: StatusTab[] = [ALL_TAB, NO_CLAIM_TAB, DAMAGE_TAB]
+const tabsFor = (platform: string) => (platform.startsWith('TRENDYOL') ? TRENDYOL_TABS : platform === 'HEPSIBURADA' ? HB_STATUS_TABS : OTHER_TABS)
+/** Platform açılınca gösterilecek bölüm: aksiyon bekleyenler */
+const defaultStatus = (platform: string) => (tabsFor(platform).some((t) => t.key === 'ARRIVED') ? 'ARRIVED' : 'PLATFORM')
+const actionCount = (orders: ReturnOrder[], platform: string) => {
+  const t = tabsFor(platform).find((x) => x.key === defaultStatus(platform))!
+  return orders.filter((o) => platformKey(o) === platform && t.match(o) && (o.claimId || !o.returnStatus || o.returnStatus === 'WAITING')).length
+}
+const DAMAGE_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: 'KIRIK', label: '💥 Ürün kırık' }, { key: 'HASARLI', label: '📦 Ezik / hasarlı' }, { key: 'EKSIK', label: '➖ Eksik ürün / parça' },
+  { key: 'YANLIS', label: '🔄 Yanlış ürün' }, { key: 'BOS', label: '🫙 Koli boş' }, { key: 'KOLI', label: '🧻 Koli yırtık / açılmış' },
 ]
 const isFresh = (o: ReturnOrder) => !!o.claimDate && Date.now() - new Date(o.claimDate).getTime() < 3 * 86400000
 
@@ -130,15 +153,16 @@ export default function IadeTakipPage() {
   const [progress, setProgress] = useState<number | null>(null)
   const [msg, setMsg] = useState('')
   const [syncing, setSyncing] = useState(false)
-  const [tab, setTab] = useState('ALL')
-  const [statusTab, setStatusTab] = useState('CREATED')
+  const [tab, setTab] = useState('TRENDYOL')
+  const [statusTab, setStatusTab] = useState('ARRIVED')
+  const [showWa, setShowWa] = useState(false)
   const cameraRef = useRef<HTMLInputElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async (q = '') => {
     setLoading(true)
     try {
-      const data = await api<{ items: ReturnOrder[] }>(`/returns?limit=200${q ? `&q=${encodeURIComponent(q)}` : ''}`)
+      const data = await api<{ items: ReturnOrder[] }>(`/returns?limit=1000${q ? `&q=${encodeURIComponent(q)}` : ''}`)
       setOrders(data.items ?? [])
       setSearched(q)
       if (q && data.items?.length === 1) setSelectedId(data.items[0].id)
@@ -174,28 +198,17 @@ export default function IadeTakipPage() {
     }
   }
 
-  // Aramada durum filtresi uygulanmaz (aranan sipariş hangi durumda olursa görünsün)
-  const statusTabs = tab === 'HEPSIBURADA' ? HB_STATUS_TABS : STATUS_TABS
+  // Aramada platform/durum filtresi uygulanmaz (aranan sipariş hangi durumda olursa görünsün)
+  const statusTabs = tabsFor(tab)
   const statusDef = statusTabs.find((t) => t.key === statusTab) ?? statusTabs[0]
-  const byStatus = searched ? orders : orders.filter(statusDef.match)
   const tabCounts = PLATFORM_TABS.reduce<Record<string, number>>((acc, t) => {
-    acc[t.key] = t.key === 'ALL' ? byStatus.length : byStatus.filter((o) => platformKey(o) === t.key).length
+    acc[t.key] = actionCount(orders, t.key)
     return acc
   }, {})
-  const byPlatform = tab === 'ALL' ? orders : orders.filter((o) => platformKey(o) === tab)
+  const byPlatform = orders.filter((o) => platformKey(o) === tab)
   const statusCounts = statusTabs.reduce<Record<string, number>>((acc, t) => { acc[t.key] = byPlatform.filter(t.match).length; return acc }, {})
-  const visible = tab === 'ALL' ? byStatus : byStatus.filter((o) => platformKey(o) === tab)
+  const visible = searched ? orders : byPlatform.filter(statusDef.match)
   const activeTab = PLATFORM_TABS.find((t) => t.key === tab) ?? PLATFORM_TABS[0]
-  // Seçili bölüm boşsa iadesi olan ilk bölümü aç (iade var ama boş sekmede kalınmasın)
-  const autoPicked = useRef(false)
-  useEffect(() => {
-    if (autoPicked.current || searched || !orders.length) return
-    autoPicked.current = true
-    if (!statusCounts[statusTab]) {
-      const first = statusTabs.find((t) => statusCounts[t.key] > 0)
-      if (first) setStatusTab(first.key)
-    }
-  }, [orders, searched, statusCounts, statusTab])
   const selected = visible.find((o) => o.id === selectedId) ?? null
   const replace = (o: ReturnOrder) => setOrders((prev) => prev.map((x) => (x.id === o.id ? o : x)))
 
@@ -255,15 +268,20 @@ export default function IadeTakipPage() {
             <div>
               <h1 className="text-xl font-bold text-slate-900">İade Takip</h1>
               <p className="text-sm text-slate-500">
-                Sadece açık iadeler: müşterinin talep açtığı (paket yolda) ve bize ulaşan (aksiyon bekleyen) iadeler. Trendyol (Erhan + Flora) ve Hepsiburada 30 dakikada bir otomatik çekilir; kapanan iade ekrandan kalkar. n11 iadesi için siparişi aratın.
+                Her platform ayrı ekran, kendi panelindeki sırayla. Trendyol (Erhan + Flora) ve Hepsiburada 30 dakikada bir otomatik çekilir. Paketi açarken video çekin; Trendyol'da red talebini buradan oluşturun; kırık / eksik gelen pakete kargo hasar tutanağı düzenleyin (WhatsApp'a otomatik gider).
               </p>
             </div>
+            <div className="flex flex-wrap gap-2">
+            <button onClick={() => setShowWa(true)} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-semibold hover:bg-slate-50">
+              <Settings size={16} /> WhatsApp Ayarları
+            </button>
             <button onClick={() => void syncReturns()} disabled={syncing} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">
               <RefreshCw size={16} className={syncing ? 'animate-spin' : ''} /> {syncing ? 'İadeler çekiliyor…' : 'İadeleri Çek'}
             </button>
+            </div>
           </div>
           <form
-            onSubmit={(e) => { e.preventDefault(); setTab('ALL'); void load(query.trim()) }}
+            onSubmit={(e) => { e.preventDefault(); void load(query.trim()) }}
             className="flex gap-2"
           >
             <div className="relative flex-1">
@@ -287,10 +305,10 @@ export default function IadeTakipPage() {
 
         {/* Platform sekmeleri — her platform ayrı ekran */}
         <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-          {PLATFORM_TABS.filter((t) => t.key === 'ALL' || t.key === 'TRENDYOL' || t.key === 'TRENDYOL_FLORA' || t.key === 'HEPSIBURADA' || t.key === 'N11' || tabCounts[t.key] > 0).map((t) => (
+          {PLATFORM_TABS.filter((t) => ['TRENDYOL', 'TRENDYOL_FLORA', 'HEPSIBURADA', 'N11'].includes(t.key) || orders.some((o) => platformKey(o) === t.key)).map((t) => (
             <button
               key={t.key}
-              onClick={() => { setTab(t.key); setSelectedId(null) }}
+              onClick={() => { setTab(t.key); setStatusTab(defaultStatus(t.key)); setSelectedId(null) }}
               className={`flex shrink-0 items-center gap-2 rounded-xl border-2 px-4 py-3 text-sm font-bold transition ${
                 tab === t.key ? `${t.color} border-transparent shadow` : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
               }`}
@@ -300,22 +318,22 @@ export default function IadeTakipPage() {
             </button>
           ))}
         </div>
-        {/* Bölümler (Trendyol paneli gibi) */}
+        {/* Durum sekmeleri — platformun kendi panelindeki sıra */}
         {!searched && (
-          <div className={`grid grid-cols-1 gap-2 ${statusTabs.length > 3 ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-3'}`}>
-            {statusTabs.map((t) => (
-              <button
-                key={t.key}
-                onClick={() => { setStatusTab(t.key); setSelectedId(null) }}
-                className={`rounded-xl border-2 p-3 text-left transition ${statusDef.key === t.key ? (t.key === 'ARRIVED' ? 'border-red-500 bg-red-50' : 'border-blue-500 bg-blue-50') : 'border-slate-200 bg-white hover:border-slate-400'}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold">{t.label}</span>
-                  <span className={`rounded-full px-2.5 py-0.5 text-base font-black ${t.key === 'ARRIVED' ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'}`}>{statusCounts[t.key] ?? 0}</span>
-                </div>
-                <div className="mt-1 text-xs text-slate-500">{t.hint}</div>
-              </button>
-            ))}
+          <div className="rounded-xl border bg-white">
+            <div className="flex overflow-x-auto">
+              {statusTabs.map((t) => (
+                <button
+                  key={t.key}
+                  onClick={() => { setStatusTab(t.key); setSelectedId(null) }}
+                  className={`shrink-0 border-b-2 px-4 py-3 text-left transition ${statusDef.key === t.key ? 'border-orange-500 text-orange-600' : 'border-transparent text-slate-700 hover:bg-slate-50'}`}
+                >
+                  <div className="text-sm font-bold whitespace-nowrap">{t.label}</div>
+                  <div className={`text-xs ${statusDef.key === t.key ? 'text-orange-500' : 'text-slate-500'}`}>{statusCounts[t.key] ?? 0} Paket</div>
+                </button>
+              ))}
+            </div>
+            <div className="border-t px-4 py-2 text-xs text-slate-500">{statusDef.hint}</div>
           </div>
         )}
         {!activeTab.auto && (
@@ -334,7 +352,7 @@ export default function IadeTakipPage() {
               <div className="py-10 text-center text-slate-400">Yükleniyor…</div>
             ) : visible.length === 0 ? (
               <div className="rounded-xl border border-dashed bg-white p-6 text-center text-sm text-slate-500">
-                {searched ? 'Sipariş bulunamadı. Sipariş/paket numarasını ya da müşteri adını deneyin.' : statusDef.key === 'ARRIVED' ? 'Bize ulaşan iade yok 👍' : statusDef.key === 'HB_DONE' ? 'Son 90 günde sonuçlanan talep yok.' : 'Açık iade talebi yok 👍 "İadeleri Çek" ile güncelleyebilirsiniz.'}
+                {searched ? 'Sipariş bulunamadı. Sipariş/paket numarasını ya da müşteri adını deneyin.' : `${statusDef.label}: kayıt yok 👍`}
               </div>
             ) : visible.map((o) => {
               const p = processLabel(o.returnStatus)
@@ -499,6 +517,8 @@ export default function IadeTakipPage() {
                 </div>
               )}
 
+              <ReturnActions key={selected.id} order={selected} onUpdate={(o) => setOrders((prev) => prev.map((x) => (x.id === o.id ? o : x)))} setMsg={setMsg} />
+
               {/* Not */}
               <div>
                 <div className="mb-2 text-xs font-semibold uppercase text-slate-500">İade Notu</div>
@@ -519,6 +539,219 @@ export default function IadeTakipPage() {
           )}
         </div>
       </div>
+      {showWa && <WhatsappSettingsModal onClose={() => setShowWa(false)} />}
     </AdminShell>
+  )
+}
+
+function reportUrl(file: string) {
+  const t = getStoredToken()
+  return `${apiBaseUrl}/returns/reports/${encodeURIComponent(file)}${t ? `?token=${encodeURIComponent(t)}` : ''}`
+}
+
+/** Red talebi / onay (Trendyol API) + kargo hasar tutanağı + WhatsApp */
+function ReturnActions({ order, onUpdate, setMsg }: { order: ReturnOrder; onUpdate: (o: ReturnOrder) => void; setMsg: (m: string) => void }) {
+  const isTrendyol = order.platform.startsWith('TRENDYOL')
+  const waiting = ['Aksiyon Bekleyen', 'Bize ulaştı'].includes(order.claimStatus ?? '')
+  const panel = panelOf(order)
+  const [mode, setMode] = useState<'' | 'reject' | 'damage'>('')
+  const [busy, setBusy] = useState(false)
+  // Red talebi
+  const [reasons, setReasons] = useState<Array<{ id: number; name: string }> | null>(null)
+  const [reasonId, setReasonId] = useState('')
+  const [desc, setDesc] = useState('')
+  const [media, setMedia] = useState<number[]>(order.returnVideos.map((v) => v.id))
+  const [withReport, setWithReport] = useState(!!order.damageReport)
+  // Tutanak
+  const [dmgType, setDmgType] = useState('KIRIK')
+  const [cargo, setCargo] = useState(order.damageReport?.cargoCompany || order.cargoProvider || '')
+  const [dmgDesc, setDmgDesc] = useState('')
+  const [received, setReceived] = useState(() => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16))
+  const report = order.damageReport
+
+  async function openReject() {
+    setMode('reject')
+    if (!isTrendyol || reasons) return
+    try { setReasons(await api(`/returns/${order.id}/claim-issue-reasons`)) } catch (e) { setMsg(e instanceof Error ? e.message : 'Red sebepleri alınamadı'); setReasons([]) }
+  }
+  async function run<T>(fn: () => Promise<T>, ok: string) {
+    setBusy(true)
+    try { await fn(); setMsg(ok) } catch (e) { setMsg(e instanceof Error ? e.message : 'İşlem başarısız') } finally { setBusy(false) }
+  }
+  const toggle = (id: number) => setMedia((m) => (m.includes(id) ? m.filter((x) => x !== id) : [...m, id]))
+  const mediaPicker = order.returnVideos.length > 0 && (
+    <div className="space-y-1">
+      <div className="text-xs font-semibold text-slate-600">Eklenecek video / fotoğraflar</div>
+      {order.returnVideos.map((v) => (
+        <label key={v.id} className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={media.includes(v.id)} onChange={() => toggle(v.id)} />
+          {(v.mimeType ?? '').startsWith('image/') ? '🖼️' : '🎥'} {v.originalName ?? v.filename} {fmtSize(v.sizeByte)}{v.note ? ` · ${v.note}` : ''}
+        </label>
+      ))}
+    </div>
+  )
+
+  return (
+    <div className="space-y-3 rounded-xl border border-slate-300 p-4">
+      <div className="text-xs font-semibold uppercase text-slate-500">İşlemler</div>
+      <div className="flex flex-wrap gap-2">
+        {isTrendyol && (
+          <button
+            disabled={busy || !waiting}
+            title={waiting ? '' : 'Sadece Aksiyon Bekleyen iadeler onaylanabilir'}
+            onClick={() => { if (confirm('İade Trendyol\'da onaylansın mı? Para iadesi müşteriye yapılır.')) void run(async () => onUpdate(await api<ReturnOrder>(`/returns/${order.id}/approve`, { method: 'POST' })), 'İade onaylandı ✓') }}
+            className="rounded-lg border-2 border-green-600 px-4 py-2 text-sm font-bold text-green-700 hover:bg-green-50 disabled:opacity-40"
+          >
+            İadeyi Onayla
+          </button>
+        )}
+        <button onClick={() => void openReject()} className={`rounded-lg border-2 px-4 py-2 text-sm font-bold ${mode === 'reject' ? 'border-red-600 bg-red-600 text-white' : 'border-red-500 text-red-600 hover:bg-red-50'}`}>
+          İade Ret Talebi Oluştur
+        </button>
+        <button onClick={() => setMode(mode === 'damage' ? '' : 'damage')} className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-4 py-2 text-sm font-bold ${mode === 'damage' ? 'border-amber-600 bg-amber-600 text-white' : 'border-amber-500 text-amber-700 hover:bg-amber-50'}`}>
+          <FileText size={15} /> Kargo Hasar Tutanağı
+        </button>
+      </div>
+
+      {mode === 'reject' && (isTrendyol ? (
+        <div className="space-y-2 rounded-lg bg-red-50 p-3">
+          {!waiting && <div className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-800">Trendyol red talebi sadece <b>Aksiyon Bekleyen</b> iadelerde açılır (bu iade: {order.claimStatus ?? '—'}). Paket depoya ulaşınca tekrar deneyin.</div>}
+          <select value={reasonId} onChange={(e) => setReasonId(e.target.value)} className="w-full rounded-lg border px-3 py-2 text-sm">
+            <option value="">{reasons === null ? 'Red sebepleri yükleniyor…' : 'Red sebebi seçin'}</option>
+            {(reasons ?? []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select>
+          <textarea value={desc} onChange={(e) => setDesc(e.target.value.slice(0, 500))} rows={3} placeholder="Açıklama (en fazla 500 karakter) — ör. Ürün kullanılmış / kırık geldi, video ektedir." className="w-full rounded-lg border px-3 py-2 text-sm" />
+          {mediaPicker}
+          {report && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={withReport} onChange={(e) => setWithReport(e.target.checked)} /> Hasar tutanağını (PDF) ekle</label>}
+          {order.returnVideos.length === 0 && <div className="text-xs text-red-700">Trendyol çoğu red sebebinde dosya ister — önce paketin açılış videosunu / fotoğrafını ekleyin.</div>}
+          <button
+            disabled={busy || !reasonId || !desc.trim() || !waiting}
+            onClick={() => void run(async () => onUpdate(await api<ReturnOrder>(`/returns/${order.id}/reject`, { method: 'POST', json: { reasonId: Number(reasonId), description: desc, videoIds: media, includeReport: withReport } })), 'Red talebi Trendyol\'a gönderildi ✓')}
+            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
+          >
+            {busy ? 'Gönderiliyor… (büyük videolar 1-2 dk)' : 'Red Talebini Trendyol\'a Gönder'}
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2 rounded-lg bg-red-50 p-3 text-sm">
+          <div>{platformLabel(order)} red talebi için ERP'den API servisi yok: videoları indirip satıcı panelinden red talebi açın, sonra burada işaretleyin.</div>
+          <div className="flex flex-wrap gap-2">
+            {panel && <a href={panel.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border bg-white px-3 py-2 text-xs font-semibold"><ExternalLink size={14} /> {panel.label}</a>}
+            {order.returnVideos.map((v) => <a key={v.id} href={videoUrl(v.filename, true)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white"><Download size={13} /> {v.originalName ?? 'video'}</a>)}
+            {report && <a href={reportUrl(report.file)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white"><FileText size={13} /> Tutanak PDF</a>}
+            <button
+              disabled={busy}
+              onClick={() => void run(async () => onUpdate(await api<ReturnOrder>(`/returns/${order.id}/return-status`, { method: 'PATCH', json: { status: 'REJECT_REQUESTED' } })), 'Red talebi gönderildi olarak işaretlendi')}
+              className="rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white"
+            >
+              Red talebi gönderildi olarak işaretle
+            </button>
+          </div>
+        </div>
+      ))}
+
+      {mode === 'damage' && (
+        <div className="space-y-2 rounded-lg bg-amber-50 p-3">
+          <div className="text-xs text-slate-600">Paket kırık / eksik geldiyse kargo firmasına itiraz için tutanak. PDF oluşur, imza alanları vardır; WhatsApp ayarı açıksa otomatik gönderilir.</div>
+          <div className="flex flex-wrap gap-1.5">
+            {DAMAGE_OPTIONS.map((d) => (
+              <button key={d.key} onClick={() => setDmgType(d.key)} className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${dmgType === d.key ? 'border-amber-600 bg-amber-600 text-white' : 'bg-white'}`}>{d.label}</button>
+            ))}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input value={cargo} onChange={(e) => setCargo(e.target.value)} placeholder="Kargo firması (ör. Sürat Kargo)" className="rounded-lg border px-3 py-2 text-sm" />
+            <input type="datetime-local" value={received} onChange={(e) => setReceived(e.target.value)} className="rounded-lg border px-3 py-2 text-sm" title="Paketin teslim alındığı tarih" />
+          </div>
+          <textarea value={dmgDesc} onChange={(e) => setDmgDesc(e.target.value)} rows={2} placeholder="Açıklama — ör. Saksı ikiye ayrılmış, koli dışı ezik" className="w-full rounded-lg border px-3 py-2 text-sm" />
+          {mediaPicker}
+          <button
+            disabled={busy}
+            onClick={() => void run(async () => {
+              const o = await api<ReturnOrder>(`/returns/${order.id}/damage-report`, { method: 'POST', json: { type: dmgType, cargoCompany: cargo, description: dmgDesc, receivedAt: new Date(received).toISOString(), videoIds: media } })
+              onUpdate(o)
+              setMode('')
+            }, 'Tutanak oluşturuldu ✓')}
+            className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
+          >
+            {busy ? 'Oluşturuluyor…' : report ? 'Tutanağı Yenile + WhatsApp' : 'Tutanak Oluştur + WhatsApp\'a Gönder'}
+          </button>
+        </div>
+      )}
+
+      {report && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm">
+          <FileText size={16} className="text-amber-700" />
+          <b>{report.reportNo}</b> · {report.typeLabel} · {report.cargoCompany || 'kargo ?'}
+          <a href={reportUrl(report.file)} target="_blank" rel="noreferrer" className="rounded bg-amber-600 px-2 py-1 text-xs font-semibold text-white">PDF aç / yazdır</a>
+          <span className={`text-xs ${report.whatsapp?.ok ? 'text-green-700' : 'text-red-700'}`}>
+            <MessageCircle size={13} className="mr-0.5 inline" />
+            {report.whatsapp ? `${report.whatsapp.message} · ${new Date(report.whatsapp.at).toLocaleString('tr-TR')}` : 'WhatsApp\'a gönderilmedi'}
+          </span>
+          <button
+            disabled={busy}
+            onClick={() => void run(async () => {
+              const r = await api<{ ok: boolean; message: string; order: ReturnOrder }>(`/returns/${order.id}/damage-report/whatsapp`, { method: 'POST' })
+              onUpdate(r.order)
+              if (!r.ok) throw new Error(r.message)
+            }, 'WhatsApp\'a gönderildi ✓')}
+            className="rounded border border-green-600 px-2 py-1 text-xs font-semibold text-green-700"
+          >
+            WhatsApp'a tekrar gönder
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+type WaSettings = { provider: 'OFF' | 'META' | 'CALLMEBOT'; to: string; autoSend: boolean; metaToken: string; metaPhoneNumberId: string; metaTemplate: string; metaTemplateLang: string; callmebotApiKey: string }
+
+function WhatsappSettingsModal({ onClose }: { onClose: () => void }) {
+  const [s, setS] = useState<WaSettings | null>(null)
+  const [msg, setMsg] = useState('')
+  useEffect(() => { api<WaSettings>('/returns/whatsapp-settings').then(setS).catch((e) => setMsg(e instanceof Error ? e.message : 'Yüklenemedi')) }, [])
+  const set = (patch: Partial<WaSettings>) => setS((p) => (p ? { ...p, ...patch } : p))
+  async function save() {
+    try { setS(await api<WaSettings>('/returns/whatsapp-settings', { method: 'POST', json: s })); setMsg('Kaydedildi ✓') } catch (e) { setMsg(e instanceof Error ? e.message : 'Kaydedilemedi') }
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-xl bg-white p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between"><h2 className="text-lg font-bold">Tutanak → WhatsApp</h2><button onClick={onClose}>✕</button></div>
+        {!s ? <div className="text-sm text-slate-500">{msg || 'Yükleniyor…'}</div> : (
+          <>
+            <label className="block text-sm font-semibold">Gönderilecek numara
+              <input value={s.to} onChange={(e) => set({ to: e.target.value })} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal" placeholder="905385245453" />
+            </label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.autoSend} onChange={(e) => set({ autoSend: e.target.checked })} /> Tutanak oluşunca otomatik gönder</label>
+            <div className="space-y-1 text-sm">
+              <div className="font-semibold">Gönderim yöntemi</div>
+              {([['OFF', 'Kapalı'], ['META', 'WhatsApp Business Cloud API (PDF dosyası olarak)'], ['CALLMEBOT', 'CallMeBot — ücretsiz (PDF bağlantısı olarak)']] as const).map(([k, l]) => (
+                <label key={k} className="flex items-center gap-2"><input type="radio" checked={s.provider === k} onChange={() => set({ provider: k })} /> {l}</label>
+              ))}
+            </div>
+            {s.provider === 'META' && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
+                <p className="text-xs text-slate-600">Meta Business → WhatsApp → API Kurulumu: kalıcı erişim anahtarı (System User token) ve gönderen <b>Telefon numarası ID</b>. İşletme hattıyla bu numaranın son 24 saatte yazışması yoksa WhatsApp sadece onaylı şablon kabul eder: başlığı <b>Belge</b>, gövdesinde bir değişken ({'{{1}}'}) olan bir şablon oluşturup adını girin.</p>
+                <input value={s.metaToken} onChange={(e) => set({ metaToken: e.target.value })} placeholder="Erişim anahtarı (token)" className="w-full rounded-lg border px-3 py-2" />
+                <input value={s.metaPhoneNumberId} onChange={(e) => set({ metaPhoneNumberId: e.target.value })} placeholder="Telefon numarası ID" className="w-full rounded-lg border px-3 py-2" />
+                <div className="flex gap-2">
+                  <input value={s.metaTemplate} onChange={(e) => set({ metaTemplate: e.target.value })} placeholder="Şablon adı (isteğe bağlı)" className="flex-1 rounded-lg border px-3 py-2" />
+                  <input value={s.metaTemplateLang} onChange={(e) => set({ metaTemplateLang: e.target.value })} placeholder="tr" className="w-16 rounded-lg border px-3 py-2" />
+                </div>
+              </div>
+            )}
+            {s.provider === 'CALLMEBOT' && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
+                <p className="text-xs text-slate-600">Kurulum: <b>{s.to || 'gönderilecek numara'}</b> telefonundan CallMeBot'un WhatsApp numarasına (callmebot.com sitesinde yazar) <i>"I allow callmebot to send me messages"</i> mesajını gönderin; gelen API anahtarını buraya yazın. Mesajda tutanağın PDF bağlantısı gider.</p>
+                <input value={s.callmebotApiKey} onChange={(e) => set({ callmebotApiKey: e.target.value })} placeholder="CallMeBot API anahtarı" className="w-full rounded-lg border px-3 py-2" />
+              </div>
+            )}
+            {msg && <div className="rounded bg-blue-50 px-3 py-2 text-sm text-blue-800">{msg}</div>}
+            <button onClick={() => void save()} className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-bold text-white">Kaydet</button>
+          </>
+        )}
+      </div>
+    </div>
   )
 }

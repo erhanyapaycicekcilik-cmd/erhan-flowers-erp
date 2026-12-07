@@ -168,8 +168,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   /** Bu senkronda gelmeyen (artık açık olmayan) talepleri kapat: ekrandan kalkar */
   private async closeMissingClaims(platform: string, storePrefix: 'FLORA' | 'ERHAN', fetchedClaimIds: string[]) {
-    const openLabels = [IntegrationsService.CLAIM_STAGE_CREATED, IntegrationsService.CLAIM_STAGE_ARRIVED, 'Oluşturuldu', 'Aksiyon bekliyor', 'Yeni talep', 'Ön onay bekliyor',
-      IntegrationsService.HB_TAB_WAITING_PRODUCT, IntegrationsService.HB_TAB_TO_ANSWER, IntegrationsService.HB_TAB_WAITING_HB];
+    const openLabels = [...IntegrationsService.OPEN_CLAIM_LABELS, 'Oluşturuldu', 'Aksiyon bekliyor', 'Yeni talep', 'Ön onay bekliyor'];
     await this.prisma.$executeRaw`
       UPDATE marketplace_orders mo
       SET claim_status = 'Kapandı',
@@ -187,6 +186,18 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   private claimSyncRunning = false;
   private claimSyncAt = 0;
+
+  static readonly TRENDYOL_CLAIM_STATUSES = ['Created', 'WaitingInAction', 'Accepted', 'Rejected', 'Unresolved', 'InAnalysis', 'WaitingFraudCheck', 'Cancelled'];
+  /** Trendyol panel sekme adı (claim_status'a yazılır); birden fazla kalemde öncelik sırası bu listedir */
+  static readonly TRENDYOL_TAB_LABELS: Array<[string, string]> = [
+    ['WaitingInAction', 'Aksiyon Bekleyen'], ['Created', 'Talep Oluşturulan'], ['Unresolved', 'İhtilaflı'], ['InAnalysis', 'Analiz'],
+    ['WaitingFraudCheck', 'Askıda'], ['Rejected', 'Reddedilen'], ['Accepted', 'Onaylanan'], ['Cancelled', 'İptal Edilen'],
+  ];
+  static readonly OPEN_CLAIM_LABELS = ['Talep Oluşturulan', 'Aksiyon Bekleyen', 'İhtilaflı', 'Analiz', 'Askıda', 'Ürün bekleniyor', 'Yanıtlanacak', 'Hepsiburada bekleniyor', 'Talep oluşturuldu', 'Bize ulaştı'];
+  private trendyolTabLabel(statuses: string[]): string | null {
+    const hit = IntegrationsService.TRENDYOL_TAB_LABELS.find(([k]) => statuses.includes(k));
+    return hit ? hit[1] : statuses.length ? statuses.map((x) => this.claimStatusLabel(x)).join(', ') : null;
+  }
 
   /** Trendyol durum adı → Türkçe */
   private claimStatusLabel(status: string) {
@@ -251,9 +262,8 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
             fetchClaims?: (s: number, e: number, statuses?: string[]) => Promise<Array<Record<string, any>>>;
           };
           if (typeof adapter.fetchClaims !== 'function') continue;
-          // Sadece açık talepler: Created (talep oluşturuldu, paket yolda) + WaitingInAction (bize ulaştı)
-          const claims = (await adapter.fetchClaims(start, end, ['Created', 'WaitingInAction']))
-            .filter((c) => this.claimStage(this.trendyolClaimStatuses(c)));
+          // Trendyol panelindeki tüm sekmeler (Talep Oluşturulan, Aksiyon Bekleyen, Onaylanan, Reddedilen, İhtilaflı, Analiz, Askıda)
+          const claims = await adapter.fetchClaims(end - 90 * 86400000, end, IntegrationsService.TRENDYOL_CLAIM_STATUSES);
           let created = 0;
           let updated = 0;
           for (const claim of claims) {
@@ -351,6 +361,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       claimStatus: statusRaw ? this.hbClaimStatusLabel(statusRaw) : null,
       claimReason: reasons.join(' | ') || null,
       claimDate: claimDate && !Number.isNaN(claimDate.getTime()) ? claimDate : null,
+      claimPayload: claim as object,
     };
     const cargoTracking = this.pickField(claim, ['cargoTrackingNumber', 'trackingNumber', 'returnTrackingNumber', 'cargo.trackingNumber']);
 
@@ -427,7 +438,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       const note = String(ci.customerNote ?? ci.note ?? '').trim();
       return [reason, note].filter(Boolean).join(': ');
     }).filter(Boolean)));
-    const claimStatus = this.claimStage(statuses) ?? (statuses.map((x) => this.claimStatusLabel(x)).join(', ') || null);
+    const claimStatus = this.trendyolTabLabel(statuses);
     const claimReason = reasons.join(' | ') || null;
     const claimDate = claim.claimDate ? new Date(Number(claim.claimDate) || String(claim.claimDate)) : null;
     const customerName = [claim.customerFirstName, claim.customerLastName].filter(Boolean).join(' ') || null;
@@ -436,6 +447,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       claimStatus,
       claimReason,
       claimDate: claimDate && !Number.isNaN(claimDate.getTime()) ? claimDate : null,
+      claimPayload: claim as object,
     };
 
     // ERP'deki sipariş: Flora kayıtları FLORA_ önekli
@@ -2493,6 +2505,11 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       }
     }
     return out;
+  }
+
+  /** İade ekranı: Trendyol red / onay işlemleri (siparişin mağazasının hesabıyla) */
+  async trendyolClaimAdapter(company: 'ERHAN' | 'FLORA') {
+    return (company === 'ERHAN' ? await this.adapter('TRENDYOL') : await this.storeAdapter('TRENDYOL', company)) as unknown as TrendyolAdapter;
   }
 
   private async storeAdapter(platform: IntegrationPlatform, companyCode: string): Promise<IntegrationAdapter> {

@@ -2350,6 +2350,10 @@ model MarketplaceOrder {
   claimStatus  String?             @map("claim_status")
   claimReason  String?             @map("claim_reason") @db.Text
   claimDate    DateTime?           @map("claim_date")
+  /// Platformdan gelen ham iade talebi (red/onay için kalem id'leri)
+  claimPayload Json?               @map("claim_payload")
+  /// Kargo hasar tutanağı {type, cargoCompany, description, file, token, createdAt, whatsapp:{ok,at,message}}
+  damageReport Json?               @map("damage_report")
   returnVideos ReturnVideo[]
 
   @@unique([platform, externalOrderId])
