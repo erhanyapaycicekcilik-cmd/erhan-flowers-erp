@@ -217,7 +217,13 @@ export class ProductCenterController {
     return this.productCenter.matrixCreate(body);
   }
 
-  @Post('matrix/images')
+  @Post('matrix/update-costs')
+  @UseGuards(OwnerGuard)
+  matrixUpdateCosts(@Body() body: unknown) {
+    return this.productCenter.matrixUpdateCosts(body);
+  }
+
+    @Post('matrix/images')
   @UseGuards(OwnerGuard)
   matrixImages(@Body() body: unknown) {
     return this.productCenter.matrixSetImages(body);

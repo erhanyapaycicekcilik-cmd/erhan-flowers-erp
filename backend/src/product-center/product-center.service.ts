@@ -63,6 +63,11 @@ type QuickEntryPayload = {
   marketPrice?: unknown;
 };
 
+/** Bambu gövdesi başına yaprak adedi: 100 cm = 12, her 20 cm +2 (120 = 14, 140 = 16 …) */
+export function defaultLeavesPerBamboo(height: number) {
+  return Math.max(0, 12 + 2 * Math.round((height - 100) / 20));
+}
+
 @Injectable()
 export class ProductCenterService implements OnApplicationBootstrap {
   private readonly storeLogger = new Logger('ProductCenterStore');
@@ -1233,6 +1238,13 @@ export class ProductCenterService implements OnApplicationBootstrap {
     })).filter((c: any) => c.name);
     const heights = nums(b.heights);
     const bambooCards = Object.fromEntries(Object.entries((b.bambooCards ?? {}) as Record<string, unknown>).map(([k, v]) => [String(Math.trunc(Number(k))), Math.trunc(Number(v)) || 0]));
+    // Yaprak: her bambu gövdesine boya göre yaprak adedi (varsayılan 100 cm = 12, her 20 cm +2), tek yaprak stok kartı
+    const leafCardId = Math.trunc(Number(b.leafCardId)) || 0;
+    const leavesIn = (b.leaves && typeof b.leaves === 'object' ? b.leaves : {}) as Record<string, unknown>;
+    const leaves = Object.fromEntries(heights.map((h) => {
+      const v = Math.trunc(Number(leavesIn[String(h)]));
+      return [String(h), Number.isFinite(v) && v >= 0 && String(leavesIn[String(h)] ?? '') !== '' ? v : defaultLeavesPerBamboo(h)];
+    })) as Record<string, number>;
     const prices = (b.prices && typeof b.prices === 'object' ? b.prices : {}) as Record<string, unknown>;
     const only = Array.isArray(b.keys) ? new Set((b.keys as unknown[]).map(String)) : null;
     const categoryId = Math.trunc(Number(b.categoryId)) || null;
@@ -1245,13 +1257,14 @@ export class ProductCenterService implements OnApplicationBootstrap {
         potCosts: costMap((b.fixed as any).potCosts),
         bambooCosts: costMap((b.fixed as any).bambooCosts),
         overhead: money((b.fixed as any).overhead) ?? 0,
+        leafCost: money((b.fixed as any).leafCost),
         defaultStock: Math.max(0, Math.trunc(Number((b.fixed as any).defaultStock) || 0)),
       }
       : null;
     if (!pots.length || !colors.length || !heights.length) throw new BadRequestException('Saksı boyu/adet, renk ve bambu boyu girilmelidir.');
     const total = pots.reduce((n: number, p: any) => n + p.counts.length, 0) * colors.length * heights.length;
     if (total > 400) throw new BadRequestException(`Çok fazla kombinasyon (${total}); en fazla 400.`);
-    return { sourceCode, baseName, pots, colors, heights, bambooCards, prices, only, categoryId, fixed };
+    return { sourceCode, baseName, pots, colors, heights, bambooCards, leafCardId, leaves, prices, only, categoryId, fixed };
   }
 
   async matrixPlan(body: unknown) {
@@ -1264,7 +1277,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const extrasCost = extras.length ? await this.productionCosts.costOf(extras) : 0;
     const prefix = String(source.currentModelCode || source.proposedModelCode || source.product?.modelCode || input.sourceCode).trim().toUpperCase().replace(/-\d{2,3}$/, '');
 
-    const cardIds = [...Object.values(input.bambooCards), ...input.colors.flatMap((c: any) => Object.values(c.potCards) as number[])].filter((id) => id > 0);
+    const cardIds = [...Object.values(input.bambooCards), input.leafCardId, ...input.colors.flatMap((c: any) => Object.values(c.potCards) as number[])].filter((id) => id > 0);
     const cards = cardIds.length
       ? await this.prisma.stockCard.findMany({ where: { id: { in: cardIds } }, select: { id: true, name: true, stockQuantity: true } })
       : [];
@@ -1287,6 +1300,13 @@ export class ProductCenterService implements OnApplicationBootstrap {
       let cost: number;
       let bambooUnit = unitCost.get(bambooId) ?? 0;
       let potUnit = unitCost.get(potId) ?? 0;
+      const leafId = input.leafCardId && cardById.has(input.leafCardId) ? input.leafCardId : 0;
+      const leavesPer = input.leaves[String(height)] ?? defaultLeavesPerBamboo(height);
+      const leafQty = leavesPer * count;
+      let leafUnit = unitCost.get(leafId) ?? 0;
+      if (fixed && fixed.leafCost != null) leafUnit = fixed.leafCost;
+      if (leavesPer > 0 && !leafId && (!fixed || fixed.leafCost == null)) warnings.push('Yaprak adet maliyeti / stok kartı girilmedi');
+      const leafTotal = Math.round(leafUnit * leafQty * 100) / 100;
       if (fixed) {
         const b = fixed.bambooCosts[String(height)];
         const p = fixed.potCosts[String(pot.length)];
@@ -1294,25 +1314,27 @@ export class ProductCenterService implements OnApplicationBootstrap {
         if (p == null) warnings.push(`${pot.length} cm saksı maliyeti girilmedi`);
         bambooUnit = b ?? 0;
         potUnit = p ?? 0;
-        cost = Math.round((bambooUnit * count + potUnit + fixed.overhead) * 100) / 100;
+        cost = Math.round((bambooUnit * count + leafTotal + potUnit + fixed.overhead) * 100) / 100;
       } else {
         if (!bambooId || !cardById.has(bambooId)) warnings.push(`${height} cm bambu stok kartı seçilmedi`);
         if (!potId || !cardById.has(potId)) warnings.push(`${pot.length} cm ${color.name} saksı kartı seçilmedi`);
-        cost = Math.round((bambooUnit * count + potUnit + extrasCost) * 100) / 100;
+        cost = Math.round((bambooUnit * count + leafTotal + potUnit + extrasCost) * 100) / 100;
       }
       const calc = priceFromRecipe({ cost, profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping });
       const manual = Number(input.prices[key]);
       const bambooStock = cardById.get(bambooId)?.stockQuantity ?? 0;
       const potStock = cardById.get(potId)?.stockQuantity ?? 0;
+      const leafStock = leafId ? Math.floor(Number(cardById.get(leafId)?.stockQuantity ?? 0) / Math.max(1, leafQty)) : Infinity;
       rows.push({
         key, potLength: pot.length, color: color.name, colorCode: color.code, count, height,
         modelCode: `${prefix}-${pot.length}${color.code}-${count}-${height}`,
         productName: `${input.baseName} ${height} Cm ${count} Adet Bambulu ${pot.length} Cm ${color.name} Saksılı`.replace(/\s+/g, ' ').trim(),
-        bambooCardId: bambooId || null, potCardId: potId || null,
+        bambooCardId: bambooId || null, potCardId: potId || null, leafCardId: leafId || null, leafCardName: cardById.get(leafId)?.name ?? null,
+        leavesPerBamboo: leavesPer, leafQty, leafUnitCost: leafUnit, leafCost: leafTotal, leafSource: fixed && fixed.leafCost != null ? 'MANUAL' : 'AUTO',
         bambooCardName: cardById.get(bambooId)?.name ?? null, potCardName: cardById.get(potId)?.name ?? null,
         cost, bambooUnitCost: bambooUnit, potUnitCost: potUnit, overhead: fixed ? fixed.overhead : extrasCost,
         shopPrice: calc.shop, sitePrice: calc.site, price: manual > 0 ? Math.round(manual) : calc.marketplace,
-        stock: hasCards ? Math.max(0, Math.min(Math.floor(Number(bambooStock) / count), Math.floor(Number(potStock)))) : fixed ? fixed.defaultStock : 0,
+        stock: hasCards ? Math.max(0, Math.min(Math.floor(Number(bambooStock) / count), Math.floor(Number(potStock)), leafStock)) : fixed ? fixed.defaultStock : 0,
         warnings,
       });
     }
@@ -1399,20 +1421,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
           profitMarginPercent: Number(draft?.profitMarginPercent ?? 45), commissionPercent: Number(draft?.commissionPercent ?? source.commissionPercent ?? 21),
           vatPercent: Number(draft?.vatPercent ?? 20), shippingCost: Number(draft?.shippingCost ?? 0), desi: Number(draft?.desi ?? 1),
           marketplaceMarkupPercent: Number(draft?.marketplaceMarkupPercent ?? 35), campaignBufferPercent: Number(draft?.campaignBufferPercent ?? 0),
-          items: input.fixed ? [
-            // Sabit maliyet: MANUAL kalemler (stok kartı fiyatı değişse de maliyet değişmez; kart bağlıysa stok takibi için kalır)
-            { name: `Bambu ${row.height} cm${row.bambooCardName ? ` (${row.bambooCardName})` : ''}`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'MANUAL', stockCardId: row.bambooCardId, manualUnitCost: row.bambooUnitCost, isActive: true },
-            { name: `Saksı ${row.potLength} cm ${row.color}${row.potCardName ? ` (${row.potCardName})` : ''}`, group: 'POT', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: row.potCardId, manualUnitCost: row.potUnitCost, isActive: true },
-            ...(input.fixed.overhead > 0 ? [{ name: 'Genel gider', group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: input.fixed.overhead, isActive: true }] : []),
-          ] : [
-            { name: row.bambooCardName ?? `Bambu ${row.height} cm`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'AUTO', stockCardId: row.bambooCardId, manualUnitCost: 0, isActive: true },
-            { name: row.potCardName ?? `Saksı ${row.potLength} cm ${row.color}`, group: 'POT', quantity: 1, unit: 'adet', source: 'AUTO', stockCardId: row.potCardId, manualUnitCost: 0, isActive: true },
-            ...extras.map((it) => ({
-              name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source, stockCardId: it.stockCardId,
-              manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive, isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey,
-              defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
-            })),
-          ],
+          items: this.matrixRecipeItems(row, input, extras),
           pots: [],
         }, false, 'OWNER');
         results.push({ key: row.key, modelCode: row.modelCode, variantId: created.variantId, barcode: created.barcode, created: true, price: row.price });
@@ -1428,6 +1437,69 @@ export class ProductCenterService implements OnApplicationBootstrap {
       const note = `Ölçü: ${row.height} cm bambu, ${row.count} adet, ${row.potLength} cm ${row.color} saksı.`;
       return text ? `${text}\n\n${note}` : note;
     }
+  }
+
+  private matrixRecipeItems(row: Record<string, any>, input: ReturnType<ProductCenterService['matrixInput']>, extras: Array<any>) {
+    const leaf = row.leafQty > 0 ? [{
+      name: `Bambu yaprağı (${row.leavesPerBamboo} yaprak × ${row.count} bambu)${row.leafCardName ? ` (${row.leafCardName})` : ''}`,
+      group: 'LEAF_TRUNK', quantity: row.leafQty, unit: 'adet', source: row.leafSource, stockCardId: row.leafCardId,
+      manualUnitCost: row.leafSource === 'MANUAL' ? row.leafUnitCost : 0, isActive: true,
+    }] : [];
+    if (input.fixed) {
+      // Sabit maliyet: MANUAL kalemler (stok kartı fiyatı değişse de maliyet değişmez; kart bağlıysa stok takibi için kalır)
+      return [
+        { name: `Bambu gövde ${row.height} cm${row.bambooCardName ? ` (${row.bambooCardName})` : ''}`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'MANUAL', stockCardId: row.bambooCardId, manualUnitCost: row.bambooUnitCost, isActive: true },
+        ...leaf,
+        { name: `Saksı ${row.potLength} cm ${row.color}${row.potCardName ? ` (${row.potCardName})` : ''}`, group: 'POT', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: row.potCardId, manualUnitCost: row.potUnitCost, isActive: true },
+        ...(input.fixed.overhead > 0 ? [{ name: 'Genel gider', group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: input.fixed.overhead, isActive: true }] : []),
+      ];
+    }
+    return [
+      { name: row.bambooCardName ?? `Bambu gövde ${row.height} cm`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'AUTO', stockCardId: row.bambooCardId, manualUnitCost: 0, isActive: true },
+      ...leaf,
+      { name: row.potCardName ?? `Saksı ${row.potLength} cm ${row.color}`, group: 'POT', quantity: 1, unit: 'adet', source: 'AUTO', stockCardId: row.potCardId, manualUnitCost: 0, isActive: true },
+      ...extras.map((it) => ({
+        name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source, stockCardId: it.stockCardId,
+        manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive, isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey,
+        defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+      })),
+    ];
+  }
+
+  /** Açılmış kombinasyon ilanlarının reçetesini / maliyetini / fiyatını güncel ayarlarla yeniden yazar (pazaryerine göndermez). */
+  async matrixUpdateCosts(body: unknown) {
+    const plan = await this.matrixPlan(body);
+    const { source, extras, input } = plan;
+    const draft = source.productCostDraft;
+    const keepPrice = Boolean((body as any)?.keepPrice);
+    const results: Array<Record<string, unknown>> = [];
+    for (const row of plan.rows.filter((r) => r.exists && r.variantId)) {
+      if (row.warnings.length) { results.push({ key: row.key, modelCode: row.modelCode, ok: false, error: row.warnings.join('; ') }); continue; }
+      try {
+        const v = await this.prisma.trendyolProductVariant.findUnique({ where: { id: row.variantId }, select: { id: true, importSource: true, productId: true, trendyolSalePrice: true } });
+        if (!v || v.importSource !== 'MATRIX') { results.push({ key: row.key, modelCode: row.modelCode, ok: false, error: 'Kombinasyon ilanı değil' }); continue; }
+        const price = keepPrice ? Number(v.trendyolSalePrice ?? row.price) : row.price;
+        await this.productionCosts.saveVariantCostDraft(v.id, {
+          salePrice: price, marketplaceSalePrice: price,
+          profitMarginPercent: Number(draft?.profitMarginPercent ?? 45), commissionPercent: Number(draft?.commissionPercent ?? source.commissionPercent ?? 21),
+          vatPercent: Number(draft?.vatPercent ?? 20), shippingCost: Number(draft?.shippingCost ?? 0), desi: Number(draft?.desi ?? 1),
+          marketplaceMarkupPercent: Number(draft?.marketplaceMarkupPercent ?? 35), campaignBufferPercent: Number(draft?.campaignBufferPercent ?? 0),
+          items: this.matrixRecipeItems(row, input, extras),
+          pots: [],
+        }, false, 'OWNER');
+        if (!keepPrice) {
+          await this.prisma.trendyolProductVariant.update({ where: { id: v.id }, data: { trendyolSalePrice: new Prisma.Decimal(price), n11SalePrice: new Prisma.Decimal(price), hepsiburadaSalePrice: new Prisma.Decimal(price) } });
+        }
+        if (v.productId) {
+          await this.prisma.product.update({ where: { id: v.productId }, data: { costPrice: row.cost, ...(keepPrice ? {} : { shopPrice: row.shopPrice, sitePrice: row.sitePrice, marketPrice: price, listPrice: price }) } }).catch(() => undefined);
+        }
+        results.push({ key: row.key, modelCode: row.modelCode, variantId: v.id, ok: true, cost: row.cost, price });
+      } catch (error) {
+        results.push({ key: row.key, modelCode: row.modelCode, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    this.storeLogger.log(`Matris maliyet güncelleme: ${results.filter((r) => r.ok).length}/${results.length} ilan`);
+    return { updated: results.filter((r) => r.ok).length, items: results };
   }
 
   /**
