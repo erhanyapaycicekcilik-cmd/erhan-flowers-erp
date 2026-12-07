@@ -30,6 +30,12 @@ export class ProductCenterController {
     return this.bambooSeries.preview(body);
   }
 
+  @Post('bamboo-series/market/refresh')
+  @UseGuards(OwnerGuard)
+  bambooSeriesMarket(@Body() body: unknown) {
+    return this.bambooSeries.refreshMarket(body);
+  }
+
   @Get('bamboo-series/settings')
   @UseGuards(OwnerGuard)
   bambooSeriesSettings() {

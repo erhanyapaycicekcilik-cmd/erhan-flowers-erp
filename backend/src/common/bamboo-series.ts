@@ -1,6 +1,6 @@
 // Tekli bambu (saksısız) boy serisi: 50–250 cm, 10'ar cm (21 boy, her biri ayrı ilan). Ad çözümleme + maliyetten fiyat tablosu.
 // Sadece hesap yapar; veritabanına / pazaryerine dokunmaz.
-import { isPotlessName, priceFromRecipe } from './potless';
+import { isPotlessName, priceFromRecipe, psychRound } from './potless';
 
 export const BAMBOO_SERIES_MIN = 50;
 export const BAMBOO_SERIES_MAX = 250;
@@ -47,6 +47,8 @@ export function stemCostForHeight(height: number, s: Pick<BambooPricingSettings,
   return Math.round(((s.stemRefPrice * height) / Math.max(1, s.stemRefLength)) * 100) / 100;
 }
 
+export type BambooPriceSource = 'AUTO' | 'MARKET' | 'OURS' | 'COST';
+
 export type BambooPricingSettings = {
   stemRefLength: number; // referans gövde boyu (cm), varsayılan 200
   stemRefPrice: number; // referans gövdenin adet maliyeti (₺)
@@ -54,10 +56,15 @@ export type BambooPricingSettings = {
   leafEveryCm: number; // kaç cm'de bir
   leafStepCount: number; // kaç yaprak eklenir
   leafCost: number; // yaprak başı ₺
-  overhead: number; // ilan başı genel gider (paketleme, işçilik…)
-  profitMarginPercent: number;
+  laborCost: number; // ilan başı işçilik ₺ (montaj, yaprak takma)
+  overhead: number; // ilan başı paketleme / diğer gider ₺
+  shippingCost: number; // kargo maliyeti ₺ (kâr/KDV'den sonra fiyata eklenir — Ürün Merkezi kuralı)
+  profitMarginPercent: number; // hedef kâr (maliyetten fiyat)
+  minMarginPercent: number; // alt sınır: öneri bu kârın altına inmez
   vatPercent: number;
-  shippingCost: number;
+  priceSource: BambooPriceSource; // AUTO = piyasa → bizim mevcut → maliyet
+  marketOffsetPercent: number; // piyasa medyanına göre (ör. -5 = %5 altı)
+  oursOffsetPercent: number; // mevcut fiyatımıza göre
   leaves: Record<string, number>; // boy → yaprak adedi (elle değiştirilen)
   prices: Record<string, number>; // boy → elle pazaryeri fiyatı
 };
@@ -69,10 +76,15 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   leafEveryCm: 10,
   leafStepCount: 1,
   leafCost: 0,
+  laborCost: 0,
   overhead: 0,
-  profitMarginPercent: 45,
-  vatPercent: 20,
   shippingCost: 0,
+  profitMarginPercent: 45,
+  minMarginPercent: 20,
+  vatPercent: 20,
+  priceSource: 'AUTO',
+  marketOffsetPercent: -5,
+  oursOffsetPercent: 0,
   leaves: {},
   prices: {},
 };
@@ -90,23 +102,83 @@ const numMap = (v: unknown) => {
   }
   return out;
 };
+const SOURCES: BambooPriceSource[] = ['AUTO', 'MARKET', 'OURS', 'COST'];
 
 export function normalizeBambooPricing(input: unknown, base: BambooPricingSettings = DEFAULT_BAMBOO_PRICING): BambooPricingSettings {
   const b = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const d = DEFAULT_BAMBOO_PRICING;
+  const source = String(b.priceSource ?? '').toUpperCase() as BambooPriceSource;
   return {
-    stemRefLength: num(b.stemRefLength, base.stemRefLength ?? 200, 1, 1000),
-    stemRefPrice: num(b.stemRefPrice, base.stemRefPrice ?? 0),
-    leavesAt50: num(b.leavesAt50, base.leavesAt50 ?? 7, 0, 500),
-    leafEveryCm: num(b.leafEveryCm, base.leafEveryCm ?? 10, 1, 200),
-    leafStepCount: num(b.leafStepCount, base.leafStepCount ?? 1, 0, 50),
-    leafCost: num(b.leafCost, base.leafCost ?? 0),
-    overhead: num(b.overhead, base.overhead ?? 0),
-    profitMarginPercent: num(b.profitMarginPercent, base.profitMarginPercent ?? 45, 0, 500),
-    vatPercent: num(b.vatPercent, base.vatPercent ?? 20, 0, 100),
-    shippingCost: num(b.shippingCost, base.shippingCost ?? 0),
+    stemRefLength: num(b.stemRefLength, base.stemRefLength ?? d.stemRefLength, 1, 1000),
+    stemRefPrice: num(b.stemRefPrice, base.stemRefPrice ?? d.stemRefPrice),
+    leavesAt50: num(b.leavesAt50, base.leavesAt50 ?? d.leavesAt50, 0, 500),
+    leafEveryCm: num(b.leafEveryCm, base.leafEveryCm ?? d.leafEveryCm, 1, 200),
+    leafStepCount: num(b.leafStepCount, base.leafStepCount ?? d.leafStepCount, 0, 50),
+    leafCost: num(b.leafCost, base.leafCost ?? d.leafCost),
+    laborCost: num(b.laborCost, base.laborCost ?? d.laborCost),
+    overhead: num(b.overhead, base.overhead ?? d.overhead),
+    shippingCost: num(b.shippingCost, base.shippingCost ?? d.shippingCost),
+    profitMarginPercent: num(b.profitMarginPercent, base.profitMarginPercent ?? d.profitMarginPercent, 0, 500),
+    minMarginPercent: num(b.minMarginPercent, base.minMarginPercent ?? d.minMarginPercent, 0, 500),
+    vatPercent: num(b.vatPercent, base.vatPercent ?? d.vatPercent, 0, 100),
+    priceSource: SOURCES.includes(source) ? source : base.priceSource ?? d.priceSource,
+    marketOffsetPercent: num(b.marketOffsetPercent, base.marketOffsetPercent ?? d.marketOffsetPercent, -90, 200),
+    oursOffsetPercent: num(b.oursOffsetPercent, base.oursOffsetPercent ?? d.oursOffsetPercent, -90, 200),
     leaves: 'leaves' in b ? numMap(b.leaves) : base.leaves ?? {},
     prices: 'prices' in b ? numMap(b.prices) : base.prices ?? {},
   };
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export function median(values: number[]) {
+  const v = values.filter((x) => x > 0).sort((a, b) => a - b);
+  if (!v.length) return 0;
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : r2((v[m - 1] + v[m]) / 2);
+}
+
+export type RefPoint = { price: number; count: number; estimated: boolean };
+
+/**
+ * Boy → fiyat noktalarından (ör. 100 cm: 249 ₺) serideki her boy için referans: o boyda veri varsa medyan,
+ * yoksa iki komşu veri arasında doğrusal ara değer, uçlarda en yakın iki noktanın eğimiyle (en az %50'si) — "tahmini".
+ */
+export function referenceCurve(samples: Array<{ size: number; price: number }>, sizes: number[]): Map<number, RefPoint> {
+  const bucket = new Map<number, number[]>();
+  for (const x of samples) {
+    if (!(x.price > 0) || !(x.size > 0)) continue;
+    const key = Math.round(x.size / BAMBOO_SERIES_STEP) * BAMBOO_SERIES_STEP;
+    bucket.set(key, [...(bucket.get(key) ?? []), x.price]);
+  }
+  const pts = [...bucket.entries()].map(([size, prices]) => ({ size, price: median(prices), count: prices.length })).sort((a, b) => a.size - b.size);
+  const out = new Map<number, RefPoint>();
+  if (!pts.length) return out;
+  for (const size of sizes) {
+    const exact = pts.find((p) => p.size === size);
+    if (exact) { out.set(size, { price: exact.price, count: exact.count, estimated: false }); continue; }
+    let price: number;
+    const lo = [...pts].reverse().find((p) => p.size < size);
+    const hi = pts.find((p) => p.size > size);
+    if (lo && hi) price = lo.price + ((hi.price - lo.price) * (size - lo.size)) / (hi.size - lo.size);
+    else if (pts.length === 1) price = pts[0].price * (size / pts[0].size) ** 0.5;
+    else {
+      const [a, b] = lo ? [pts[pts.length - 2], pts[pts.length - 1]] : [pts[0], pts[1]];
+      const slope = Math.max(0, (b.price - a.price) / (b.size - a.size));
+      const edge = lo ? b : a;
+      price = Math.max(edge.price * 0.5, edge.price + slope * (size - edge.size));
+    }
+    out.set(size, { price: r2(price), count: 0, estimated: true });
+  }
+  return out;
+}
+
+/** Piyasa (rakip) arama sonucunu tekli bambu olarak sayabilir miyiz? Saksılı olanlar ve paravan/çoklu hariç. */
+export function isMarketSingleBamboo(name: string) {
+  const text = String(name ?? '');
+  if (!BAMBOO.test(text) || NOT_SINGLE.test(text) || MULTI_COUNT.test(text)) return false;
+  if (isPotlessName(text)) return true;
+  return !/saks[ıiIİ]/i.test(text); // saksıdan hiç söz etmeyen tekli bambu da sayılır
 }
 
 export type BambooPriceRow = {
@@ -114,35 +186,69 @@ export type BambooPriceRow = {
   leaves: number;
   stemCost: number;
   leafTotal: number;
-  cost: number;
-  shop: number;
-  site: number;
-  marketplace: number;
-  manual: boolean;
-  adjusted: boolean; // bir küçük boydan ucuz çıktığı için ona eşitlendi
+  cost: number; // gövde + yaprak + işçilik + paketleme (kargo hariç)
+  costPrice: number; // hedef kârla maliyetten pazaryeri fiyatı
+  floorPrice: number; // en düşük kârla fiyat (öneri bunun altına inmez)
+  market: RefPoint | null;
+  ours: RefPoint | null;
+  source: 'MANUAL' | 'MARKET' | 'OURS' | 'COST';
+  marketplace: number; // önerilen pazaryeri fiyatı
+  floored: boolean; // referans alt sınırın altında kaldığı için alt sınıra çekildi
+  adjusted: boolean; // küçük boydan ucuz çıktığı için ona eşitlendi
+  marginPercent: number | null; // önerilen fiyatla gerçekleşen kâr (KDV, kargo ve %35 pazaryeri payı ayrıldıktan sonra maliyete göre)
 };
 
-const r2 = (n: number) => Math.round(n * 100) / 100;
+/** Fiyattan geri hesap: pazaryeri = ((maliyet×(1+kâr))×(1+KDV) + kargo) × 1,35 → kâr %. */
+export function marginFromPrice(price: number, cost: number, s: Pick<BambooPricingSettings, 'vatPercent' | 'shippingCost'>) {
+  if (!(price > 0) || !(cost > 0)) return null;
+  const shopNet = (price / 1.35 - s.shippingCost) / (1 + s.vatPercent / 100);
+  return Math.round(((shopNet / cost) - 1) * 1000) / 10;
+}
 
-/** Her boy için maliyet → fiyat. Büyük boy küçük boydan ucuz olamaz (ucuz çıkarsa ona eşitlenir; …9 yuvarlamasıyla yan boylar aynı fiyatta olabilir). */
-export function bambooPriceTable(sizes: number[], s: BambooPricingSettings): BambooPriceRow[] {
+/**
+ * Her boy için fiyat: kaynak (AUTO = piyasa → bizim mevcut → maliyet) ± yüzde, …9 yuvarlı;
+ * en düşük kârın altına inmez; büyük boy küçük boydan ucuz olamaz. Elle yazılan fiyat aynen kalır.
+ */
+export function bambooPriceTable(
+  sizes: number[],
+  s: BambooPricingSettings,
+  refs: { market?: Map<number, RefPoint>; ours?: Map<number, RefPoint> } = {},
+): BambooPriceRow[] {
   const rows: BambooPriceRow[] = [];
   let prev = 0;
   for (const size of sizes) {
     const stemCost = stemCostForHeight(size, s);
     const leaves = s.leaves[String(size)] ?? leavesForHeight(size, s);
     const leafTotal = r2(leaves * s.leafCost);
-    const cost = r2(stemCost + leafTotal + s.overhead);
-    const calc = priceFromRecipe({ cost, profitMarginPercent: s.profitMarginPercent, vatPercent: s.vatPercent, shippingCost: s.shippingCost });
+    const cost = r2(stemCost + leafTotal + s.laborCost + s.overhead);
+    const pricing = (margin: number) => priceFromRecipe({ cost, profitMarginPercent: margin || 0.0001, vatPercent: s.vatPercent, shippingCost: s.shippingCost }).marketplace;
+    const costPrice = cost > 0 ? pricing(s.profitMarginPercent) : 0;
+    const floorPrice = cost > 0 ? pricing(s.minMarginPercent) : 0;
+    const market = refs.market?.get(size) ?? null;
+    const ours = refs.ours?.get(size) ?? null;
     const manualPrice = s.prices[String(size)];
-    let marketplace = manualPrice && manualPrice > 0 ? manualPrice : calc.marketplace;
-    let adjusted = false;
-    if (marketplace > 0 && prev > 0 && marketplace < prev && !(manualPrice > 0)) {
-      marketplace = prev;
-      adjusted = true;
+
+    let source: BambooPriceRow['source'] = 'COST';
+    let base = costPrice;
+    if (manualPrice > 0) { source = 'MANUAL'; base = manualPrice; }
+    else {
+      const order: Array<'MARKET' | 'OURS' | 'COST'> = s.priceSource === 'AUTO' ? ['MARKET', 'OURS', 'COST'] : [s.priceSource];
+      for (const o of order) {
+        if (o === 'MARKET' && market?.price) { source = 'MARKET'; base = market.price * (1 + s.marketOffsetPercent / 100); break; }
+        if (o === 'OURS' && ours?.price) { source = 'OURS'; base = ours.price * (1 + s.oursOffsetPercent / 100); break; }
+        if (o === 'COST') { source = 'COST'; base = costPrice; break; }
+      }
     }
+    let marketplace = source === 'MANUAL' ? base : psychRound(base);
+    let floored = false;
+    if (source !== 'MANUAL' && floorPrice > 0 && marketplace < floorPrice) { marketplace = floorPrice; floored = true; }
+    let adjusted = false;
+    if (source !== 'MANUAL' && marketplace > 0 && prev > 0 && marketplace < prev) { marketplace = prev; adjusted = true; }
     if (marketplace > 0) prev = marketplace;
-    rows.push({ size, leaves, stemCost, leafTotal, cost, shop: calc.shop, site: calc.site, marketplace, manual: manualPrice > 0, adjusted });
+    rows.push({
+      size, leaves, stemCost, leafTotal, cost, costPrice, floorPrice, market, ours, source, marketplace, floored, adjusted,
+      marginPercent: marginFromPrice(marketplace, cost, s),
+    });
   }
   return rows;
 }
