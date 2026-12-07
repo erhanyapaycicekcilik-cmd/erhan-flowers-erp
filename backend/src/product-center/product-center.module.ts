@@ -7,10 +7,11 @@ import { IntegrationsModule } from '../integrations/integrations.module';
 import { ImageProcessingModule } from '../image-processing/image-processing.module';
 import { ProductCenterController } from './product-center.controller';
 import { ProductCenterService } from './product-center.service';
+import { BambooSeriesService } from './bamboo-series.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, ProductionCostsModule, IntegrationsModule, ConfigModule, ImageProcessingModule],
   controllers: [ProductCenterController],
-  providers: [ProductCenterService],
+  providers: [ProductCenterService, BambooSeriesService],
 })
 export class ProductCenterModule {}

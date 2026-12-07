@@ -162,6 +162,14 @@ Sonra tarayıcıda: **http://localhost:3200**
 
 - **Kategori numarası bulma**: `GET /integrations/platform-categories/search?platform=TRENDYOL|HEPSIBURADA|N11&q=` (OWNER, 12 saat önbellek; Erhan hesaplarıyla): Trendyol `product/product-categories`, HB `get-all-categories?leaf=true`, N11 `/cdn/categories` → yaprak kategoriler yol ile. UI `components/PlatformCategoryFinder.tsx` (Kombinasyon İlan ekranında): "Bunu kullan" → `PATCH /categories/:id`. N11 de artık ürünün `n11CategoryId`'sini .env `CATEGORY_ID`'den önce kullanır
 
+## Tekli Bambu Boy Serisi (`/products/bambu-serisi`, OWNER; menü Ürünler)
+
+- Hedef: Erhan Flowers'ta tekli saksısız bambu 50–250 cm, 5'er cm (41 boy). **Sadece Erhan** (Flora hariç). Plan: 1) envanter + fiyat önizlemesi (sadece okuma, yapıldı) 2) Trendyol grup denemesi (2 boy) 3) eksik boyları açma + görseller 4) mevcut fiyatları revize + yayın
+- Backend `product-center/bamboo-series.service.ts` + `common/bamboo-series.ts`: `POST /product-center/bamboo-series/preview` (`{days, pricing?}`), `GET|POST /product-center/bamboo-series/settings` (`app_settings.bamboo_single_pricing`). İlan açmaz / fiyat göndermez
+- Tekli tespiti: adında bambu + saksısız, paravan/set/çoklu adet değil; boy addaki "150 Cm" (veya "1,5 m")
+- Maliyet: gövde = referans gövde fiyatı × boy / referans boy (varsayılan 200 cm; ör. 200 cm 14 ₺ → 160 cm 11,20 ₺) + kademeli yaprak (50 cm'de N, her X cm'de +Y; varsayılan 7, 10 cm, +1) × yaprak fiyatı + genel gider → `priceFromRecipe`. Büyük boy küçükten ucuz olamaz (eşitlenir)
+- Trendyol grupları (`groups`): 100–145 → 100 cm ilanı, 150–200 → 150 cm ilanı (varsayılan; ekranda değişir). Ana ilan kuralı: o boydaki ilanlardan **en çok favori → en çok değerlendirme → satış** (`compareAnchor`). Favori/değerlendirme `trendyolFavoriteCount/RatingCount` (Pazar Zekâsı senkronu)
+
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
 - Backend `backend/src/products/bulk-price.service.ts`: `POST /products/bulk-price/preview|apply` (`{mode:'PERCENT'|'AMOUNT', value, search?, minPrice?, maxPrice?, roundTo9?, variantIds?}`), `GET /products/bulk-price/status`, `POST /products/bulk-price/undo`
