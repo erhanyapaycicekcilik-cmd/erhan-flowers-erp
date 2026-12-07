@@ -7,6 +7,7 @@ import { AdminShell } from '@/components/AdminShell';
 import { api, apiFileUrl } from '@/lib/api';
 import { ProductPicker } from '@/components/ProductPicker';
 import { PlatformCategoryFinder } from '@/components/PlatformCategoryFinder';
+import { canvasToBlob, drawParavanCover } from '@/lib/paravan-cover';
 
 // Kombinasyon ilanları (bambu paravan): saksı boyu × bambu adedi × saksı rengi × bambu boyu.
 // Her kombinasyon ayrı ürün / ayrı ilan; maliyet reçeteden otomatik (bambu kartı × adet + saksı kartı + şablonun sarf/işçilik kalemleri).
@@ -80,6 +81,96 @@ function CardPicker({ cards, value, onChange, placeholder }: { cards: StockCard[
   );
 }
 
+// Ölçülü kapak görselleri (ilan başına): variantId → görsel yolu. Grup fotoğrafları yüklenirken kapak korunur.
+const COVERS_KEY = 'kombinasyon-olculu-kapak';
+function readCovers(): Record<string, string> {
+  try { return JSON.parse(window.localStorage.getItem(COVERS_KEY) || '{}') as Record<string, string>; } catch { return {}; }
+}
+function writeCovers(m: Record<string, string>) {
+  try { window.localStorage.setItem(COVERS_KEY, JSON.stringify(m)); } catch { /* yok */ }
+}
+
+// Her ilana kendi adet/boy/saksısıyla ölçülü kapak görseli (tarayıcıda çizilir, yapay zekâ yok → adet her zaman doğru).
+function MeasuredCovers({ rows, templateImages, onDone }: { rows: Row[]; templateImages: string[]; onDone: () => void }) {
+  const list = rows.filter((r) => r.variantId);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [pick, setPick] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [covers, setCovers] = useState<Record<string, string>>({});
+  useEffect(() => { setCovers(readCovers()); }, []);
+  const spec = (r: Row) => ({ count: r.count, height: r.height, potLength: r.potLength, color: r.color, colorCode: r.colorCode });
+  const sel = list[Math.min(pick, Math.max(0, list.length - 1))];
+
+  useEffect(() => {
+    if (!sel) return;
+    let alive = true;
+    drawParavanCover(spec(sel)).then((c) => { if (alive) setPreviewUrl(c.toDataURL('image/jpeg', 0.8)); }).catch((e) => setProgress((e as Error).message));
+    return () => { alive = false; };
+  }, [sel?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function apply(targets: Row[]) {
+    if (!targets.length) return;
+    if (!window.confirm(`${targets.length} ilanın ilk görseli ölçülü kapak olacak (diğer fotoğrafları kalır). Devam?`)) return;
+    setBusy(true);
+    const tpl = new Set(templateImages);
+    const next = { ...readCovers() };
+    let ok = 0;
+    const errors: string[] = [];
+    for (const r of targets) {
+      const id = r.variantId!;
+      setProgress(`${ok + errors.length + 1} / ${targets.length} hazırlanıyor…`);
+      try {
+        const blob = await canvasToBlob(await drawParavanCover(spec(r)));
+        const data = new FormData();
+        data.append('file', new File([blob], `olculu-kapak-${id}.jpg`, { type: 'image/jpeg' }));
+        const out = await api<{ imagePath: string }>(`/production-costs/variants/${id}/image`, { method: 'POST', body: data });
+        const old = next[String(id)];
+        const rest = (r.images ?? []).filter((x) => x !== old && x !== out.imagePath && !tpl.has(x));
+        await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [id], images: [out.imagePath, ...(rest.length ? rest : templateImages)] } });
+        next[String(id)] = out.imagePath;
+        writeCovers(next);
+        ok += 1;
+      } catch (e) { errors.push(`${r.modelCode}: ${(e as Error).message}`); }
+    }
+    setCovers(next);
+    setBusy(false);
+    setProgress(`${ok} ilana ölçülü kapak yazıldı.${errors.length ? ` Hata: ${errors.slice(0, 3).join('; ')}` : ''} Bitince "Pazaryerlerine gönder"e basın.`);
+    onDone();
+  }
+
+  const doneCount = list.filter((r) => covers[String(r.variantId)] && (r.images ?? [])[0] === covers[String(r.variantId)]).length;
+
+  return (
+    <div className="panel p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="font-bold">Ölçülü kapak görseli (ilk görsel)</div>
+        <span className="text-sm text-slate-600">{doneCount} / {list.length} ilanda var</span>
+      </div>
+      <p className="mt-1 text-xs text-slate-500">
+        Her ilanın ilk görseli kendi bambu adedi, bambu boyu, saksı boyu ve rengiyle ölçülü olarak çizilir (yapay zekâ değil, adet ve ölçüler her zaman doğru).
+        Diğer fotoğraflar (yakın çekim, ortam) aşağıdaki &quot;Görseller&quot; bölümünden gruplara bir kez yüklenir; kapak korunur.
+      </p>
+      <div className="mt-3 flex flex-wrap items-start gap-4">
+        {previewUrl
+          ? <img src={previewUrl} alt="Önizleme" className="h-64 w-64 rounded border object-contain" /> // eslint-disable-line @next/next/no-img-element
+          : <div className="flex h-64 w-64 items-center justify-center rounded border text-sm text-slate-400">Önizleme…</div>}
+        <div className="flex min-w-[220px] flex-1 flex-col gap-2">
+          <label className="text-xs text-slate-600">Önizlenecek ilan</label>
+          <select className="field !py-1 text-sm" value={pick} onChange={(e) => setPick(Number(e.target.value))}>
+            {list.map((r, i) => <option key={r.key} value={i}>{r.potLength} cm {r.color} · {r.count} adet · {r.height} cm{covers[String(r.variantId)] ? ' ✓' : ''}</option>)}
+          </select>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-primary !py-1 text-sm" disabled={busy || !list.length} onClick={() => apply(list)}>Hepsine ölçülü kapak yap ({list.length})</button>
+            <button type="button" className="btn btn-secondary !py-1 text-sm" disabled={busy || !sel} onClick={() => sel && apply([sel])}>Sadece bu ilana</button>
+          </div>
+          {progress && <div className="rounded bg-slate-50 p-2 text-sm">{progress}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 type GroupMode = 'COUNT' | 'COUNT_COLOR' | 'EACH';
 const GROUP_MODES: Array<{ key: GroupMode; label: string }> = [
   { key: 'COUNT', label: 'Saksı + bambu adedi (renkler aynı fotoğraf)' },
@@ -106,10 +197,16 @@ function ImageGroups({ rows, templateImages, onDone }: { rows: Row[]; templateIm
     return Array.from(m.entries()).map(([key, g]) => ({ key, ...g }));
   }, [rows, mode]);
   const tpl = new Set(templateImages);
-  const own = (r: Row) => (r.images ?? []).filter((x) => !tpl.has(x));
+  const covers = typeof window === 'undefined' ? {} : readCovers();
+  const coverSet = new Set(Object.values(covers));
+  const own = (r: Row) => (r.images ?? []).filter((x) => !tpl.has(x) && !coverSet.has(x));
 
   async function save(key: string, ids: number[], images: string[]) {
-    await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: ids, images: images.length ? images : templateImages } }); // hepsi silinirse şablon görseline döner
+    // İlanın ölçülü kapağı varsa ilk sırada kalır (grup fotoğrafları arkasına eklenir)
+    const withCover = ids.filter((id) => covers[String(id)]);
+    const plain = ids.filter((id) => !covers[String(id)]);
+    if (plain.length) await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: plain, images: images.length ? images : templateImages } }); // hepsi silinirse şablon görseline döner
+    for (const id of withCover) await api('/product-center/matrix/images', { method: 'POST', json: { variantIds: [id], images: [covers[String(id)], ...(images.length ? images : templateImages)] } });
     setMsg(`${ids.length} ilanın görseli kaydedildi.`);
     void key;
     onDone();
@@ -598,6 +695,10 @@ export default function CombinationListingPage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {preview && preview.items.some((r) => r.variantId) && (
+          <MeasuredCovers rows={preview.items} templateImages={preview.source.images ?? []} onDone={() => { void refreshQuiet(); }} />
         )}
 
         {preview && preview.items.some((r) => r.variantId) && (
