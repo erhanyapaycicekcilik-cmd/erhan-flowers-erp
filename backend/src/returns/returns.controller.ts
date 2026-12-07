@@ -5,7 +5,6 @@ import { extname, join } from 'path'
 import * as fs from 'fs'
 import { Response } from 'express'
 import { AuthGuard } from '../auth/auth.guard'
-import { OwnerGuard } from '../auth/owner.guard'
 import { ReturnsService } from './returns.service'
 
 @UseGuards(AuthGuard)
@@ -24,15 +23,13 @@ export class ReturnsController {
     return this.svc.syncFromPlatforms(Number(days) || 30, auto === '1')
   }
 
-  /** Hasar tutanağı WhatsApp ayarları (OWNER) */
+  /** Hasar tutanağı WhatsApp ayarları — personel de açabilir (anahtarlar GET'te maskeli döner) */
   @Get('whatsapp-settings')
-  @UseGuards(OwnerGuard)
   whatsappSettings() {
     return this.svc.whatsappSettings()
   }
 
   @Post('whatsapp-settings')
-  @UseGuards(OwnerGuard)
   saveWhatsappSettings(@Body() body: Record<string, unknown>) {
     return this.svc.saveWhatsappSettings(body)
   }
