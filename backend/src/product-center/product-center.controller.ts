@@ -72,6 +72,24 @@ export class ProductCenterController {
     return this.bambooSeries.applyPrices(body);
   }
 
+  @Post('bamboo-series/images/info')
+  @UseGuards(OwnerGuard)
+  bambooSeriesImagesInfo(@Body() body: unknown) {
+    return this.bambooSeries.imagesInfo(body);
+  }
+
+  @Post('bamboo-series/collage')
+  @UseGuards(OwnerGuard)
+  bambooSeriesCollage(@Body() body: unknown) {
+    return this.bambooSeries.makeCollage(body);
+  }
+
+  @Post('bamboo-series/images')
+  @UseGuards(OwnerGuard)
+  bambooSeriesApplyImages(@Body() body: unknown) {
+    return this.bambooSeries.applyImages(body);
+  }
+
   @Get('entries')
   entries(@Query('search') search?: string, @Query('store') store?: string) {
     return this.productCenter.listEntries(search, store);
