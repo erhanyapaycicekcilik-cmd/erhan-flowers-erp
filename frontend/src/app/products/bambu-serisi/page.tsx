@@ -199,6 +199,15 @@ type OpenedItem = { key: string; pack: number; size: number; variantId: number; 
 type BulkStatus = { running: boolean; total: number; done: number; ok: number; failed: number; errors: string[] };
 type SendResult = { id: number; platform: string; ok: boolean; errorMessage?: string };
 const SEND_PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11'];
+type ImagesInfo = {
+  candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string }>;
+  templateImages: string[];
+  collage: string | null;
+  collageSources: number[];
+  common: string[];
+  appliedAt: string | null;
+  existing: Array<{ variantId: number; pack: number; size: number; modelCode: string | null; status: string }>;
+};
 
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
 function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { missing: number; priceUpdates: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
@@ -207,11 +216,22 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
   const [note, setNote] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   const [bulk, setBulk] = useState<BulkStatus | null>(null);
+  const [info, setInfo] = useState<ImagesInfo | null>(null);
+  const [pick, setPick] = useState<number[]>([]);
+  const [includeExisting, setIncludeExisting] = useState(false);
+  const [appliedIds, setAppliedIds] = useState<number[]>([]);
 
   const loadOpened = async () => {
     try { setOpened((await api<{ items: OpenedItem[] }>('/product-center/bamboo-series/opened')).items); } catch { /* ilk açılışta boş */ }
   };
-  useEffect(() => { void loadOpened(); }, []);
+  const loadInfo = async () => {
+    try {
+      const r = await api<ImagesInfo>('/product-center/bamboo-series/images/info', { method: 'POST', json: { days } });
+      setInfo(r);
+      setPick((p) => (p.length ? p : r.collageSources.length ? r.collageSources : r.candidates.slice(0, 4).map((c) => c.variantId)));
+    } catch { /* bilgi alınamadı */ }
+  };
+  useEffect(() => { void loadOpened(); void loadInfo(); }, []);
 
   async function openMissing() {
     if (!window.confirm(`${missing} eksik ilan açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
@@ -231,6 +251,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     if (!targets.length) { setNote('Tüm açılan ilanların kapağı zaten var.'); return; }
     setBusy('cover'); setErrors([]);
     const errs: string[] = [];
+    const covers: Record<string, string> = {};
     let ok = 0;
     for (const o of targets) {
       setNote(`Ölçülü kapak ${ok + errs.length + 1} / ${targets.length} (${o.size} cm, ${o.pack} adet)…`);
@@ -238,22 +259,29 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
         const blob = await bambooCoverBlob(await drawBambooPackCover({ size: o.size, pack: o.pack }));
         const data = new FormData();
         data.append('file', new File([blob], `bambu-${o.size}-${o.pack}.jpg`, { type: 'image/jpeg' }));
-        await api(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data });
+        const out = await api<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data });
+        covers[String(o.variantId)] = out.imagePath;
         ok += 1;
       } catch (e) { errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); }
     }
+    // Kapaklar kaydedilir; ortak görseller (kolaj) uygulandıysa kapak + ortak liste yeniden yazılır
+    if (ok) {
+      try {
+        await api('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { covers, variantIds: Object.keys(covers).map(Number) } : { covers, recordOnly: true } });
+      } catch (e) { errs.push(`Kapak kaydı: ${(e as Error).message}`); }
+    }
     setErrors(errs);
-    setNote(`${ok} ilana ölçülü kapak eklendi (ilk görsel).${errs.length ? ` ${errs.length} hata.` : ''} Sıradaki adım: Pazaryerlerine gönder.`);
+    setNote(`${ok} ilana ölçülü kapak eklendi (ilk görsel).${errs.length ? ` ${errs.length} hata.` : ''} Sıradaki adım: Kolaj ve ortak görseller.`);
     await loadOpened();
     setBusy('');
   }
 
   async function sendAll() {
-    const ids = opened.map((o) => o.variantId);
+    const ids = Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
     if (!ids.length) return;
     const noCover = opened.filter((o) => !o.hasCover).length;
     if (noCover && !window.confirm(`${noCover} ilanın ölçülü kapağı yok. Yine de gönderilsin mi?`)) return;
-    if (!noCover && !window.confirm(`${ids.length} ilan Trendyol, Hepsiburada ve N11'e gönderilecek. Devam edilsin mi?`)) return;
+    if (!noCover && !window.confirm(`${ids.length} ilan${appliedIds.length ? ` (görseli değişen var olan ilanlar dahil)` : ''} Trendyol, Hepsiburada ve N11'e gönderilecek. Devam edilsin mi?`)) return;
     setBusy('send'); setErrors([]);
     const all: SendResult[] = [];
     const STEP = 2;
@@ -268,10 +296,33 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
       all.push(...results!);
     }
     const bad = all.filter((r) => !r.ok);
-    const code = new Map(opened.map((o) => [o.variantId, o.modelCode ?? o.key]));
+    const code = new Map<number, string>([...(info?.existing ?? []).map((x) => [x.variantId, x.modelCode ?? `${x.pack}-${x.size}`] as [number, string]), ...opened.map((o) => [o.variantId, o.modelCode ?? o.key] as [number, string])]);
     setErrors(bad.map((r) => `${code.get(r.id) ?? r.id} · ${r.platform}: ${r.errorMessage ?? 'hata'}`));
     setNote(`Gönderim bitti: ${all.length - bad.length} başarılı, ${bad.length} hatalı. Trendyol/HB onayı birkaç dakika sürebilir.`);
     setBusy('');
+  }
+
+  async function makeCollage() {
+    setBusy('collage'); setErrors([]); setNote('Kolaj hazırlanıyor…');
+    try {
+      const r = await api<{ imagePath: string }>('/product-center/bamboo-series/collage', { method: 'POST', json: { variantIds: pick } });
+      setNote('Kolaj hazır. Aşağıdaki sırayı kontrol edip "Görselleri uygula"ya basın.');
+      setInfo((i) => (i ? { ...i, collage: r.imagePath, collageSources: pick } : i));
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
+  }
+
+  const commonList = info?.collage ? Array.from(new Set([info.collage, ...(info.templateImages ?? [])])).slice(0, 5) : [];
+
+  async function applyImages() {
+    const n = opened.length + (includeExisting ? info?.existing.length ?? 0 : 0);
+    if (!window.confirm(`${n} ilanın görselleri değişecek: 1. görsel kendi kapağı, 2. kolaj, sonrası herkeste aynı. Pazaryerine henüz gitmez. Devam edilsin mi?`)) return;
+    setBusy('images'); setErrors([]);
+    try {
+      const r = await api<{ updated: number; variantIds: number[] }>('/product-center/bamboo-series/images', { method: 'POST', json: { common: commonList, includeExisting, days } });
+      setAppliedIds(r.variantIds);
+      setNote(`${r.updated} ilanın görselleri güncellendi. Sıradaki adım: Pazaryerlerine gönder.`);
+      await loadOpened(); await loadInfo();
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
   async function applyPrices() {
@@ -310,15 +361,58 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || opened.length === covered} onClick={() => void makeCovers()}>{busy === 'cover' ? 'Hazırlanıyor…' : `${opened.length - covered} kapak yap`}</button>
         </div>
         <div className={step}>
-          <div className="font-semibold">C) Pazaryerlerine gönder</div>
-          <div className="my-1 text-xs text-slate-500">Açılan {opened.length} ilan → Trendyol, Hepsiburada, N11.</div>
-          <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void sendAll()}>{busy === 'send' ? 'Gönderiliyor…' : `${opened.length} ilanı gönder`}</button>
+          <div className="font-semibold">D) Pazaryerlerine gönder</div>
+          <div className="my-1 text-xs text-slate-500">Açılan {opened.length} ilan{appliedIds.length ? ' + görseli değişenler' : ''} → Trendyol, Hepsiburada, N11.</div>
+          <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void sendAll()}>{busy === 'send' ? 'Gönderiliyor…' : `${new Set([...opened.map((o) => o.variantId), ...appliedIds]).size} ilanı gönder`}</button>
         </div>
         <div className={step}>
-          <div className="font-semibold">D) Var olanların fiyatını düzelt</div>
+          <div className="font-semibold">E) Var olanların fiyatını düzelt</div>
           <div className="my-1 text-xs text-slate-500">{priceUpdates} aktif ilan yeni fiyata çekilir ve gönderilir (geri alınabilir).</div>
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || priceUpdates === 0} onClick={() => void applyPrices()}>{busy === 'price' ? (bulk ? `${bulk.done} / ${bulk.total}` : 'Başlıyor…') : `${priceUpdates} fiyatı güncelle`}</button>
         </div>
+      </div>
+      <div className={`${step} mt-3`}>
+        <div className="font-semibold">C) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)</div>
+        <div className="my-1 text-xs text-slate-500">
+          En çok satan bambu ilanlarından 2–4 tanesini seçin → 2×2 kolaj olur. Her ilanda: <b>1. görsel kendi ölçülü kapağı</b>, <b>2. kolaj</b>, sonrası en çok satan tekli bambunun görselleri — 2. görselden sonrası herkeste aynı.
+        </div>
+        {!info ? <div className="text-xs text-slate-400">Yükleniyor…</div> : (
+          <>
+            <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
+              {info.candidates.map((c) => {
+                const on = pick.includes(c.variantId);
+                return (
+                  <button key={c.variantId} type="button" onClick={() => setPick((p) => (on ? p.filter((x) => x !== c.variantId) : p.length >= 4 ? p : [...p, c.variantId]))}
+                    className={`rounded border p-1 text-left text-[11px] ${on ? 'border-emerald-600 ring-2 ring-emerald-500' : 'border-line opacity-70'}`}>
+                    <img src={apiFileUrl(c.image)} alt="" className="h-24 w-full object-cover" />
+                    <div className="line-clamp-2">{c.productName}</div>
+                    <div className="font-semibold">{c.sold} satış {on ? `· ${pick.indexOf(c.variantId) + 1}. kare` : ''}</div>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || pick.length < 2} onClick={() => void makeCollage()}>{busy === 'collage' ? 'Hazırlanıyor…' : `Kolajı yap (${pick.length} ilan)`}</button>
+              <label className="flex items-center gap-1 text-xs">
+                <input type="checkbox" checked={includeExisting} onChange={(e) => setIncludeExisting(e.target.checked)} />
+                Var olan {info.existing.length} seri ilanına da uygula (onların 1. görseli kendi görseli kalır)
+              </label>
+            </div>
+            {commonList.length > 0 && (
+              <div className="mt-2">
+                <div className="text-xs text-slate-500">Her ilanda görsel sırası:</div>
+                <div className="mt-1 flex flex-wrap items-end gap-2">
+                  <div className="flex h-24 w-24 items-center justify-center rounded border border-dashed border-emerald-600 text-center text-[11px]">1. kendi ölçülü kapağı</div>
+                  {commonList.map((img, i) => (
+                    <div key={img} className="text-center text-[11px]"><img src={apiFileUrl(img)} alt="" className="h-24 w-24 rounded border border-line object-cover" />{i + 2}. {i === 0 ? 'kolaj' : 'ortak'}</div>
+                  ))}
+                </div>
+                <button type="button" className="btn btn-primary mt-2 !py-1 text-sm" disabled={!!busy || (opened.length === 0 && !includeExisting)} onClick={() => void applyImages()}>{busy === 'images' ? 'Uygulanıyor…' : 'Görselleri uygula'}</button>
+                {info.appliedAt && <span className="ml-2 text-xs text-slate-500">Son uygulama: {new Date(info.appliedAt).toLocaleString('tr-TR')}</span>}
+              </div>
+            )}
+          </>
+        )}
       </div>
       {note && <div className="mt-3 rounded-md bg-white p-2 font-medium">{note}</div>}
       {errors.length > 0 && <ul className="mt-2 max-h-40 overflow-auto rounded-md bg-red-50 p-2 text-xs text-red-700">{errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}

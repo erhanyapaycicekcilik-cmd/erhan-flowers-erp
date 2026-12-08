@@ -1,4 +1,8 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { execFile } from 'child_process';
+import { promises as fs } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
 import { Prisma } from '../generated/prisma-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
@@ -30,6 +34,10 @@ const CARGO_KEY = 'bamboo_pack_cargo';
 export const SERIES_MAP_KEY = 'bamboo_series_map';
 // Yeni açılan seri ilanlarının model kodu: ERH-BMB-<boy>-<paket> (ör. ERH-BMB-180-10)
 export const SERIES_CODE_PREFIX = 'ERH-BMB';
+// Seri görselleri: kolaj + ortak görseller (2. görselden sonrası her ilanda aynı), ilan başına kapak, eski görsellerin yedeği
+const IMAGES_KEY = 'bamboo_series_images';
+const MAX_IMAGES = 6;
+type SeriesImages = { collage: string | null; collageSources: number[]; common: string[]; covers: Record<string, string>; backup: Record<string, { images: unknown; imageUrls: unknown }>; appliedAt: string | null };
 const DEFAULT_MARKET_KEYWORDS = ['yapay bambu 10 adet', 'yapay bambu 10 lu', 'yapay bambu 5 adet', 'ıslak doku bambu', 'yapay bambu çubuğu'];
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number; keyword: string };
@@ -503,6 +511,156 @@ export class BambooSeriesService {
     return { created, errors };
   }
 
+  private async imagesState(): Promise<SeriesImages> {
+    const s = (await this.readSetting<Partial<SeriesImages>>(IMAGES_KEY)) ?? {};
+    return { collage: s.collage ?? null, collageSources: s.collageSources ?? [], common: s.common ?? [], covers: s.covers ?? {}, backup: s.backup ?? {}, appliedAt: s.appliedAt ?? null };
+  }
+
+  private firstImage(images: unknown): string | null {
+    if (!Array.isArray(images)) return null;
+    const x = images.find((i) => typeof i === 'string' && i.trim());
+    return typeof x === 'string' ? x.trim() : null;
+  }
+
+  /**
+   * Kolaj için en çok satan bambu ilanları (seriden açılanlar hariç; ilk görseli olan, aynı görsel tekrar etmez)
+   * + şu anki seri görsel durumu (kolaj, ortak liste).
+   */
+  async imagesInfo(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const plan = await this.preview({ days: input.days });
+    const state = await this.imagesState();
+    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const openedIds = new Set(Object.values(seriesMap).map(Number));
+    const all = new Map<number, Listing>();
+    for (const l of [...plan.rows.flatMap((r) => r.listings), ...plan.others, ...plan.templates]) if (!openedIds.has(l.variantId)) all.set(l.variantId, l);
+    const sorted = [...all.values()].filter((l) => l.imageCount > 0).sort((a, b) => b.sold - a.sold || b.favorites - a.favorites);
+    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: sorted.slice(0, 60).map((l) => l.variantId) } }, select: { id: true, images: true } });
+    const img = new Map(vs.map((v) => [v.id, this.firstImage(v.images)]));
+    const seen = new Set<string>();
+    const candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string }> = [];
+    for (const l of sorted.slice(0, 60)) {
+      const image = img.get(l.variantId);
+      if (!image || seen.has(image)) continue;
+      seen.add(image);
+      candidates.push({ variantId: l.variantId, modelCode: l.modelCode, productName: l.productName, sold: l.sold, image });
+      if (candidates.length >= 12) break;
+    }
+    const existing = plan.rows.flatMap((r) => r.listings.map((l) => ({ variantId: l.variantId, pack: r.pack, size: r.size, modelCode: l.modelCode, status: l.status }))).filter((l) => !openedIds.has(l.variantId));
+    return {
+      candidates,
+      templateImages: plan.summary.template?.images ?? [],
+      collage: state.collage,
+      collageSources: state.collageSources,
+      common: state.common,
+      appliedAt: state.appliedAt,
+      existing,
+    };
+  }
+
+  /** Seçilen (en fazla 4) ilanın ilk görselinden 2×2 kolaj (1200×1200, beyaz zemin) — ffmpeg ile. */
+  async makeCollage(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const ids = Array.from(new Set((Array.isArray(input.variantIds) ? input.variantIds : []).map((x) => Math.trunc(Number(x))).filter((x) => x > 0))).slice(0, 4);
+    if (ids.length < 2) throw new BadRequestException('Kolaj için en az 2 ilan seçin.');
+    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: 'ERHAN' }, select: { id: true, images: true } });
+    const sources = ids.map((id) => this.firstImage(vs.find((v) => v.id === id)?.images)).filter((x): x is string => Boolean(x));
+    if (sources.length < 2) throw new BadRequestException('Seçilen ilanların görseli yok.');
+    while (sources.length < 4) sources.push(sources[sources.length % 2]);
+    const tmp = await fs.mkdtemp(join(tmpdir(), 'bambu-kolaj-'));
+    try {
+      const files: string[] = [];
+      for (let i = 0; i < 4; i += 1) files.push(await this.localImage(sources[i], join(tmp, `in-${i}`)));
+      const dir = join(process.cwd(), 'uploads', 'trendyol-variants');
+      await fs.mkdir(dir, { recursive: true });
+      const name = `bambu-kolaj-${Date.now()}.jpg`;
+      // şeffaf PNG'ler siyaha dönmesin: her kare beyaz zemin üstüne bindirilir
+      const cell = (i: number) => `color=white:s=600x600:d=1[b${i}];[${i}:v]scale=584:584:force_original_aspect_ratio=decrease,format=rgba[f${i}];[b${i}][f${i}]overlay=(W-w)/2:(H-h)/2,setsar=1[v${i}]`;
+      const filter = `${[0, 1, 2, 3].map(cell).join(';')};[v0][v1][v2][v3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0[out]`;
+      const args = ['-y', ...files.flatMap((f) => ['-i', f]), '-filter_complex', filter, '-map', '[out]', '-frames:v', '1', '-q:v', '3', join(dir, name)];
+      await new Promise<void>((resolve, reject) => execFile('ffmpeg', args, { timeout: 60000 }, (err, _o, stderr) => (err ? reject(new Error(`Kolaj oluşturulamadı: ${String(stderr).split('\n').filter(Boolean).slice(-1)[0] ?? err.message}`)) : resolve())));
+      const imagePath = `/uploads/trendyol-variants/${name}`;
+      const state = await this.imagesState();
+      await this.writeSetting(IMAGES_KEY, { ...state, collage: imagePath, collageSources: ids });
+      return { imagePath };
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private async localImage(src: string, base: string) {
+    if (src.startsWith('/uploads/')) return join(process.cwd(), src.replace(/^\/+/, ''));
+    if (!/^https?:\/\//i.test(src)) throw new BadRequestException(`Görsel okunamadı: ${src}`);
+    const res = await fetch(src);
+    if (!res.ok) throw new BadRequestException(`Görsel indirilemedi (${res.status}): ${src}`);
+    const file = `${base}.img`;
+    await fs.writeFile(file, Buffer.from(await res.arrayBuffer()));
+    return file;
+  }
+
+  /**
+   * Seri ilanlarının görselleri: 1. görsel ilanın kendi kapağı (yoksa mevcut ilk görseli), 2. ve sonrası HERKESTE AYNI
+   * (kolaj + ortak görseller, toplam en fazla 6). Seriden açılanlar her zaman; var olan seri ilanları `includeExisting` ile.
+   * Eski görseller ilk değişiklikte `bamboo_series_images.backup`'a yazılır. Pazaryerine göndermez.
+   */
+  async applyImages(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const state = await this.imagesState();
+    const okPath = (x: unknown) => typeof x === 'string' && /^(\/uploads\/|https?:\/\/)/i.test(x.trim());
+    const covers = { ...state.covers };
+    if (input.covers && typeof input.covers === 'object') {
+      for (const [k, v] of Object.entries(input.covers as Record<string, unknown>)) if (Number(k) > 0 && okPath(v)) covers[String(Math.trunc(Number(k)))] = String(v).trim();
+    }
+    if (input.recordOnly) {
+      await this.writeSetting(IMAGES_KEY, { ...state, covers });
+      return { updated: 0, variantIds: [], common: state.common };
+    }
+    const common = Array.isArray(input.common)
+      ? Array.from(new Set(input.common.filter(okPath).map((x) => String(x).trim()))).slice(0, MAX_IMAGES - 1)
+      : state.common;
+    if (!common.length) throw new BadRequestException('Ortak görsel listesi boş (önce kolajı yapın).');
+    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const ids = new Set(Object.values(seriesMap).map(Number).filter((n) => n > 0));
+    if (input.includeExisting) {
+      const plan = await this.preview({ days: input.days });
+      for (const l of plan.rows.flatMap((r) => r.listings)) ids.add(l.variantId);
+    }
+    if (Array.isArray(input.variantIds)) {
+      const only = new Set(input.variantIds.map(Number));
+      for (const id of [...ids]) if (!only.has(id)) ids.delete(id);
+    }
+    if (!ids.size) throw new BadRequestException('Görseli değişecek ilan yok.');
+    const vs = await this.prisma.trendyolProductVariant.findMany({
+      where: { id: { in: [...ids] }, storeCode: 'ERHAN' },
+      select: { id: true, images: true, productId: true, product: { select: { id: true, imageUrls: true } } },
+    });
+    const backup = { ...state.backup };
+    const commonSet = new Set(common);
+    let updated = 0;
+    for (const v of vs) {
+      if (!backup[String(v.id)]) backup[String(v.id)] = { images: v.images, imageUrls: v.product?.imageUrls ?? null };
+      const current = this.firstImage(v.images);
+      const old = backup[String(v.id)];
+      // Kapak: kayıtlı kapak → yoksa ilk görsel (ortak listede değilse, kolaj değilse)
+      const first = covers[String(v.id)] ?? (current && !commonSet.has(current) && current !== state.collage ? current : this.firstImage(old.images) ?? null);
+      const images = Array.from(new Set([...(first ? [first] : []), ...common])).slice(0, MAX_IMAGES);
+      const productId = v.productId ?? v.product?.id ?? null;
+      await this.prisma.$transaction([
+        this.prisma.trendyolProductVariant.update({ where: { id: v.id }, data: { images: images as Prisma.InputJsonValue } }),
+        ...(productId
+          ? [
+              // ürün kartında sadece ortak liste: yayında variant.images + product.imageUrls birleşir → sıra korunur
+              this.prisma.product.update({ where: { id: productId }, data: { imageUrls: common as Prisma.InputJsonValue } }),
+              this.prisma.mediaFile.deleteMany({ where: { productId, folderName: 'Trendyol Varyasyon Görselleri', filePath: { notIn: images } } }),
+            ]
+          : []),
+      ]);
+      updated += 1;
+    }
+    await this.writeSetting(IMAGES_KEY, { ...state, covers, common, backup, appliedAt: new Date().toISOString() });
+    return { updated, variantIds: vs.map((v) => v.id), common };
+  }
+
   /** Bu seriden açılmış ilanlar (kapak / gönderim için): "paket-boy" → ilan. */
   async opened() {
     const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
@@ -513,6 +671,9 @@ export class BambooSeriesService {
       select: { id: true, barcode: true, currentModelCode: true, productName: true, images: true, status: true, trendyolSalePrice: true, product: { select: { imageUrls: true } } },
     });
     const byId = new Map(vs.map((v) => [v.id, v]));
+    const imgState = await this.imagesState();
+    const covers = imgState.covers;
+    const common = new Set([...imgState.common, ...(imgState.collage ? [imgState.collage] : [])]);
     const items = Object.entries(seriesMap).flatMap(([key, id]) => {
       const v = byId.get(Number(id));
       if (!v) return [];
@@ -520,7 +681,7 @@ export class BambooSeriesService {
       const images = Array.isArray(v.images) ? (v.images as unknown[]).map(String) : [];
       // Kapak = ürün kartındaki (şablon) görsellerde olmayan ilk görsel
       const base = new Set(Array.isArray(v.product?.imageUrls) ? (v.product!.imageUrls as unknown[]).map(String) : []);
-      return [{ key, pack, size, variantId: v.id, modelCode: v.currentModelCode, productName: v.productName, barcode: v.barcode, status: v.status, price: Number(v.trendyolSalePrice ?? 0), images, hasCover: Boolean(images[0]) && !base.has(images[0]) }];
+      return [{ key, pack, size, variantId: v.id, modelCode: v.currentModelCode, productName: v.productName, barcode: v.barcode, status: v.status, price: Number(v.trendyolSalePrice ?? 0), images, hasCover: Boolean(images[0]) && (covers[String(v.id)] === images[0] || (!base.has(images[0]) && !common.has(images[0]))) }];
     }).sort((a, b) => a.pack - b.pack || a.size - b.size);
     return { items };
   }
