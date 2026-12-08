@@ -9,9 +9,10 @@ import { ProductCenterController } from './product-center.controller';
 import { ProductCenterService } from './product-center.service';
 import { BambooSeriesService } from './bamboo-series.service';
 import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
+import { ProductsModule } from '../products/products.module';
 
 @Module({
-  imports: [PrismaModule, AuthModule, ProductionCostsModule, IntegrationsModule, ConfigModule, ImageProcessingModule],
+  imports: [PrismaModule, AuthModule, ProductionCostsModule, IntegrationsModule, ConfigModule, ImageProcessingModule, ProductsModule],
   controllers: [ProductCenterController],
   providers: [ProductCenterService, BambooSeriesService, TrendyolScraperService],
 })

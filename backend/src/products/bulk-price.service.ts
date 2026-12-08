@@ -157,6 +157,28 @@ export class BulkPriceService {
     return { started: true, count: rows.length };
   }
 
+  /**
+   * Hedef fiyatlarla uygula (ör. Bambu Paket Serisi fiyat düzeltmesi): her ilana verilen fiyat yazılır ve
+   * pazaryerlerine bilerek indirim izniyle gider. Eski fiyatlar "Son işlemi geri al" için saklanır.
+   */
+  async applyTargets(items: Array<{ variantId: number; price: number }>, label = 'Hedef fiyat') {
+    if (this.job.running) throw new BadRequestException('Devam eden bir toplu fiyat işlemi var, bitmesini bekleyin.');
+    const clean = items
+      .map((i) => ({ variantId: Math.trunc(Number(i.variantId)), price: Math.round(Number(i.price) * 100) / 100 }))
+      .filter((i) => i.variantId > 0 && i.price > 0);
+    if (!clean.length) throw new BadRequestException('Uygulanacak fiyat yok.');
+    const current = await this.prisma.trendyolProductVariant.findMany({
+      where: { id: { in: clean.map((i) => i.variantId) } },
+      select: { id: true, trendyolSalePrice: true },
+    });
+    const old = new Map(current.map((v) => [v.id, Number(v.trendyolSalePrice ?? 0)]));
+    const undo = { at: new Date().toISOString(), params: { label }, items: clean.map((i) => ({ variantId: i.variantId, price: old.get(i.variantId) ?? 0 })).filter((i) => i.price > 0) };
+    await this.prisma.appSetting.upsert({ where: { key: UNDO_KEY }, create: { key: UNDO_KEY, value: JSON.stringify(undo) }, update: { value: JSON.stringify(undo) } });
+    this.start('APPLY', clean.length);
+    setImmediate(() => this.run(clean).catch((e) => this.logger.error('Hedef fiyat hatası', e)));
+    return { started: true, count: clean.length };
+  }
+
   async lastUndo() {
     const row = await this.prisma.appSetting.findUnique({ where: { key: UNDO_KEY } });
     if (!row) return null;
