@@ -43,6 +43,28 @@ export function classifyBambooName(name: string): { ok: boolean; pack: number; r
   return { ok: true, pack };
 }
 
+function normalizeAssign(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    const value = String(x ?? '').trim().toUpperCase();
+    if (/^\d+$/.test(k) && (/^\d+-\d+$/.test(value) || value === 'OUT')) out[k] = value;
+  }
+  return out;
+}
+
+/** Seri dışı kalan ilan: neden + (varsa) önerilen satır "paket-boy". */
+export function bambooMatchHint(size: number | null, pack: number, packs: number[], sizes: number[]): { reason: string; suggestion: string | null } {
+  const min = sizes[0];
+  const max = sizes[sizes.length - 1];
+  const nearest = size != null ? Math.min(max, Math.max(min, Math.round(size / 10) * 10)) : null;
+  const packOk = packs.includes(pack);
+  const reasons: string[] = [];
+  if (size == null) reasons.push('adında boy yok');
+  else if (!sizes.includes(size)) reasons.push(size < min || size > max ? `boy ${size} cm aralık dışında` : `boy ${size} cm 10'un katı değil`);
+  if (!packOk) reasons.push(pack === 1 ? 'adında paket adedi yok (tekli sayıldı)' : `${pack}'li paket`);
+  return { reason: reasons.join(', ') || 'seri dışı', suggestion: packOk && nearest != null ? `${pack}-${nearest}` : null };
+}
+
 /** Paket: adet, koli kesiti ve paket başına giderler (₺, paket başına; costBasis = PACK iken). */
 export type BambooPack = {
   count: number;
@@ -84,6 +106,7 @@ export type BambooPricingSettings = {
   prices: Record<string, number>; // "paket-boy" (ör. "10-180") → elle e-ticaret fiyatı
   costs: Record<string, number>; // "paket-boy" → elle paket malzeme maliyeti (gövde + yaprak yerine)
   templateVariantId: number | null; // elle seçilen görsel şablonu ilanı (boşsa en çok satan tekli bambu)
+  assign: Record<string, string>; // variantId → "paket-boy" (elle plana dahil) veya "OUT" (plandan çıkar)
 };
 
 export const DEFAULT_BAMBOO_PACKS: BambooPack[] = [
@@ -117,6 +140,7 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   prices: {},
   costs: {},
   templateVariantId: null,
+  assign: {},
 };
 
 const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
@@ -182,6 +206,7 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     templateVariantId: 'templateVariantId' in b
       ? (Number(b.templateVariantId) > 0 ? Math.trunc(Number(b.templateVariantId)) : null)
       : base.templateVariantId ?? null,
+    assign: 'assign' in b ? normalizeAssign(b.assign) : base.assign ?? {},
   };
 }
 
