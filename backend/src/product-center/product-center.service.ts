@@ -1729,7 +1729,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
 
   // Barkod serileri ayrı: Flora Yapay Çiçek yeni barkodları 8699… aralığından (seri no 900000000+),
   // Erhan Flowers kendi aralığından devam eder. Her barkod tüm tablolarda tekillik kontrolünden geçer.
-  private async nextEan13Barcode(tx: Prisma.TransactionClient, store: string = 'ERHAN') {
+  async nextEan13Barcode(tx: Prisma.TransactionClient, store: string = 'ERHAN') {
     const prefix = '869';
     const isFlora = normalizeStoreCode(store) === 'FLORA';
     const seriesMin = isFlora ? 900000000 : 0;

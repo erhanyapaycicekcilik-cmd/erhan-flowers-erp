@@ -1,8 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '../generated/prisma-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
 import { IntegrationsService } from '../integrations/integrations.service';
+import { ProductionCostsService } from '../production-costs/production-costs.service';
+import { BulkPriceService } from '../products/bulk-price.service';
+import { revalidateSite } from '../common/site-revalidate';
+import { ProductCenterService } from './product-center.service';
 import {
   BambooPricingSettings,
   DEFAULT_BAMBOO_PRICING,
@@ -24,6 +28,8 @@ const MARKET_KEY = 'bamboo_pack_market';
 const CARGO_KEY = 'bamboo_pack_cargo';
 // Bu seriden açılan ilanlar ("paket-boy" → variantId). İlan açma adımı buraya yazar; dolu satır bir daha açılmaz.
 export const SERIES_MAP_KEY = 'bamboo_series_map';
+// Yeni açılan seri ilanlarının model kodu: ERH-BMB-<boy>-<paket> (ör. ERH-BMB-180-10)
+export const SERIES_CODE_PREFIX = 'ERH-BMB';
 const DEFAULT_MARKET_KEYWORDS = ['yapay bambu 10 adet', 'yapay bambu 10 lu', 'yapay bambu 5 adet', 'ıslak doku bambu', 'yapay bambu çubuğu'];
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number; keyword: string };
@@ -69,6 +75,9 @@ export class BambooSeriesService {
     private readonly prisma: PrismaService,
     private readonly scraper: TrendyolScraperService,
     private readonly integrations: IntegrationsService,
+    private readonly productCenter: ProductCenterService,
+    private readonly productionCosts: ProductionCostsService,
+    private readonly bulkPrice: BulkPriceService,
   ) {}
 
   private async readSetting<T>(key: string): Promise<T | null> {
@@ -255,7 +264,7 @@ export class BambooSeriesService {
     const templateImages = template
       ? (((variants.find((v) => v.id === template.variantId)?.images as unknown[]) ?? []).map((x) => String(x ?? '').trim()).filter(Boolean))
       : [];
-    const codeBase = template?.modelCode ? template.modelCode.toUpperCase().replace(/(-\d{2,3})?(-\d{1,3})?$/, '') : null;
+    const codeBase = SERIES_CODE_PREFIX;
 
     // Bir daha açılmama koruması
     const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
@@ -342,6 +351,191 @@ export class BambooSeriesService {
       excluded,
       templates,
     };
+  }
+
+  /**
+   * Eksik paket×boy ilanlarını açar (sadece ERP'de; pazaryerine göndermez — ekran /publishing/send ile gönderir).
+   * İçerik (kategori, marka, renk, katalog) aynı paketteki en çok satan seri ilanından; görseller görsel şablonundan;
+   * ad/açıklama/kod/fiyat seriden. Maliyet reçetesi tek MANUAL kalem (paket maliyeti), TASLAK. Her satır
+   * app_settings.bamboo_series_map'e yazılır → bir daha açılmaz.
+   */
+  async open(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const keys = Array.isArray(input.keys) ? new Set(input.keys.map(String)) : null;
+    const plan = await this.preview({ days: input.days });
+    const rows = plan.rows.filter((r) => r.willOpen && r.plannedModelCode && (!keys || keys.has(r.key)));
+    if (!rows.length) throw new BadRequestException('Açılacak eksik ilan yok.');
+    const templateImages = plan.summary.template?.images ?? [];
+    if (!templateImages.length) throw new BadRequestException('Görsel şablonu bulunamadı; önce bir şablon ilan seçin.');
+
+    // İçerik kaynağı: aynı paketteki, ürün kartı olan, en çok satan seri ilanı (yoksa herhangi bir seri ilanı)
+    const seriesListings = plan.rows.flatMap((r) => r.listings);
+    const ids = seriesListings.map((l) => l.variantId);
+    const full = ids.length
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: 'ERHAN' }, include: { product: true } })
+      : [];
+    const byId = new Map(full.map((v) => [v.id, v]));
+    const contentFor = (pack: number) => {
+      const pool = seriesListings
+        .filter((l) => byId.get(l.variantId)?.product)
+        .sort((a, b) => Number(b.pack === pack) - Number(a.pack === pack) || Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || b.sold - a.sold);
+      return pool[0] ? byId.get(pool[0].variantId)! : null;
+    };
+
+    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const created: Array<{ key: string; variantId: number; modelCode: string; productName: string; barcode: string; price: number }> = [];
+    const errors: string[] = [];
+    for (const row of rows) {
+      const content = contentFor(row.pack);
+      if (!content?.product) { errors.push(`${row.key}: içerik alınacak seri ilanı (ürün kartı olan) bulunamadı`); continue; }
+      const code = row.plannedModelCode as string;
+      const name = `Yapay Bambu Çubuğu ${row.size} Cm Islak Doku Yapraklı ${row.pack} Adet`;
+      const description = [
+        `${row.pack} adet ${row.size} cm yapay bambu çubuğu.`,
+        'Islak doku (gerçek dokunuşlu) yapraklı; her bambu tek gövde, tepede ikili yaprak.',
+        'Saksı, vazo ve dekoratif düzenlemeler için uygundur. Saksı dahil değildir.',
+        `Paket içeriği: ${row.pack} adet ${row.size} cm bambu çubuğu.`,
+      ].join(' ');
+      const price = row.marketplace;
+      const stock = content.stockQuantity > 0 ? content.stockQuantity : 10;
+      try {
+        const variantId = await this.prisma.$transaction(async (tx) => {
+          const taken = await tx.product.findFirst({ where: { modelCode: { equals: code, mode: 'insensitive' } }, select: { id: true } })
+            || await tx.trendyolProductVariant.findFirst({ where: { OR: [{ currentModelCode: { equals: code, mode: 'insensitive' } }, { proposedModelCode: { equals: code, mode: 'insensitive' } }] }, select: { id: true } });
+          if (taken) throw new Error(`model kodu ${code} zaten var`);
+          const barcode = await this.productCenter.nextEan13Barcode(tx, 'ERHAN');
+          const src = content.product!;
+          const product = await tx.product.create({
+            data: {
+              productName: name,
+              modelCode: code,
+              categoryId: src.categoryId,
+              barcode,
+              stockQuantity: stock,
+              costPrice: row.cost,
+              desi: row.desi,
+              shippingCost: row.shipping,
+              shopPrice: row.shop,
+              sitePrice: row.site,
+              marketPrice: price,
+              listPrice: Math.ceil(price * 1.1),
+              imageUrls: templateImages as Prisma.InputJsonValue,
+              brand: src.brand,
+              vatRate: src.vatRate,
+              origin: src.origin,
+              colorVariant: src.colorVariant,
+              material: src.material,
+              productHeight: `${row.size} cm`,
+              stemCount: row.pack,
+              leafCount: row.leaves * row.pack,
+              catalogCategory: src.catalogCategory,
+              catalogSubCategory: src.catalogSubCategory,
+              storeCode: 'ERHAN',
+              status: 'ACTIVE',
+              description,
+            },
+          });
+          const variant = await tx.trendyolProductVariant.create({
+            data: {
+              productId: product.id,
+              barcode,
+              productName: name,
+              currentModelCode: code,
+              proposedModelCode: code,
+              supplierStockCode: code,
+              brand: content.brand,
+              storeCode: 'ERHAN',
+              trendyolCategoryName: content.trendyolCategoryName,
+              productColor: content.productColor,
+              productDescription: description,
+              stockQuantity: stock,
+              images: templateImages as Prisma.InputJsonValue,
+              detectedSize: `${row.size} cm`,
+              seoProductName: name,
+              seoManualProductName: name,
+              seoMarketTitle: name,
+              seoWebTitle: name,
+              seoShortDescription: description,
+              seoLongDescription: description,
+              importSource: 'BAMBOO_SERIES',
+              importedAt: new Date(),
+              shopCategoryId: content.shopCategoryId,
+              catalogCategory: content.catalogCategory,
+              catalogSubCategory: content.catalogSubCategory,
+              trendyolSalePrice: new Prisma.Decimal(price),
+              n11SalePrice: new Prisma.Decimal(price),
+              hepsiburadaSalePrice: new Prisma.Decimal(price),
+              commissionPercent: content.commissionPercent,
+              status: 'ACTIVE',
+            },
+          });
+          return { id: variant.id, barcode };
+        }, { timeout: 30000 });
+
+        const settings = plan.settings;
+        await this.productionCosts.saveVariantCostDraft(variantId.id, {
+          salePrice: row.shop,
+          marketplaceSalePrice: price,
+          profitMarginPercent: settings.profitMarginPercent,
+          commissionPercent: settings.commissionPercent,
+          vatPercent: settings.vatPercent,
+          shippingCost: row.shipping,
+          desi: row.desi,
+          marketplaceMarkupPercent: settings.commissionPercent,
+          campaignBufferPercent: 0,
+          items: [{
+            name: `Bambu paket maliyeti (${row.pack} × ${row.size} cm: malzeme ${row.material} + gider ${row.leafExtra})`,
+            group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: row.cost,
+            isActive: true, isDefaultExpense: false, defaultExpenseKey: null, defaultAmount: null,
+          }],
+          pots: [],
+        }, false, 'OWNER').catch((e) => this.logger.warn(`Bambu reçetesi kaydedilemedi (${code}): ${e instanceof Error ? e.message : e}`));
+
+        seriesMap[row.key] = variantId.id;
+        await this.writeSetting(SERIES_MAP_KEY, seriesMap);
+        created.push({ key: row.key, variantId: variantId.id, modelCode: code, productName: name, barcode: variantId.barcode, price });
+      } catch (e) {
+        errors.push(`${row.key}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (created.length) void revalidateSite();
+    this.logger.log(`Bambu serisi: ${created.length} ilan açıldı, ${errors.length} hata`);
+    return { created, errors };
+  }
+
+  /** Bu seriden açılmış ilanlar (kapak / gönderim için): "paket-boy" → ilan. */
+  async opened() {
+    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const ids = Object.values(seriesMap).map(Number).filter((n) => n > 0);
+    if (!ids.length) return { items: [] };
+    const vs = await this.prisma.trendyolProductVariant.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, barcode: true, currentModelCode: true, productName: true, images: true, status: true, trendyolSalePrice: true, product: { select: { imageUrls: true } } },
+    });
+    const byId = new Map(vs.map((v) => [v.id, v]));
+    const items = Object.entries(seriesMap).flatMap(([key, id]) => {
+      const v = byId.get(Number(id));
+      if (!v) return [];
+      const [pack, size] = key.split('-').map(Number);
+      const images = Array.isArray(v.images) ? (v.images as unknown[]).map(String) : [];
+      // Kapak = ürün kartındaki (şablon) görsellerde olmayan ilk görsel
+      const base = new Set(Array.isArray(v.product?.imageUrls) ? (v.product!.imageUrls as unknown[]).map(String) : []);
+      return [{ key, pack, size, variantId: v.id, modelCode: v.currentModelCode, productName: v.productName, barcode: v.barcode, status: v.status, price: Number(v.trendyolSalePrice ?? 0), images, hasCover: Boolean(images[0]) && !base.has(images[0]) }];
+    }).sort((a, b) => a.pack - b.pack || a.size - b.size);
+    return { items };
+  }
+
+  /** Var olan seri ilanlarının fiyatını önizlemedeki yeni fiyata çeker ve pazaryerlerine gönderir (indirim izinli, geri alınabilir). */
+  async applyPrices(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const only = Array.isArray(input.variantIds) ? new Set(input.variantIds.map(Number)) : null;
+    const plan = await this.preview({ days: input.days });
+    const items = plan.rows
+      .flatMap((r) => r.priceUpdates)
+      .filter((u) => u.next > 0 && u.status === 'ACTIVE' && Math.abs(u.next - u.current) >= 1 && (!only || only.has(u.variantId)))
+      .map((u) => ({ variantId: u.variantId, price: u.next }));
+    if (!items.length) throw new BadRequestException('Fiyatı değişecek aktif ilan yok.');
+    return this.bulkPrice.applyTargets(items, 'Bambu paket serisi fiyat düzeltmesi');
   }
 
   private modelCode(v: { currentModelCode: string | null; proposedModelCode: string | null; product?: { modelCode: string | null } | null }) {
