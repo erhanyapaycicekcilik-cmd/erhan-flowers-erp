@@ -208,6 +208,7 @@ export default function BambooSeriesPage() {
   const [message, setMessage] = useState('');
   const [packTab, setPackTab] = useState<number | null>(null);
   const [filter, setFilter] = useState<'ALL' | 'OPEN' | 'UPDATE'>('ALL');
+  const [full, setFull] = useState(false);
 
   const pricing = () => {
     const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
@@ -308,129 +309,138 @@ export default function BambooSeriesPage() {
       </div>
 
       <div className="rounded-md border border-line bg-white p-4">
-        <div className="mb-2 font-semibold">Malzeme (bambu başı)</div>
-        <div className="grid gap-3 md:grid-cols-4">
-          {COST_FIELDS.map(([key, label]) => (
-            <label key={key} className="text-sm">{label}
-              <input className="field mt-1" type="number" min={0} value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
-            </label>
-          ))}
-        </div>
-        <div className="mt-1 text-xs text-slate-500">
-          Gövde referanstan oranla (200 cm 14 ₺ → 100 cm 7 ₺). Yaprak: gövdede her 10 cm&apos;de 1 + tepede 2 → 100 cm = 12.
-          Paket malzemesi = adet × (gövde + yaprak × yaprak fiyatı); tabloda satır satır elle de yazılabilir.
-        </div>
-
-        <div className="mb-2 mt-4 flex flex-wrap items-center gap-3 font-semibold">
-          İşçilik / genel gider / masraf
-          <select className="field !py-1 w-auto text-sm font-normal" value={costBasis} onChange={(e) => setCostBasis(e.target.value as Settings['costBasis'])}>
-            <option value="PACK">Paket başına sabit tutar</option>
-            <option value="LEAF">Yaprak başına (eski)</option>
-          </select>
-        </div>
-        {costBasis === 'LEAF' && (
-          <div className="mb-2 grid gap-3 md:grid-cols-4">
-            {LEAF_EXTRA_FIELDS.map(([key, label]) => (
-              <label key={key} className="text-sm">{label}
-                <input className="field mt-1" type="number" min={0} value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
-              </label>
+        <div className="mb-2 font-semibold">1. Paket giderleri</div>
+        <table className="text-sm">
+          <thead>
+            <tr className="text-left text-xs text-slate-500">
+              <th className="pb-1 pr-4">Paket</th>
+              {costBasis === 'PACK' && <><th className="pb-1 pr-3">İşçilik ₺</th><th className="pb-1 pr-3">Genel gider ₺</th><th className="pb-1 pr-3">Masraf ₺</th><th className="pb-1 pr-3">Toplam gider</th></>}
+              <th className="pb-1 pr-3">Koli kesiti (cm)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {packs.map((p, i) => (
+              <tr key={i}>
+                <td className="py-1 pr-4 font-semibold">{p.count}&apos;li</td>
+                {costBasis === 'PACK' && (<>
+                  <td className="py-1 pr-3"><input className="field !w-20 !py-1" type="number" min={0} value={p.packLabor} onChange={(e) => updatePack(i, { packLabor: Number(e.target.value) })} /></td>
+                  <td className="py-1 pr-3"><input className="field !w-20 !py-1" type="number" min={0} value={p.packOverhead} onChange={(e) => updatePack(i, { packOverhead: Number(e.target.value) })} /></td>
+                  <td className="py-1 pr-3"><input className="field !w-20 !py-1" type="number" min={0} value={p.packExpense} onChange={(e) => updatePack(i, { packExpense: Number(e.target.value) })} /></td>
+                  <td className="py-1 pr-3 font-semibold">{money((Number(p.packLabor) || 0) + (Number(p.packOverhead) || 0) + (Number(p.packExpense) || 0))}</td>
+                </>)}
+                <td className="py-1 pr-3 whitespace-nowrap">
+                  <input className="field !inline-block !w-16 !py-1" type="number" min={1} value={p.boxWidthCm} onChange={(e) => updatePack(i, { boxWidthCm: Number(e.target.value) })} /> ×{' '}
+                  <input className="field !inline-block !w-16 !py-1" type="number" min={1} value={p.boxHeightCm} onChange={(e) => updatePack(i, { boxHeightCm: Number(e.target.value) })} />
+                </td>
+              </tr>
             ))}
-          </div>
-        )}
-        <div className="text-xs text-slate-500">
-          Paket maliyeti = malzeme + işçilik + genel gider + masraf → üstüne kâr % (dükkan) → kargo (site) → komisyon (e-ticaret).
+          </tbody>
+        </table>
+
+        <div className="mb-2 mt-4 font-semibold">2. Kâr ve kesintiler</div>
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          <label className="flex items-center gap-2">Kâr % <input className="field !w-20 !py-1" type="number" value={form['profitMarginPercent'] ?? ''} onChange={(e) => setForm((f) => ({ ...f, profitMarginPercent: e.target.value }))} /></label>
+          <label className="flex items-center gap-2">Komisyon % <input className="field !w-20 !py-1" type="number" value={form['commissionPercent'] ?? ''} onChange={(e) => setForm((f) => ({ ...f, commissionPercent: e.target.value }))} /></label>
+          <label className="flex items-center gap-2">KDV % <input className="field !w-20 !py-1" type="number" value={form['vatPercent'] ?? ''} onChange={(e) => setForm((f) => ({ ...f, vatPercent: e.target.value }))} /></label>
         </div>
 
-        <div className="mb-2 mt-4 font-semibold">Paketler, paket giderleri ve koli</div>
-        <div className="space-y-2 text-sm">
-          {packs.map((p, i) => (
-            <div key={i} className="flex flex-wrap items-center gap-2">
-              <input className="field w-16 !py-1" type="number" min={1} value={p.count} onChange={(e) => updatePack(i, { count: Number(e.target.value) })} /> adet ·
-              koli kesiti <input className="field w-16 !py-1" type="number" min={1} value={p.boxWidthCm} onChange={(e) => updatePack(i, { boxWidthCm: Number(e.target.value) })} /> ×
-              <input className="field w-16 !py-1" type="number" min={1} value={p.boxHeightCm} onChange={(e) => updatePack(i, { boxHeightCm: Number(e.target.value) })} /> cm ·
-              {costBasis === 'PACK' && (<>
-                işçilik <input className="field w-20 !py-1" type="number" min={0} value={p.packLabor} onChange={(e) => updatePack(i, { packLabor: Number(e.target.value) })} /> ₺ ·
-                genel gider <input className="field w-20 !py-1" type="number" min={0} value={p.packOverhead} onChange={(e) => updatePack(i, { packOverhead: Number(e.target.value) })} /> ₺ ·
-                masraf <input className="field w-20 !py-1" type="number" min={0} value={p.packExpense} onChange={(e) => updatePack(i, { packExpense: Number(e.target.value) })} /> ₺
-              </>)}
-              <button type="button" className="text-xs text-red-600 underline" onClick={() => setPacks((ps) => ps.filter((_, j) => j !== i))}>sil</button>
-            </div>
-          ))}
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setPacks((ps) => [...ps, { count: 3, boxWidthCm: 12, boxHeightCm: 12, packLabor: 0, packOverhead: 0, packExpense: 0 }])}>+ paket ekle</button>
-            <span className="ml-4">Koli boyu = bambu boyu + <input className="field inline w-16 !py-1" type="number" min={0} value={boxExtraCm} onChange={(e) => setBoxExtraCm(e.target.value)} /> cm</span>
-            <span className="text-xs text-slate-500">Desi = boy × en × yükseklik ÷ 3000 (10&apos;lu 180 cm: 185 × 20 × 20 ÷ 3000 ≈ 25)</span>
-          </div>
-        </div>
-
-        <div className="mb-2 mt-4 font-semibold">Kargo (desiden)</div>
+        <div className="mb-2 mt-4 font-semibold">3. Kargo</div>
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <select className="field !py-1 w-auto" value={shippingSource} onChange={(e) => setShippingSource(e.target.value as Settings['shippingSource'])}>
-            <option value="TRENDYOL">Trendyol kargo faturalarından (desi → ₺)</option>
+          <select className="field !w-auto !py-1" value={shippingSource} onChange={(e) => setShippingSource(e.target.value as Settings['shippingSource'])}>
+            <option value="TRENDYOL">Trendyol kargo faturalarından</option>
             <option value="MANUAL">Elle tarife</option>
           </select>
-          <button type="button" className="btn btn-secondary !py-1" onClick={refreshCargo} disabled={busy !== ''}>
-            <RefreshCw size={14} /> {busy === 'cargo' ? 'Okunuyor...' : 'Kargo verisini çek (Trendyol)'}
-          </button>
-          {preview?.cargo
-            ? <span className="text-xs text-slate-500">Son çekim {date(preview.cargo.fetchedAt)} · {preview.cargo.shipments} gönderi · {preview.cargo.points.length} desi</span>
-            : <span className="text-xs text-amber-700">Henüz çekilmedi — elle tarife kullanılır.</span>}
+          {shippingSource === 'TRENDYOL' && (
+            <button type="button" className="btn btn-secondary !py-1" onClick={refreshCargo} disabled={busy !== ''}>
+              <RefreshCw size={14} /> {busy === 'cargo' ? 'Okunuyor...' : 'Kargo verisini çek'}
+            </button>
+          )}
+          {shippingSource === 'TRENDYOL' && (preview?.cargo?.points.length
+            ? <span className="text-xs text-emerald-700">Çekildi: {preview.cargo.shipments} gönderi ({date(preview.cargo.fetchedAt)})</span>
+            : <span className="text-xs text-amber-700">Henüz veri yok — aşağıdaki elle tarife kullanılır.</span>)}
         </div>
-        <div className="mt-2 grid gap-3 text-sm md:grid-cols-3">
-          <label className="md:col-span-2">Elle desi tarifesi (desi:₺, virgülle — ör. 5:120, 15:200, 25:300)
-            <input className="field mt-1" value={cargoText} onChange={(e) => setCargoText(e.target.value)} placeholder="5:120, 15:200, 25:300" />
+        {(shippingSource === 'MANUAL' || !preview?.cargo?.points.length) && (
+          <label className="mt-2 block text-sm">Desi:₺ tarifesi (ör. 5:120, 14:190, 25:300)
+            <input className="field mt-1 !w-96 max-w-full" value={cargoText} onChange={(e) => setCargoText(e.target.value)} placeholder="5:120, 14:190, 25:300" />
           </label>
-          <label>Tarife de yoksa tek tutar (₺)
-            <input className="field mt-1" type="number" min={0} value={shippingCost} onChange={(e) => setShippingCost(e.target.value)} />
-          </label>
-        </div>
+        )}
 
-        <div className="mb-2 mt-4 font-semibold">Fiyat</div>
-        <div className="grid gap-3 md:grid-cols-4">
-          <label className="text-sm">Fiyat neye göre?
-            <select className="field mt-1" value={priceSource} onChange={(e) => setPriceSource(e.target.value as Settings['priceSource'])}>
-              <option value="COST">Maliyet zinciri (dükkan → site → e-ticaret)</option>
-              <option value="AUTO">Otomatik: piyasa → bizim fiyat → maliyet</option>
-              <option value="MARKET">Piyasa fiyatı</option>
-              <option value="OURS">Bizim mevcut fiyatımız</option>
-            </select>
-          </label>
-          {PRICE_FIELDS.map(([key, label]) => (
-            <label key={key} className="text-sm">{label}
-              <input className="field mt-1" type="number" value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
-            </label>
-          ))}
-          <label className="text-sm">Satış dönemi (gün)
-            <input className="field mt-1" type="number" min={7} max={365} value={days} onChange={(e) => setDays(e.target.value)} />
-          </label>
-        </div>
-        <div className="mt-1 text-xs text-slate-500">
-          <b>Dükkan</b> = maliyet × (1 + kâr) × (1 + KDV) · <b>Site</b> = (dükkan − KDV + kargo) + KDV · <b>E-ticaret</b> = (site − KDV) × (1 + komisyon) + KDV, sonu …9 — pazaryerine bu gider.
-          Öneri &quot;en düşük kâr&quot;ın altına inmez; aynı pakette büyük boy küçükten ucuz olamaz.
-        </div>
-
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-4 flex flex-wrap gap-2">
           <button type="button" className="btn btn-secondary" onClick={() => load(pricing())} disabled={busy !== ''}>
-            <Eye size={16} /> {busy === 'preview' ? 'Hesaplanıyor...' : 'Yeniden hesapla'}
-          </button>
-          <button type="button" className="btn btn-secondary" onClick={refreshMarket} disabled={busy !== ''}>
-            <RefreshCw size={16} /> {busy === 'market' ? 'Çekiliyor...' : 'Piyasa fiyatlarını çek (Trendyol)'}
+            <Eye size={16} /> {busy === 'preview' ? 'Hesaplanıyor...' : 'Hesapla'}
           </button>
           <button type="button" className="btn btn-primary" onClick={save} disabled={busy !== ''}>
             <Save size={16} /> {busy === 'save' ? 'Kaydediliyor...' : 'Ayarları kaydet'}
           </button>
         </div>
+
+        <details className="mt-4 rounded-md border border-line p-3">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-600">Gelişmiş ayarlar (malzeme, yaprak, fiyat kaynağı, piyasa)</summary>
+          <div className="mt-3 grid gap-3 md:grid-cols-5">
+            {COST_FIELDS.map(([key, label]) => (
+              <label key={key} className="text-sm">{label}
+                <input className="field mt-1" type="number" min={0} value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
+              </label>
+            ))}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">Gövde 200 cm 14 ₺ oranlı; yaprak gövdede her 10 cm&apos;de 1 + tepede 2 (100 cm = 12). Malzeme tabloda satır satır elle de yazılabilir.</div>
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            Giderler:
+            <select className="field !w-auto !py-1" value={costBasis} onChange={(e) => setCostBasis(e.target.value as Settings['costBasis'])}>
+              <option value="PACK">Paket başına sabit tutar</option>
+              <option value="LEAF">Yaprak başına (eski)</option>
+            </select>
+            {costBasis === 'LEAF' && LEAF_EXTRA_FIELDS.map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2">{label}
+                <input className="field !w-20 !py-1" type="number" min={0} value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 grid gap-3 md:grid-cols-4">
+            <label className="text-sm">Fiyat neye göre?
+              <select className="field mt-1" value={priceSource} onChange={(e) => setPriceSource(e.target.value as Settings['priceSource'])}>
+                <option value="COST">Maliyet zinciri (dükkan → site → e-ticaret)</option>
+                <option value="AUTO">Otomatik: piyasa → bizim fiyat → maliyet</option>
+                <option value="MARKET">Piyasa fiyatı</option>
+                <option value="OURS">Bizim mevcut fiyatımız</option>
+              </select>
+            </label>
+            {PRICE_FIELDS.filter(([k]) => !['profitMarginPercent', 'commissionPercent', 'vatPercent'].includes(k)).map(([key, label]) => (
+              <label key={key} className="text-sm">{label}
+                <input className="field mt-1" type="number" value={form[key] ?? ''} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />
+              </label>
+            ))}
+            <label className="text-sm">Koli boyu = bambu boyu + (cm)
+              <input className="field mt-1" type="number" min={0} value={boxExtraCm} onChange={(e) => setBoxExtraCm(e.target.value)} />
+            </label>
+            <label className="text-sm">Tarife yoksa tek kargo tutarı (₺)
+              <input className="field mt-1" type="number" min={0} value={shippingCost} onChange={(e) => setShippingCost(e.target.value)} />
+            </label>
+            <label className="text-sm">Satış dönemi (gün)
+              <input className="field mt-1" type="number" min={7} max={365} value={days} onChange={(e) => setDays(e.target.value)} />
+            </label>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            <button type="button" className="btn btn-secondary !py-1" onClick={refreshMarket} disabled={busy !== ''}>
+              <RefreshCw size={14} /> {busy === 'market' ? 'Çekiliyor...' : 'Piyasa fiyatlarını çek (Trendyol)'}
+            </button>
+            <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setPacks((ps) => [...ps, { count: 3, boxWidthCm: 12, boxHeightCm: 12, packLabor: 0, packOverhead: 0, packExpense: 0 }])}>+ paket ekle</button>
+            {packs.length > 1 && <button type="button" className="text-xs text-red-600 underline" onClick={() => setPacks((ps) => ps.slice(0, -1))}>son paketi sil</button>}
+          </div>
+          <div className="mt-2 text-xs text-slate-500">
+            Dükkan = maliyet × (1 + kâr) × (1 + KDV) · Site = (dükkan − KDV + kargo) + KDV · E-ticaret = (site − KDV) × (1 + komisyon) + KDV, sonu …9.
+          </div>
+        </details>
       </div>
 
       {message && <div className="mt-3 rounded-md border border-line bg-slate-50 p-3 text-sm">{message}</div>}
 
       {s && (
-        <div className="mt-4 grid gap-2 text-sm md:grid-cols-6">
-          <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">Hedef ilan (paket × boy)</div><div className="text-xl font-bold">{s.rows}</div></div>
+        <div className="mt-4 grid gap-2 text-sm md:grid-cols-5">
           <button type="button" onClick={() => setFilter('OPEN')} className={`rounded-md border p-3 text-left ${filter === 'OPEN' ? 'border-emerald-500' : 'border-line'} bg-white`}><div className="text-xs text-slate-500">Eksik — açılacak</div><div className="text-xl font-bold text-amber-600">{s.missing}</div></button>
           <button type="button" onClick={() => setFilter('UPDATE')} className={`rounded-md border p-3 text-left ${filter === 'UPDATE' ? 'border-emerald-500' : 'border-line'} bg-white`}><div className="text-xs text-slate-500">Fiyatı düzeltilecek ilan</div><div className="text-xl font-bold text-emerald-700">{s.priceUpdates}</div></button>
           <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">Zam / %10+ indirim</div><div className="text-xl font-bold">{s.priceUp} / <span className="text-red-600">{s.priceDropOver10}</span></div></div>
-          <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">Aynı satırda 2+ ilan</div><div className="text-xl font-bold text-red-600">{s.duplicate}</div></div>
+          {s.duplicate > 0 && <div className="rounded-md border border-line bg-white p-3"><div className="text-xs text-slate-500">Aynı satırda 2+ ilan</div><div className="text-xl font-bold text-red-600">{s.duplicate}</div></div>}
           <button type="button" onClick={() => setFilter('ALL')} className={`rounded-md border p-3 text-left ${filter === 'ALL' ? 'border-emerald-500' : 'border-line'} bg-white`}><div className="text-xs text-slate-500">Seri dışı bambu ilanı</div><div className="text-xl font-bold">{s.others}</div></button>
         </div>
       )}
@@ -462,16 +472,23 @@ export default function BambooSeriesPage() {
               <button key={p} type="button" onClick={() => setPackTab(p)} className={`rounded-md border px-3 py-1 text-sm font-semibold ${packTab === p ? 'border-emerald-500 bg-emerald-50' : 'border-line'}`}>{p}&apos;li paket</button>
             ))}
             <span className="ml-2 text-xs text-slate-500">{rows.length} satır{filter !== 'ALL' ? ` · filtre: ${filter === 'OPEN' ? 'açılacaklar' : 'fiyatı düzeltilecekler'}` : ''}</span>
+            {filter !== 'ALL' && <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setFilter('ALL')}>hepsini göster</button>}
+            <label className="ml-auto flex items-center gap-1 text-xs text-slate-600"><input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} /> Tüm sütunlar (yaprak, dükkan, site, piyasa…)</label>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-left text-slate-500">
-                  <th className="py-2 pr-3">Boy</th><th className="pr-3">Durum</th><th className="pr-3">İlan</th><th className="pr-3">Yaprak</th>
-                  <th className="pr-3">Malzeme</th><th className="pr-3">+ Gider</th><th className="pr-3">= Maliyet</th><th className="pr-3">+ Kâr</th>
-                  <th className="pr-3">Desi / kargo</th><th className="pr-3">Dükkan</th><th className="pr-3">Site</th>
-                  <th className="pr-3">E-ticaret (maliyetten)</th><th className="pr-3">Bizim</th><th className="pr-3">Piyasa</th>
-                  <th className="pr-3">Yeni fiyat</th><th className="pr-3">Adet başı</th><th className="pr-3">Kâr</th><th className="pr-3">Şu an → değişim</th><th>Platformlar</th>
+                  <th className="py-2 pr-3">Boy</th><th className="pr-3">Durum</th><th className="pr-3">İlan</th>
+                  {full && <th className="pr-3">Yaprak</th>}
+                  <th className="pr-3">Maliyet</th>
+                  {full && <><th className="pr-3">Malzeme (elle)</th><th className="pr-3">+ Kâr</th></>}
+                  <th className="pr-3">Kargo</th>
+                  {full && <><th className="pr-3">Dükkan</th><th className="pr-3">Site</th><th className="pr-3">E-ticaret (maliyetten)</th><th className="pr-3">Bizim</th><th className="pr-3">Piyasa</th></>}
+                  <th className="pr-3">Yeni fiyat</th>
+                  {full && <th className="pr-3">Adet başı</th>}
+                  <th className="pr-3">Kâr</th><th className="pr-3">Şu an → yeni</th>
+                  {full && <th>Platformlar</th>}
                 </tr>
               </thead>
               <tbody>
@@ -482,29 +499,34 @@ export default function BambooSeriesPage() {
                       <td className="py-2 pr-3 font-semibold">{r.size} cm</td>
                       <td className={`pr-3 text-xs ${STATE[r.state].cls}`}>{STATE[r.state].label}</td>
                       <td className="pr-3">{r.listings.length ? r.listings.map((l) => <ListingCell key={l.variantId} l={l} />) : r.plannedModelCode ? <span className="text-xs text-slate-500">yeni: {r.plannedModelCode}</span> : '—'}</td>
+                      {full && (
+                        <td className="pr-3">
+                          <input className="field !w-16 !py-1" type="number" min={0} placeholder={String(r.leaves)} value={leaves[r.size] ?? ''} onChange={(e) => setLeaves((m) => ({ ...m, [r.size]: e.target.value }))} />
+                        </td>
+                      )}
+                      <td className="pr-3 whitespace-nowrap" title={`Malzeme ${money(r.material)} (bambu başı ${money(r.unitCost)} × ${r.pack}) + işçilik ${money(r.labor)} + genel gider ${money(r.overhead)} + masraf ${money(r.expense)}`}>
+                        <span className="font-semibold">{money(r.cost)}</span>
+                        <div className="text-[10px] text-slate-400">malzeme {money(r.material)} + gider {money(r.leafExtra)}</div>
+                      </td>
+                      {full && (<>
+                        <td className="pr-3">
+                          <input className="field !w-24 !py-1" type="number" min={0} placeholder={String(r.material)} value={costs[r.key] ?? ''} onChange={(e) => setCosts((m) => ({ ...m, [r.key]: e.target.value }))} />
+                        </td>
+                        <td className="pr-3 whitespace-nowrap">{money(r.profit)}</td>
+                      </>)}
+                      <td className="pr-3 whitespace-nowrap">{money(r.shipping)}<div className="text-[10px] text-slate-500">{r.desi} desi · {CARGO_LABEL[r.shippingFrom]}</div></td>
+                      {full && (<>
+                        <td className="pr-3 whitespace-nowrap">{money(r.shop)}</td>
+                        <td className="pr-3 whitespace-nowrap">{money(r.site)}</td>
+                        <td className="pr-3 whitespace-nowrap">{money(r.costPrice)}<div className="text-[10px] text-slate-400">alt sınır {money(r.floorPrice)}</div></td>
+                        <td className="pr-3 whitespace-nowrap"><Ref r={r.ours} /></td>
+                        <td className="pr-3 whitespace-nowrap"><Ref r={r.market} /></td>
+                      </>)}
                       <td className="pr-3">
-                        <input className="field w-16 !py-1" type="number" min={0} placeholder={String(r.leaves)} value={leaves[r.size] ?? ''} onChange={(e) => setLeaves((m) => ({ ...m, [r.size]: e.target.value }))} />
-                      </td>
-                      <td className="pr-3" title={`Bambu başı ${money(r.unitCost)} (gövde ${money(r.stemCost)} + ${r.leaves} yaprak) × ${r.pack}`}>
-                        <input className="field w-24 !py-1" type="number" min={0} placeholder={String(r.material)} value={costs[r.key] ?? ''} onChange={(e) => setCosts((m) => ({ ...m, [r.key]: e.target.value }))} />
-                        <div className="text-[10px] text-slate-400">{r.materialManual ? 'elle' : `bambu başı ${money(r.unitCost)}`}</div>
-                      </td>
-                      <td className="pr-3 whitespace-nowrap text-xs" title={`İşçilik ${money(r.labor)} + genel gider ${money(r.overhead)} + masraf ${money(r.expense)}`}>
-                        {money(r.leafExtra)}<div className="text-[10px] text-slate-400">{money(r.labor)} / {money(r.overhead)} / {money(r.expense)}</div>
-                      </td>
-                      <td className="pr-3 whitespace-nowrap font-semibold">{money(r.cost)}</td>
-                      <td className="pr-3 whitespace-nowrap">{money(r.profit)}<div className="text-[10px] text-slate-400">%{preview.settings.profitMarginPercent}</div></td>
-                      <td className="pr-3 whitespace-nowrap">{r.desi} desi<div className="text-[10px] text-slate-500">{money(r.shipping)} ({CARGO_LABEL[r.shippingFrom]})</div></td>
-                      <td className="pr-3 whitespace-nowrap">{money(r.shop)}</td>
-                      <td className="pr-3 whitespace-nowrap">{money(r.site)}</td>
-                      <td className="pr-3 whitespace-nowrap">{money(r.costPrice)}<div className="text-[10px] text-slate-400">alt sınır {money(r.floorPrice)}</div></td>
-                      <td className="pr-3 whitespace-nowrap"><Ref r={r.ours} /></td>
-                      <td className="pr-3 whitespace-nowrap"><Ref r={r.market} /></td>
-                      <td className="pr-3">
-                        <input className="field w-24 !py-1 font-semibold" type="number" min={0} placeholder={r.marketplace ? String(r.marketplace) : ''} value={prices[r.key] ?? ''} onChange={(e) => setPrices((m) => ({ ...m, [r.key]: e.target.value }))} />
+                        <input className="field !w-24 !py-1 font-semibold" type="number" min={0} placeholder={r.marketplace ? String(r.marketplace) : ''} value={prices[r.key] ?? ''} onChange={(e) => setPrices((m) => ({ ...m, [r.key]: e.target.value }))} />
                         <div className="text-[10px] text-slate-500">{SOURCE_LABEL[r.source]}{r.floored ? ' · alt sınıra çekildi' : ''}{r.adjusted ? ' · küçük boya eşitlendi' : ''}</div>
                       </td>
-                      <td className="pr-3 whitespace-nowrap">{money(r.perPiece)}</td>
+                      {full && <td className="pr-3 whitespace-nowrap">{money(r.perPiece)}</td>}
                       <td className={`pr-3 whitespace-nowrap ${r.marginPercent != null && r.marginPercent < 20 ? 'text-red-600' : ''}`}>{r.marginPercent == null ? '—' : `%${r.marginPercent}`}</td>
                       <td className="pr-3 whitespace-nowrap text-xs">
                         {r.priceUpdates.length ? r.priceUpdates.map((u) => (
@@ -513,7 +535,7 @@ export default function BambooSeriesPage() {
                           </div>
                         )) : '—'}
                       </td>
-                      <td>{main ? <Channels l={main} /> : '—'}</td>
+                      {full && <td>{main ? <Channels l={main} /> : '—'}</td>}
                     </tr>
                   );
                 })}
@@ -521,7 +543,7 @@ export default function BambooSeriesPage() {
             </table>
           </div>
           <div className="mt-2 text-xs text-slate-500">
-            Kâr = yeni fiyattan KDV, komisyon ve kargo ayrıldıktan sonra paket maliyetine göre. Malzeme / yaprak / fiyat kutularına yazıp &quot;Yeniden hesapla&quot;; kalıcı olması için &quot;Ayarları kaydet&quot;.
+            Kâr = yeni fiyattan KDV, komisyon ve kargo ayrıldıktan sonra paket maliyetine göre. Fiyat kutusuna yazıp &quot;Hesapla&quot;; kalıcı olması için &quot;Ayarları kaydet&quot;.
             %10&apos;dan fazla indirim fiyat koruması nedeniyle gönderimde ayrıca onay isteyecek.
           </div>
         </div>
