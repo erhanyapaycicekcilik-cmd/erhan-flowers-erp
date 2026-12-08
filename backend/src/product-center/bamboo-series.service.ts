@@ -12,6 +12,7 @@ import {
   classifyBambooName,
   compareAnchor,
   compareBestseller,
+  bambooMatchHint,
   medianPoints,
   normalizeBambooPricing,
   parseSizeCm,
@@ -48,6 +49,9 @@ type Listing = {
   ratings: number;
   statsSyncedAt: Date | null;
   channels: Record<string, 'SUCCESS' | 'FAILED'>;
+  assigned?: string | null; // elle eşleştirme: "paket-boy" / "OUT"
+  reason?: string; // seri dışı ise neden
+  suggestion?: string | null; // seri dışı ise önerilen "paket-boy"
 };
 
 type RowState = 'MISSING' | 'EXISTS' | 'DUPLICATE' | 'OPENED_BEFORE' | 'CODE_TAKEN';
@@ -203,11 +207,29 @@ export class BambooSeriesService {
     const sizeSet = new Set(sizes);
     const byKey = new Map<string, Listing[]>();
     const others: Listing[] = [];
+    const packList = [...packCounts].sort((a, b) => a - b);
     for (const l of listings) {
+      // Elle eşleştirme adı okumanın önüne geçer: "paket-boy" → o satıra dahil, "OUT" → plandan çıkar
+      const manual = settings.assign[String(l.variantId)];
+      if (manual === 'OUT') {
+        others.push({ ...l, assigned: 'OUT', reason: 'elle plandan çıkarıldı', suggestion: null });
+        continue;
+      }
+      if (manual) {
+        const [p, z] = manual.split('-').map(Number);
+        if (packCounts.has(p) && sizeSet.has(z)) {
+          l.pack = p;
+          l.size = z;
+          l.assigned = manual;
+        }
+      }
       if (l.size != null && sizeSet.has(l.size) && packCounts.has(l.pack)) {
         const key = `${l.pack}-${l.size}`;
         byKey.set(key, [...(byKey.get(key) ?? []), l]);
-      } else others.push(l);
+      } else {
+        const hint = bambooMatchHint(l.size, l.pack, packList, sizes);
+        others.push({ ...l, reason: hint.reason, suggestion: hint.suggestion });
+      }
     }
 
     // Referanslar: paket başına bizim satıştaki fiyatlarımız ve piyasa; kargo desi eğrisi

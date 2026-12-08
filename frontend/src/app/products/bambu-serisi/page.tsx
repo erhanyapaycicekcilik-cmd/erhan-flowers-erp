@@ -25,6 +25,9 @@ type Listing = {
   ratings: number;
   statsSyncedAt: string | null;
   channels: Record<string, 'SUCCESS' | 'FAILED'>;
+  assigned?: string | null;
+  reason?: string;
+  suggestion?: string | null;
 };
 
 type RefPoint = { price: number; count: number; estimated: boolean };
@@ -97,6 +100,7 @@ type Settings = {
   prices: Record<string, number>;
   costs: Record<string, number>;
   templateVariantId: number | null;
+  assign: Record<string, string>;
 };
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number };
@@ -118,6 +122,7 @@ type Preview = {
   templates: Listing[];
 };
 
+const SIZES = Array.from({ length: 21 }, (_, i) => 50 + i * 10);
 const PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'];
 const SHORT: Record<string, string> = { TRENDYOL: 'TY', HEPSIBURADA: 'HB', N11: 'N11', TRENDRUM: 'TR', PAZARAMA: 'PZ', IDEFIX: 'İD' };
 const SOURCE_LABEL: Record<Row['source'], string> = { MANUAL: 'elle', MARKET: 'piyasa', OURS: 'bizim fiyat', COST: 'maliyet zinciri' };
@@ -197,6 +202,8 @@ export default function BambooSeriesPage() {
   const [costBasis, setCostBasis] = useState<Settings['costBasis']>('PACK');
   const [costs, setCosts] = useState<Record<string, string>>({});
   const [templateVariantId, setTemplateVariantId] = useState<number | null>(null);
+  const [assign, setAssign] = useState<Record<string, string>>({});
+  const [picks, setPicks] = useState<Record<number, { pack: string; size: string }>>({});
   const [boxExtraCm, setBoxExtraCm] = useState('5');
   const [shippingCost, setShippingCost] = useState('');
   const [cargoText, setCargoText] = useState('');
@@ -211,7 +218,7 @@ export default function BambooSeriesPage() {
   const [full, setFull] = useState(false);
 
   const pricing = () => {
-    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
+    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, assign, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
     for (const [k] of [...COST_FIELDS, ...LEAF_EXTRA_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
@@ -226,6 +233,7 @@ export default function BambooSeriesPage() {
     setPacks(s.packs ?? []);
     setCostBasis(s.costBasis ?? 'PACK');
     setTemplateVariantId(s.templateVariantId ?? null);
+    setAssign(s.assign ?? {});
     setCosts(Object.fromEntries(Object.entries(s.costs ?? {}).map(([k, v]) => [k, String(v)])));
     setBoxExtraCm(String(s.boxExtraCm ?? 5));
     setShippingCost(String(s.shippingCost ?? ''));
@@ -296,6 +304,12 @@ export default function BambooSeriesPage() {
 
   const s = preview?.summary;
   const rows = (preview?.rows ?? []).filter((r) => (packTab == null || r.pack === packTab) && (filter === 'ALL' || (filter === 'OPEN' ? r.willOpen : r.priceUpdates.length > 0)));
+  const setAssignment = (variantId: number, value: string | null) => {
+    const next = { ...assign };
+    if (value) next[String(variantId)] = value; else delete next[String(variantId)];
+    setAssign(next);
+    void load({ ...pricing(), assign: next });
+  };
   const updatePack = (i: number, patch: Partial<Pack>) => setPacks((ps) => ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   return (
@@ -498,7 +512,16 @@ export default function BambooSeriesPage() {
                     <tr key={r.key} className={`border-b align-top ${r.willOpen ? 'bg-amber-50/40' : ''}`}>
                       <td className="py-2 pr-3 font-semibold">{r.size} cm</td>
                       <td className={`pr-3 text-xs ${STATE[r.state].cls}`}>{STATE[r.state].label}</td>
-                      <td className="pr-3">{r.listings.length ? r.listings.map((l) => <ListingCell key={l.variantId} l={l} />) : r.plannedModelCode ? <span className="text-xs text-slate-500">yeni: {r.plannedModelCode}</span> : '—'}</td>
+                      <td className="pr-3">{r.listings.length ? r.listings.map((l) => (
+                        <div key={l.variantId}>
+                          <ListingCell l={l} />
+                          <div className="-mt-1 mb-1 text-[10px]">
+                            {l.assigned ? <span className="mr-2 text-sky-700">elle eşleştirildi</span> : null}
+                            <button type="button" className="text-red-600 underline" disabled={busy !== ''} onClick={() => setAssignment(l.variantId, 'OUT')}>plandan çıkar</button>
+                            {l.assigned ? <button type="button" className="ml-2 text-slate-500 underline" disabled={busy !== ''} onClick={() => setAssignment(l.variantId, null)}>eşleştirmeyi kaldır</button> : null}
+                          </div>
+                        </div>
+                      )) : r.plannedModelCode ? <span className="text-xs text-slate-500">yeni: {r.plannedModelCode}</span> : '—'}</td>
                       {full && (
                         <td className="pr-3">
                           <input className="field !w-16 !py-1" type="number" min={0} placeholder={String(r.leaves)} value={leaves[r.size] ?? ''} onChange={(e) => setLeaves((m) => ({ ...m, [r.size]: e.target.value }))} />
@@ -614,22 +637,52 @@ export default function BambooSeriesPage() {
       )}
 
       {preview && preview.others.length > 0 && (
-        <details className="mt-4 rounded-md border border-line bg-white p-4 text-sm">
-          <summary className="cursor-pointer font-bold">Seri dışı bambu ilanları ({preview.others.length}) — tekli, başka paket adedi veya 10&apos;un katı olmayan boy; dokunulmaz</summary>
-          <table className="mt-2 w-full text-sm">
-            <tbody>
-              {preview.others.map((l) => (
-                <tr key={l.variantId} className="border-b align-top">
-                  <td className="py-2 pr-3 font-semibold">{l.size ? `${l.size} cm` : 'boy yok'} · {l.pack} adet</td>
-                  <td className="pr-3"><ListingCell l={l} /></td>
-                  <td className="pr-3">{money(l.trendyolSalePrice)}</td>
-                  <td className="pr-3">{l.sold} satış / {l.favorites} fav.</td>
-                  <td><Channels l={l} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
+        <div className="mt-4 rounded-md border border-sky-300 bg-white p-4 text-sm">
+          <div className="font-bold">Plana dahil edilmemiş bambu ilanları ({preview.others.length}) — mevcut ilanları tespit et</div>
+          <div className="mb-2 text-xs text-slate-500">
+            Adından paket adedi veya boy okunamayan ilanlar burada. Seri ilanıysa paketi ve boyu seçip <b>Plana dahil et</b>: o satırın &quot;var olan ilanı&quot; olur,
+            o satır için yeni ilan açılmaz, fiyatı formülle düzeltilir. Tekli ağaç gibi seri olmayanlara dokunmayın. Kalıcı olması için &quot;Ayarları kaydet&quot;.
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left text-xs text-slate-500"><th className="py-2 pr-3">İlan</th><th className="pr-3">Neden dışarıda</th><th className="pr-3">Fiyat</th><th className="pr-3">Satış</th><th className="pr-3">Paket</th><th className="pr-3">Boy</th><th></th></tr></thead>
+              <tbody>
+                {preview.others.map((l) => {
+                  const [sp, sz] = (l.suggestion ?? '').split('-');
+                  const pick = picks[l.variantId] ?? { pack: sp ?? '', size: sz ?? '' };
+                  const setPick = (patch: Partial<{ pack: string; size: string }>) => setPicks((m) => ({ ...m, [l.variantId]: { ...pick, ...patch } }));
+                  return (
+                    <tr key={l.variantId} className="border-b align-top">
+                      <td className="py-2 pr-3"><ListingCell l={l} /></td>
+                      <td className="pr-3 text-xs text-slate-600">{l.reason}</td>
+                      <td className="pr-3 whitespace-nowrap">{money(l.trendyolSalePrice)}</td>
+                      <td className="pr-3">{l.sold}</td>
+                      <td className="pr-3">
+                        <select className="field !w-24 !py-1" value={pick.pack} onChange={(e) => setPick({ pack: e.target.value })}>
+                          <option value="">—</option>
+                          {(s?.packs ?? []).map((p) => <option key={p} value={p}>{p}&apos;li</option>)}
+                        </select>
+                      </td>
+                      <td className="pr-3">
+                        <select className="field !w-24 !py-1" value={pick.size} onChange={(e) => setPick({ size: e.target.value })}>
+                          <option value="">—</option>
+                          {SIZES.map((z) => <option key={z} value={z}>{z} cm</option>)}
+                        </select>
+                      </td>
+                      <td className="whitespace-nowrap">
+                        {l.assigned === 'OUT' ? (
+                          <button type="button" className="text-xs text-emerald-700 underline" disabled={busy !== ''} onClick={() => setAssignment(l.variantId, null)}>plana geri al</button>
+                        ) : (
+                          <button type="button" className="btn btn-secondary !px-2 !py-1 text-xs" disabled={busy !== '' || !pick.pack || !pick.size} onClick={() => setAssignment(l.variantId, `${pick.pack}-${pick.size}`)}>Plana dahil et</button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
       {preview && preview.excluded.length > 0 && (
