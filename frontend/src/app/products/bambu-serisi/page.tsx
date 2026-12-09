@@ -200,7 +200,7 @@ type BulkStatus = { running: boolean; total: number; done: number; ok: number; f
 type SendResult = { id: number; platform: string; ok: boolean; errorMessage?: string };
 const SEND_PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11'];
 type ImagesInfo = {
-  candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string }>;
+  candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string; images: string[] }>;
   templateImages: string[];
   collage: string | null;
   collageSources: number[];
@@ -220,6 +220,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
   const [pick, setPick] = useState<number[]>([]);
   const [includeExisting, setIncludeExisting] = useState(false);
   const [appliedIds, setAppliedIds] = useState<number[]>([]);
+  const [commonFrom, setCommonFrom] = useState<number | null>(null);
 
   const loadOpened = async () => {
     try { setOpened((await api<{ items: OpenedItem[] }>('/product-center/bamboo-series/opened')).items); } catch { /* ilk açılışta boş */ }
@@ -311,7 +312,9 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
-  const commonList = info?.collage ? Array.from(new Set([info.collage, ...(info.templateImages ?? [])])).slice(0, 5) : [];
+  // Ortak görseller (3. ve sonrası): seçilen bambu ilanının görselleri (varsayılan: kolajın 1. karesi)
+  const commonSource = info?.candidates.find((c) => c.variantId === (commonFrom ?? pick[0])) ?? null;
+  const commonList = info?.collage ? Array.from(new Set([info.collage, ...(commonSource?.images ?? [])])).slice(0, 5) : [];
 
   async function applyImages() {
     const n = opened.length + (includeExisting ? info?.existing.length ?? 0 : 0);
@@ -374,7 +377,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
       <div className={`${step} mt-3`}>
         <div className="font-semibold">C) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)</div>
         <div className="my-1 text-xs text-slate-500">
-          En çok satan bambu ilanlarından 2–4 tanesini seçin → 2×2 kolaj olur. Her ilanda: <b>1. görsel kendi ölçülü kapağı</b>, <b>2. kolaj</b>, sonrası en çok satan tekli bambunun görselleri — 2. görselden sonrası herkeste aynı.
+          En çok satan bambu ilanlarından 2–4 tanesini seçin → 2×2 kolaj olur. Her ilanda: <b>1. görsel kendi ölçülü kapağı</b>, <b>2. kolaj</b>, sonrası seçtiğiniz bambu ilanının görselleri — 2. görselden sonrası herkeste aynı. Areka/palmiye ve sadece yaprak ilanları listede yok.
         </div>
         {!info ? <div className="text-xs text-slate-400">Yükleniyor…</div> : (
           <>
@@ -400,6 +403,11 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
             </div>
             {commonList.length > 0 && (
               <div className="mt-2">
+                <label className="mb-1 block text-xs">3. görselden sonrası şu ilanın görselleri:{' '}
+                  <select className="field !inline-block !w-auto !py-0.5 text-xs" value={commonSource?.variantId ?? ''} onChange={(e) => setCommonFrom(Number(e.target.value))}>
+                    {info.candidates.map((c) => <option key={c.variantId} value={c.variantId}>{c.productName} ({c.images.length} görsel)</option>)}
+                  </select>
+                </label>
                 <div className="text-xs text-slate-500">Her ilanda görsel sırası:</div>
                 <div className="mt-1 flex flex-wrap items-end gap-2">
                   <div className="flex h-24 w-24 items-center justify-center rounded border border-dashed border-emerald-600 text-center text-[11px]">1. kendi ölçülü kapağı</div>

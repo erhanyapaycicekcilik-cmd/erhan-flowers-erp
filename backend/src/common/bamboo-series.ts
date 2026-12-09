@@ -32,6 +32,9 @@ export function parsePackCount(name: string): number {
 
 const BAMBOO = /bambu/i;
 const NOT_BAMBOO_STEM = /(paravan|seperat|separat|çit|cit\b|duvar|takım|takim|kafes|çerçeve)/i;
+// Gövdesi + yaprağı bambu olmayanlar: areka / palmiye (adında "bambu" geçse de) ve sadece yaprak / tek dal
+const NOT_REAL_BAMBOO = /(areka|areca|palmiye|\bpalm)/i;
+const LEAF_ONLY = /(tek\s*dal|\byaprak\b)/i;
 
 /** Seriye girer mi: bambu çubuğu (paravan/duvar değil), saksılı değil; paket adedi döner. */
 export function classifyBambooName(name: string): { ok: boolean; pack: number; reason?: string } {
@@ -39,6 +42,8 @@ export function classifyBambooName(name: string): { ok: boolean; pack: number; r
   const pack = parsePackCount(text);
   if (!BAMBOO.test(text)) return { ok: false, pack, reason: 'Adında bambu yok' };
   if (NOT_BAMBOO_STEM.test(text)) return { ok: false, pack, reason: 'Paravan / duvar / set' };
+  if (NOT_REAL_BAMBOO.test(text)) return { ok: false, pack, reason: 'Areka / palmiye (bambu değil)' };
+  if (LEAF_ONLY.test(text) && !/çubu|cubu|gövde|govde/i.test(text)) return { ok: false, pack, reason: 'Sadece yaprak / tek dal' };
   if (/saks[ıiIİ]/i.test(text) && !isPotlessName(text)) return { ok: false, pack, reason: 'Saksılı' };
   return { ok: true, pack };
 }
