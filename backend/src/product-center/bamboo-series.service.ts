@@ -537,13 +537,14 @@ export class BambooSeriesService {
     const sorted = [...all.values()].filter((l) => l.imageCount > 0).sort((a, b) => b.sold - a.sold || b.favorites - a.favorites);
     const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: sorted.slice(0, 60).map((l) => l.variantId) } }, select: { id: true, images: true } });
     const img = new Map(vs.map((v) => [v.id, this.firstImage(v.images)]));
+    const allImgs = new Map(vs.map((v) => [v.id, Array.isArray(v.images) ? (v.images as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 6) : []]));
     const seen = new Set<string>();
-    const candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string }> = [];
+    const candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string; images: string[] }> = [];
     for (const l of sorted.slice(0, 60)) {
       const image = img.get(l.variantId);
       if (!image || seen.has(image)) continue;
       seen.add(image);
-      candidates.push({ variantId: l.variantId, modelCode: l.modelCode, productName: l.productName, sold: l.sold, image });
+      candidates.push({ variantId: l.variantId, modelCode: l.modelCode, productName: l.productName, sold: l.sold, image, images: allImgs.get(l.variantId) ?? [image] });
       if (candidates.length >= 12) break;
     }
     const existing = plan.rows.flatMap((r) => r.listings.map((l) => ({ variantId: l.variantId, pack: r.pack, size: r.size, modelCode: l.modelCode, status: l.status }))).filter((l) => !openedIds.has(l.variantId));
