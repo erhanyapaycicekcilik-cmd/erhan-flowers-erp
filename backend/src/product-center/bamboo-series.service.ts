@@ -66,6 +66,7 @@ type Listing = {
   assigned?: string | null; // elle eşleştirme: "paket-boy" / "OUT"
   reason?: string; // seri dışı ise neden
   suggestion?: string | null; // seri dışı ise önerilen "paket-boy"
+  image?: string | null; // ilk görsel (ekranda küçük resim)
 };
 
 type RowState = 'MISSING' | 'EXISTS' | 'DUPLICATE' | 'OPENED_BEFORE' | 'CODE_TAKEN';
@@ -182,10 +183,15 @@ export class BambooSeriesService {
       },
     });
 
-    const excluded: Array<{ variantId: number; productName: string; modelCode: string | null; reason: string }> = [];
+    const excluded: Array<{ variantId: number; productName: string; modelCode: string | null; reason: string; manual?: boolean; image?: string | null }> = [];
+    const notBamboo = new Set(settings.notBamboo);
     const candidates: Array<{ v: (typeof variants)[number]; name: string; pack: number }> = [];
     for (const v of variants) {
       const name = v.seoManualProductName || v.productName;
+      if (notBamboo.has(v.id)) {
+        excluded.push({ variantId: v.id, productName: name, modelCode: this.modelCode(v), reason: 'Elle: bambu değil', manual: true, image: this.firstImage(v.images) });
+        continue;
+      }
       const cls = classifyBambooName(name);
       const raw = name === v.productName ? cls : classifyBambooName(v.productName);
       const ok = cls.ok ? cls : raw.ok ? raw : null;
@@ -211,6 +217,7 @@ export class BambooSeriesService {
         hepsiburadaSalePrice: Number(v.hepsiburadaSalePrice) || 0,
         stockQuantity: v.stockQuantity,
         imageCount: Array.isArray(v.images) ? (v.images as unknown[]).length : 0,
+        image: this.firstImage(v.images),
         trendyolProductUrl: v.trendyolProductUrl,
         sold,
         favorites: v.trendyolFavoriteCount ?? 0,
@@ -264,7 +271,7 @@ export class BambooSeriesService {
     // Görsel şablonu: en çok satan TEKLİ bambu ilanı (satış → favori → değerlendirme); tekli yoksa tüm bambu ilanları.
     // Ekrandan başka bir ilan seçildiyse (templateVariantId) o kullanılır.
     const singles = listings.filter((l) => l.pack === 1);
-    const templates = [...(singles.length ? singles : listings)].sort(compareBestseller).slice(0, 10);
+    const templates = [...(singles.length ? singles : listings)].sort(compareBestseller).slice(0, 30);
     const chosen = settings.templateVariantId ? listings.find((l) => l.variantId === settings.templateVariantId) ?? null : null;
     if (chosen && !templates.some((l) => l.variantId === chosen.variantId)) templates.unshift(chosen);
     const template = chosen ?? templates[0] ?? null;
