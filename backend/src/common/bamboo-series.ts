@@ -112,6 +112,7 @@ export type BambooPricingSettings = {
   costs: Record<string, number>; // "paket-boy" → elle paket malzeme maliyeti (gövde + yaprak yerine)
   templateVariantId: number | null; // elle seçilen görsel şablonu ilanı (boşsa en çok satan tekli bambu)
   assign: Record<string, string>; // variantId → "paket-boy" (elle plana dahil) veya "OUT" (plandan çıkar)
+  notBamboo: number[]; // elle "bambu değil" işaretlenen ilanlar (areka vb.): seriye, şablona, kolaja girmez
 };
 
 export const DEFAULT_BAMBOO_PACKS: BambooPack[] = [
@@ -146,6 +147,7 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   costs: {},
   templateVariantId: null,
   assign: {},
+  notBamboo: [],
 };
 
 const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
@@ -212,6 +214,9 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
       ? (Number(b.templateVariantId) > 0 ? Math.trunc(Number(b.templateVariantId)) : null)
       : base.templateVariantId ?? null,
     assign: 'assign' in b ? normalizeAssign(b.assign) : base.assign ?? {},
+    notBamboo: 'notBamboo' in b
+      ? Array.from(new Set((Array.isArray(b.notBamboo) ? b.notBamboo : []).map((x) => Math.trunc(Number(x))).filter((x) => x > 0)))
+      : base.notBamboo ?? [],
   };
 }
 

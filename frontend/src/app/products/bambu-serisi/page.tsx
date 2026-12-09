@@ -29,6 +29,7 @@ type Listing = {
   assigned?: string | null;
   reason?: string;
   suggestion?: string | null;
+  image?: string | null;
 };
 
 type RefPoint = { price: number; count: number; estimated: boolean };
@@ -102,6 +103,7 @@ type Settings = {
   costs: Record<string, number>;
   templateVariantId: number | null;
   assign: Record<string, string>;
+  notBamboo: number[];
 };
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number };
@@ -119,7 +121,7 @@ type Preview = {
   cargo: { fetchedAt: string; days: number; invoices: number; shipments: number; errors: string[]; points: Array<{ x: number; y: number; count: number }> } | null;
   rows: Row[];
   others: Listing[];
-  excluded: Array<{ variantId: number; productName: string; modelCode: string | null; reason: string }>;
+  excluded: Array<{ variantId: number; productName: string; modelCode: string | null; reason: string; manual?: boolean; image?: string | null }>;
   templates: Listing[];
 };
 
@@ -452,6 +454,7 @@ export default function BambooSeriesPage() {
   const [costs, setCosts] = useState<Record<string, string>>({});
   const [templateVariantId, setTemplateVariantId] = useState<number | null>(null);
   const [assign, setAssign] = useState<Record<string, string>>({});
+  const [notBamboo, setNotBamboo] = useState<number[]>([]);
   const [picks, setPicks] = useState<Record<number, { pack: string; size: string }>>({});
   const [boxExtraCm, setBoxExtraCm] = useState('5');
   const [shippingCost, setShippingCost] = useState('');
@@ -467,7 +470,7 @@ export default function BambooSeriesPage() {
   const [full, setFull] = useState(false);
 
   const pricing = () => {
-    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, assign, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
+    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, assign, notBamboo, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
     for (const [k] of [...COST_FIELDS, ...LEAF_EXTRA_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
@@ -483,6 +486,7 @@ export default function BambooSeriesPage() {
     setCostBasis(s.costBasis ?? 'PACK');
     setTemplateVariantId(s.templateVariantId ?? null);
     setAssign(s.assign ?? {});
+    setNotBamboo(s.notBamboo ?? []);
     setCosts(Object.fromEntries(Object.entries(s.costs ?? {}).map(([k, v]) => [k, String(v)])));
     setBoxExtraCm(String(s.boxExtraCm ?? 5));
     setShippingCost(String(s.shippingCost ?? ''));
@@ -558,6 +562,14 @@ export default function BambooSeriesPage() {
     if (value) next[String(variantId)] = value; else delete next[String(variantId)];
     setAssign(next);
     void load({ ...pricing(), assign: next });
+  };
+  // "Bambu değil" (areka vb.): hemen kaydedilir; ilan seriye, şablona ve kolaja girmez
+  const markNotBamboo = async (variantId: number, value: boolean) => {
+    const next = value ? Array.from(new Set([...notBamboo, variantId])) : notBamboo.filter((x) => x !== variantId);
+    setNotBamboo(next);
+    const body = { ...pricing(), notBamboo: next, ...(value && templateVariantId === variantId ? { templateVariantId: null } : {}) };
+    try { await api('/product-center/bamboo-series/settings', { method: 'POST', json: body }); } catch (e) { setMessage((e as Error).message); }
+    await load(body);
   };
   const updatePack = (i: number, patch: Partial<Pack>) => setPacks((ps) => ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
@@ -854,17 +866,22 @@ export default function BambooSeriesPage() {
 
       {preview && preview.templates.length > 0 && (
         <div className="mt-4 rounded-md border border-line bg-white p-4">
-          <div className="mb-1 font-bold">En çok satan tekli bambu ilanları — görsel şablonu</div>
+          <div className="mb-1 font-bold">Tekli bambu ilanları (1 adet) — görsel şablonu</div>
+          <div className="mb-2 rounded bg-amber-50 p-2 text-xs text-amber-800">
+            Tekli = adında paket adedi yazmayan bambu ilanı (ör. &quot;140 cm Yapay Bambu&quot;). Fotoğrafına bakın: gövdesi ve yaprağı bambu değilse (areka, palmiye…) <b>Bambu değil</b>&apos;e basın —
+            o ilan seriye, şablona ve kolaja bir daha girmez (geri almak için aşağıdaki &quot;Seriye girmeyen&quot; listesi). Doğru bambuyu <b>Şablon yap</b> ile seçin.
+          </div>
           <div className="mb-2 text-xs text-slate-500">
             Sıra: görseli olan → satış (son {preview.days} gün) → favori → değerlendirme. Yeşil satır şablondur; başkasını seçmek için &quot;Şablon yap&quot;, kalıcı olması için &quot;Ayarları kaydet&quot;.
             {templateVariantId ? <> <button type="button" className="text-emerald-700 underline" onClick={() => { setTemplateVariantId(null); void load({ ...pricing(), templateVariantId: null }); }}>Otomatiğe dön</button></> : null}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead><tr className="border-b text-left text-slate-500"><th className="py-2 pr-3">İlan</th><th className="pr-3">Boy</th><th className="pr-3">Paket</th><th className="pr-3">Satış</th><th className="pr-3">Favori</th><th className="pr-3">Yorum</th><th className="pr-3">Görsel</th><th className="pr-3">Trendyol</th><th></th></tr></thead>
+              <thead><tr className="border-b text-left text-slate-500"><th className="py-2 pr-3">Fotoğraf</th><th className="pr-3">İlan</th><th className="pr-3">Boy</th><th className="pr-3">Paket</th><th className="pr-3">Satış</th><th className="pr-3">Favori</th><th className="pr-3">Yorum</th><th className="pr-3">Görsel</th><th className="pr-3">Trendyol</th><th></th></tr></thead>
               <tbody>
                 {preview.templates.map((l) => (
                   <tr key={l.variantId} className={`border-b align-top ${l.variantId === s?.template?.variantId ? 'bg-emerald-50' : ''}`}>
+                    <td className="py-2 pr-3">{l.image ? <img src={apiFileUrl(l.image)} alt="" className="h-20 w-20 rounded border border-line object-cover" /> : <div className="h-20 w-20 rounded border border-dashed border-line" />}</td>
                     <td className="py-2 pr-3"><ListingCell l={l} /></td>
                     <td className="pr-3">{l.size ? `${l.size} cm` : '—'}</td>
                     <td className="pr-3">{l.pack} adet</td>
@@ -878,6 +895,7 @@ export default function BambooSeriesPage() {
                         <button type="button" className="text-xs text-emerald-700 underline" disabled={busy !== '' || l.imageCount === 0}
                           onClick={() => { setTemplateVariantId(l.variantId); void load({ ...pricing(), templateVariantId: l.variantId }); }}>Şablon yap</button>
                       )}
+                      <button type="button" className="mt-1 block text-xs text-red-600 underline" disabled={busy !== ''} onClick={() => void markNotBamboo(l.variantId, true)}>Bambu değil</button>
                     </td>
                   </tr>
                 ))}
@@ -941,7 +959,8 @@ export default function BambooSeriesPage() {
           <summary className="cursor-pointer font-bold">Seriye girmeyen bambu ilanları ({preview.excluded.length}) — saksılı, paravan vb.</summary>
           <ul className="mt-2 space-y-1">
             {preview.excluded.map((x) => (
-              <li key={x.variantId}><span className="text-slate-400">[{x.reason}]</span> {x.modelCode ?? ''} — {x.productName}</li>
+              <li key={x.variantId}><span className="text-slate-400">[{x.reason}]</span> {x.modelCode ?? ''} — {x.productName}
+                {x.manual && <button type="button" className="ml-2 text-xs text-emerald-700 underline" onClick={() => void markNotBamboo(x.variantId, false)}>geri al (bambu)</button>}</li>
             ))}
           </ul>
         </details>
