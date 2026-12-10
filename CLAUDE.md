@@ -106,6 +106,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Satış verisi `marketplace_orders` tablosundan; FLORA siparişleri `external_order_id LIKE 'FLORA\_%'`
 - İki mağaza yayını: `PublishingService.sendToStores` (`POST /publishing/send-to-stores`). Varsayılan barkod iki mağazada aynı; FLORA'da model/stok kodu `FL-` ön ekli + %-3 fiyat. FLORA'da contentId/trendyolBarcode gönderilmez (yeni ürün açılır)
 - ~~Yeni ürünü iki hesaba birden açma (`TRENDYOL_FLORA`)~~ kaldırıldı → "İki Bağımsız Mağaza" bölümüne bakın
+- **Mağaza Vitrini — Trendyol / Hepsiburada / n11** (12.2026, sekme 3): `GET /catalog-strategy/showcase?platform=TRENDYOL|HEPSIBURADA|N11|ALL&company=&days=&limit=&minRating=&minReviews=&theme=&keywords=` — mağazanın ACTIVE + stoklu ilanlarından Çok Satanlar (marketplace_orders), Yüksek Puanlılar (`trendyolRatingAverage` ≥ minRating, ≥ minReviews değerlendirme), En Çok Favorilenenler, tema bölümü (`common/showcase-themes.ts`: YILBASI, SEVGILILER, ANNELER, BAHAR, SALON, ORKIDE veya özel kelimeler). Satışlar seçilen platformdan, puan/favori Trendyol verisi. Üç platformda da mağaza sayfası dekorasyonu için API yok → ekran barkod kopyala / CSV verir, her platformun panelinde elle seçilir
 - `IntegrationCenterService.storeCredentials(platform, company)`: ERHAN dışı mağazada .env'e **düşmez**, eksik API bilgisi varsa hata verir (Flora işlemi yanlışlıkla Erhan mağazasına gitmesin)
 
 ## İki Bağımsız Mağaza: Erhan Flowers / Flora Yapay Çiçek (11.2026)

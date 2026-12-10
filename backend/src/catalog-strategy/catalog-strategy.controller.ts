@@ -26,6 +26,11 @@ export class CatalogStrategyController {
     return this.catalogStrategy.bestsellers(query ?? {});
   }
 
+  @Get('showcase')
+  showcase(@Query() query: Record<string, string>) {
+    return this.catalogStrategy.showcase(query ?? {});
+  }
+
   @Post('publish')
   publish(@Body() body: Parameters<CatalogStrategyService['publishToStores']>[0], @Req() request: AuthenticatedRequest) {
     return this.catalogStrategy.publishToStores(body ?? {}, request.user!.id);
