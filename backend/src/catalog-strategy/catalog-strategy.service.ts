@@ -337,22 +337,24 @@ export class CatalogStrategyService {
   // ---------- 4) Trendyol mağaza vitrini önerisi ----------
   // Trendyol mağaza sayfası (dekorasyon) için API yok; satıcı panelinde elle seçilecek ürünlerin listesini hazırlar.
 
-  async showcase(query: { company?: unknown; days?: unknown; limit?: unknown; minRating?: unknown; minReviews?: unknown; theme?: unknown; keywords?: unknown }) {
+  async showcase(query: { platform?: unknown; company?: unknown; days?: unknown; limit?: unknown; minRating?: unknown; minReviews?: unknown; theme?: unknown; keywords?: unknown }) {
     const companyCode = this.company(query.company);
     const days = this.clampInt(query.days, 90, 7, 365);
     const limit = this.clampInt(query.limit, 20, 5, 60);
     const minRating = this.clampNumber(query.minRating, 4.5, 0, 5);
     const minReviews = this.clampInt(query.minReviews, 3, 0, 1000);
+    const platformCode = this.text(query.platform).toUpperCase() || 'TRENDYOL';
+    if (!['TRENDYOL', 'HEPSIBURADA', 'N11', 'ALL'].includes(platformCode)) throw new BadRequestException('Platform TRENDYOL, HEPSIBURADA, N11 veya ALL olmalıdır.');
 
     const variants = await this.prisma.trendyolProductVariant.findMany({
       where: { storeCode: companyCode, status: 'ACTIVE', stockQuantity: { gt: 0 }, trendyolSalePrice: { gt: 0 } },
       select: {
         id: true, barcode: true, productName: true, currentModelCode: true, proposedModelCode: true, supplierStockCode: true,
-        trendyolCategoryName: true, stockQuantity: true, trendyolProductUrl: true, images: true, trendyolSalePrice: true,
+        trendyolCategoryName: true, stockQuantity: true, trendyolProductUrl: true, images: true, trendyolSalePrice: true, n11SalePrice: true, hepsiburadaSalePrice: true,
         trendyolRatingAverage: true, trendyolRatingCount: true, trendyolFavoriteCount: true,
       },
     });
-    const sales = await this.salesByKey(companyCode, days);
+    const sales = await this.salesByKey(companyCode, days, platformCode === 'ALL' ? null : platformCode);
 
     const items = variants
       .filter((variant) => !String(variant.currentModelCode ?? variant.proposedModelCode ?? '').toUpperCase().startsWith('WEB-'))
@@ -369,9 +371,11 @@ export class CatalogStrategyService {
           modelCode: variant.currentModelCode || variant.proposedModelCode || variant.supplierStockCode || null,
           productName: variant.productName,
           category: variant.trendyolCategoryName,
-          price: Number(variant.trendyolSalePrice),
+          price: platformCode === 'N11' ? Number(variant.n11SalePrice) || Number(variant.trendyolSalePrice)
+            : platformCode === 'HEPSIBURADA' ? Number(variant.hepsiburadaSalePrice) || Number(variant.trendyolSalePrice)
+            : Number(variant.trendyolSalePrice),
           stock: variant.stockQuantity,
-          productUrl: variant.trendyolProductUrl,
+          productUrl: platformCode === 'TRENDYOL' || platformCode === 'ALL' ? variant.trendyolProductUrl : null,
           image: this.firstImage(variant.images),
           soldQuantity: sold.quantity,
           orderCount: sold.orders,
@@ -398,7 +402,7 @@ export class CatalogStrategyService {
       .sort((a, b) => b.score - a.score).slice(0, limit);
 
     return {
-      companyCode, days, limit, minRating, minReviews,
+      platform: platformCode, companyCode, days, limit, minRating, minReviews,
       totalActive: items.length,
       themes: SHOWCASE_THEMES.map(({ code, label, keywords }) => ({ code, label, keywords })),
       theme: { code: theme.code, label: theme.label, keywords: theme.keywords },
@@ -420,24 +424,24 @@ export class CatalogStrategyService {
 
   // ---------- yardımcılar ----------
 
-  private async salesByKey(companyCode: string, days: number) {
+  private async salesByKey(companyCode: string, days: number, platform: string | null = null) {
     const floraPattern = 'FLORA\\_%';
     const rows = companyCode === 'FLORA'
       ? await this.prisma.$queryRaw<Array<{ key: string; quantity: number; orders: number }>>`
           SELECT k.key, SUM(k.quantity)::float AS quantity, COUNT(DISTINCT k.order_id)::int AS orders FROM (
             SELECT i.barcode AS key, i.quantity, o.id AS order_id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text)
             UNION ALL
             SELECT i.sku AS key, i.quantity, o.id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND i.sku IS DISTINCT FROM i.barcode
+            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text) AND i.sku IS DISTINCT FROM i.barcode
           ) k WHERE k.key IS NOT NULL AND k.key <> '' GROUP BY k.key`
       : await this.prisma.$queryRaw<Array<{ key: string; quantity: number; orders: number }>>`
           SELECT k.key, SUM(k.quantity)::float AS quantity, COUNT(DISTINCT k.order_id)::int AS orders FROM (
             SELECT i.barcode AS key, i.quantity, o.id AS order_id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text)
             UNION ALL
             SELECT i.sku AS key, i.quantity, o.id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND i.sku IS DISTINCT FROM i.barcode
+            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text) AND i.sku IS DISTINCT FROM i.barcode
           ) k WHERE k.key IS NOT NULL AND k.key <> '' GROUP BY k.key`;
     const map = new Map<string, { quantity: number; orders: number }>();
     for (const row of rows) {

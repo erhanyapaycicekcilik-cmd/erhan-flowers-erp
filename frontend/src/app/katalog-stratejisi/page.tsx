@@ -108,7 +108,7 @@ export default function CatalogStrategyPage() {
       <div className="mb-4 flex flex-wrap gap-2">
         <TabButton active={tab === 'cleanup'} onClick={() => setTab('cleanup')} icon={<PackageX size={15} />} label="1. Satmayanları Kapat" />
         <TabButton active={tab === 'bestsellers'} onClick={() => setTab('bestsellers')} icon={<TrendingUp size={15} />} label="2. En Çok Satanlar → İki Mağazaya Aç" />
-        <TabButton active={tab === 'showcase'} onClick={() => setTab('showcase')} icon={<Sparkles size={15} />} label="3. Trendyol Mağaza Vitrini" />
+        <TabButton active={tab === 'showcase'} onClick={() => setTab('showcase')} icon={<Sparkles size={15} />} label="3. Mağaza Vitrini (Trendyol · HB · N11)" />
       </div>
 
       {message && <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 whitespace-pre-line">{message}</div>}
@@ -594,6 +594,7 @@ type ShowcaseItem = {
 };
 
 type ShowcaseResult = {
+  platform: string;
   companyCode: string;
   days: number;
   totalActive: number;
@@ -611,7 +612,14 @@ const SHOWCASE_THEME_OPTIONS = [
   { code: 'ORKIDE', label: 'Orkideler' },
 ];
 
+const SHOWCASE_PLATFORMS: Record<string, { label: string; panel: string; path: string; url: string }> = {
+  TRENDYOL: { label: 'Trendyol', panel: 'partner.trendyol.com', path: 'Mağazam → Mağaza Sayfası / Dekorasyon', url: 'https://partner.trendyol.com' },
+  HEPSIBURADA: { label: 'Hepsiburada', panel: 'merchant.hepsiburada.com', path: 'Mağazam → Mağaza Sayfası / Vitrin Düzenleme', url: 'https://merchant.hepsiburada.com' },
+  N11: { label: 'n11', panel: 'so.n11.com', path: 'Mağaza Yönetimi → Mağaza Vitrini / Mağaza Tasarımı', url: 'https://so.n11.com' },
+};
+
 function ShowcasePanel({ onError }: { onError: (text: string) => void }) {
+  const [platform, setPlatform] = useState('TRENDYOL');
   const [company, setCompany] = useState('ERHAN');
   const [days, setDays] = useState(90);
   const [limit, setLimit] = useState(20);
@@ -625,7 +633,7 @@ function ShowcasePanel({ onError }: { onError: (text: string) => void }) {
   async function load() {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ company, days: String(days), limit: String(limit), minRating: String(minRating), theme });
+      const params = new URLSearchParams({ platform, company, days: String(days), limit: String(limit), minRating: String(minRating), theme });
       if (keywords.trim()) params.set('keywords', keywords.trim());
       setResult(await api<ShowcaseResult>(`/catalog-strategy/showcase?${params.toString()}`));
     } catch (err) {
@@ -661,14 +669,14 @@ function ShowcasePanel({ onError }: { onError: (text: string) => void }) {
     const url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `trendyol-vitrin-${result.companyCode.toLowerCase()}.csv`;
+    link.download = `${result.platform.toLowerCase()}-vitrin-${result.companyCode.toLowerCase()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
 
   const sections = result ? [
-    { key: 'best', title: '🔥 Çok Satanlar', note: `Son ${result.days} günün satış adedine göre`, items: result.sections.bestsellers },
-    { key: 'rated', title: '⭐ 5 Yıldızlı / Yüksek Puanlılar', note: `Puanı ${minRating} ve üstü, en az birkaç değerlendirme`, items: result.sections.topRated },
+    { key: 'best', title: '🔥 Çok Satanlar', note: `Son ${result.days} günün ${SHOWCASE_PLATFORMS[result.platform]?.label ?? ''} satış adedine göre`, items: result.sections.bestsellers },
+    { key: 'rated', title: '⭐ 5 Yıldızlı / Yüksek Puanlılar', note: `Trendyol puanı ${minRating} ve üstü, en az birkaç değerlendirme (aynı ürün diğer platformlarda da iyi gider)`, items: result.sections.topRated },
     { key: 'fav', title: '❤️ En Çok Favorilenenler', note: 'Trendyol favori sayısına göre', items: result.sections.mostFavorited },
     { key: 'theme', title: `🎄 ${result.theme.label}`, note: `Anahtar kelimeler: ${result.theme.keywords.map((k) => k.trim()).join(', ')}`, items: result.sections.themed },
   ] : [];
@@ -676,13 +684,20 @@ function ShowcasePanel({ onError }: { onError: (text: string) => void }) {
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        Trendyol mağaza sayfasının tasarımı API ile değiştirilemiyor. Bu ekran vitrine konacak ürünleri seçer; sonra
-        <b> partner.trendyol.com → Mağazam → Mağaza Sayfası / Dekorasyon</b> bölümünde her vitrin bölümüne bu ürünleri ekleyin
-        (barkodları kopyala düğmesiyle alabilirsiniz).
+        Trendyol, Hepsiburada ve n11 mağaza sayfası tasarımını API ile değiştirmeye izin vermiyor. Bu ekran vitrine konacak ürünleri seçer;
+        sonra <a className="font-semibold underline" href={SHOWCASE_PLATFORMS[platform].url} target="_blank" rel="noreferrer">{SHOWCASE_PLATFORMS[platform].panel}</a>
+        {' → '}<b>{SHOWCASE_PLATFORMS[platform].path}</b> bölümünde her vitrin bölümüne bu ürünleri ekleyin (barkodları kopyala düğmesiyle alabilirsiniz).
+        Üç platformda da aynı bölümleri kurmak için platformu değiştirip tekrar &quot;Vitrini Hazırla&quot;ya basın.
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">Platform</span>
+            <select className="rounded-lg border border-slate-300 px-3 py-2" value={platform} onChange={(event) => { setPlatform(event.target.value); setResult(null); }}>
+              {Object.entries(SHOWCASE_PLATFORMS).map(([code, item]) => <option key={code} value={code}>{item.label}</option>)}
+            </select>
+          </label>
           <label className="text-sm">
             <span className="mb-1 block text-slate-500">Mağaza</span>
             <select className="rounded-lg border border-slate-300 px-3 py-2" value={company} onChange={(event) => setCompany(event.target.value)}>
