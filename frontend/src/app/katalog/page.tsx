@@ -12,6 +12,7 @@ type Product = {
   sitePrice: number;
   marketPrice: number;
   imageUrls: string[];
+  catalogImages?: string[];
   status: string;
   stockQuantity: number;
   category: { id: number; name: string } | null;
@@ -67,7 +68,7 @@ export default function KatalogPage() {
   useEffect(() => {
     api<Product[]>('/products')
       .then((data) => {
-        const active = data.filter(p => p.status === 'ACTIVE');
+        const active = data.filter(p => p.status === 'ACTIVE').map(p => ({ ...p, imageUrls: p.catalogImages?.length ? p.catalogImages : (p.imageUrls ?? []) }));
         setProducts(active);
         setSelected(new Set(active.filter(p => p.stockQuantity > 0 && (p.sitePrice > 0 || p.marketPrice > 0)).map(p => p.id)));
       })
