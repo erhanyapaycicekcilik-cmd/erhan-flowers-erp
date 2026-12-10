@@ -7,6 +7,7 @@ import { IntegrationCenterService } from '../integrations/services/integration-c
 import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublishingService, StorePublishOption } from '../publishing/publishing.service';
+import { matchesShowcaseKeywords, SHOWCASE_THEMES } from '../common/showcase-themes';
 
 export const CLEANUP_CONFIRM_TEXT = 'SATISA KAPAT';
 const STORE_CODES = ['ERHAN', 'FLORA'] as const;
@@ -331,6 +332,90 @@ export class CatalogStrategyService {
       stores: body.stores,
       allowIncomplete: body.allowIncomplete === true,
     });
+  }
+
+  // ---------- 4) Trendyol mağaza vitrini önerisi ----------
+  // Trendyol mağaza sayfası (dekorasyon) için API yok; satıcı panelinde elle seçilecek ürünlerin listesini hazırlar.
+
+  async showcase(query: { company?: unknown; days?: unknown; limit?: unknown; minRating?: unknown; minReviews?: unknown; theme?: unknown; keywords?: unknown }) {
+    const companyCode = this.company(query.company);
+    const days = this.clampInt(query.days, 90, 7, 365);
+    const limit = this.clampInt(query.limit, 20, 5, 60);
+    const minRating = this.clampNumber(query.minRating, 4.5, 0, 5);
+    const minReviews = this.clampInt(query.minReviews, 3, 0, 1000);
+
+    const variants = await this.prisma.trendyolProductVariant.findMany({
+      where: { storeCode: companyCode, status: 'ACTIVE', stockQuantity: { gt: 0 }, trendyolSalePrice: { gt: 0 } },
+      select: {
+        id: true, barcode: true, productName: true, currentModelCode: true, proposedModelCode: true, supplierStockCode: true,
+        trendyolCategoryName: true, stockQuantity: true, trendyolProductUrl: true, images: true, trendyolSalePrice: true,
+        trendyolRatingAverage: true, trendyolRatingCount: true, trendyolFavoriteCount: true,
+      },
+    });
+    const sales = await this.salesByKey(companyCode, days);
+
+    const items = variants
+      .filter((variant) => !String(variant.currentModelCode ?? variant.proposedModelCode ?? '').toUpperCase().startsWith('WEB-'))
+      .map((variant) => {
+        const sold = this.lookupSales(sales, [variant.barcode, variant.currentModelCode, variant.proposedModelCode, variant.supplierStockCode]);
+        const rating = variant.trendyolRatingAverage == null ? null : Number(variant.trendyolRatingAverage);
+        const reviews = variant.trendyolRatingCount ?? 0;
+        const favorites = variant.trendyolFavoriteCount ?? 0;
+        // Genel puan: satış ağırlıklı, yıldız ve favori destekli.
+        const score = sold.quantity * 10 + (rating ?? 0) * Math.min(reviews, 50) + favorites * 0.2;
+        return {
+          variantId: variant.id,
+          barcode: variant.barcode,
+          modelCode: variant.currentModelCode || variant.proposedModelCode || variant.supplierStockCode || null,
+          productName: variant.productName,
+          category: variant.trendyolCategoryName,
+          price: Number(variant.trendyolSalePrice),
+          stock: variant.stockQuantity,
+          productUrl: variant.trendyolProductUrl,
+          image: this.firstImage(variant.images),
+          soldQuantity: sold.quantity,
+          orderCount: sold.orders,
+          ratingAverage: rating,
+          ratingCount: reviews,
+          favoriteCount: favorites,
+          score: Math.round(score * 10) / 10,
+        };
+      });
+
+    const bestsellers = items.filter((item) => item.soldQuantity > 0)
+      .sort((a, b) => b.soldQuantity - a.soldQuantity || b.orderCount - a.orderCount || b.score - a.score).slice(0, limit);
+    const topRated = items.filter((item) => (item.ratingAverage ?? 0) >= minRating && item.ratingCount >= minReviews)
+      .sort((a, b) => (b.ratingAverage ?? 0) - (a.ratingAverage ?? 0) || b.ratingCount - a.ratingCount || b.soldQuantity - a.soldQuantity).slice(0, limit);
+    const mostFavorited = items.filter((item) => item.favoriteCount > 0)
+      .sort((a, b) => b.favoriteCount - a.favoriteCount || b.score - a.score).slice(0, limit);
+
+    const customKeywords = this.text(query.keywords).split(',').map((item) => item.trim()).filter(Boolean);
+    const themeCode = this.text(query.theme).toUpperCase() || 'YILBASI';
+    const theme = customKeywords.length
+      ? { code: 'OZEL', label: `Özel tema: ${customKeywords.join(', ')}`, keywords: customKeywords }
+      : SHOWCASE_THEMES.find((item) => item.code === themeCode) ?? SHOWCASE_THEMES[0];
+    const themed = items.filter((item) => matchesShowcaseKeywords(`${item.productName} ${item.category ?? ''}`, theme.keywords))
+      .sort((a, b) => b.score - a.score).slice(0, limit);
+
+    return {
+      companyCode, days, limit, minRating, minReviews,
+      totalActive: items.length,
+      themes: SHOWCASE_THEMES.map(({ code, label, keywords }) => ({ code, label, keywords })),
+      theme: { code: theme.code, label: theme.label, keywords: theme.keywords },
+      sections: { bestsellers, topRated, mostFavorited, themed },
+    };
+  }
+
+  private firstImage(images: unknown): string | null {
+    const list = Array.isArray(images) ? images : images && typeof images === 'object' ? Object.values(images as Record<string, unknown>) : [];
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) return item.trim();
+      if (item && typeof item === 'object') {
+        const url = (item as Record<string, unknown>).url ?? (item as Record<string, unknown>).imageUrl;
+        if (typeof url === 'string' && url.trim()) return url.trim();
+      }
+    }
+    return null;
   }
 
   // ---------- yardımcılar ----------

@@ -1,11 +1,11 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { ExternalLink, PackageX, RefreshCw, Send, Store, TrendingUp } from 'lucide-react';
+import { ExternalLink, PackageX, RefreshCw, Send, Sparkles, Store, TrendingUp } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
-import { api } from '@/lib/api';
+import { api, apiFileUrl } from '@/lib/api';
 
-type Tab = 'cleanup' | 'bestsellers';
+type Tab = 'cleanup' | 'bestsellers' | 'showcase';
 type Platform = 'TRENDYOL' | 'N11' | 'HEPSIBURADA';
 
 type CleanupItem = {
@@ -108,12 +108,15 @@ export default function CatalogStrategyPage() {
       <div className="mb-4 flex flex-wrap gap-2">
         <TabButton active={tab === 'cleanup'} onClick={() => setTab('cleanup')} icon={<PackageX size={15} />} label="1. Satmayanları Kapat" />
         <TabButton active={tab === 'bestsellers'} onClick={() => setTab('bestsellers')} icon={<TrendingUp size={15} />} label="2. En Çok Satanlar → İki Mağazaya Aç" />
+        <TabButton active={tab === 'showcase'} onClick={() => setTab('showcase')} icon={<Sparkles size={15} />} label="3. Trendyol Mağaza Vitrini" />
       </div>
 
       {message && <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 whitespace-pre-line">{message}</div>}
       {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 whitespace-pre-line">{error}</div>}
 
-      {tab === 'cleanup' ? (
+      {tab === 'showcase' ? (
+        <ShowcasePanel onError={(text) => { setMessage(''); setError(text); }} />
+      ) : tab === 'cleanup' ? (
         <CleanupPanel onMessage={(text) => { setError(''); setMessage(text); }} onError={(text) => { setMessage(''); setError(text); }} />
       ) : (
         <BestsellerPanel onMessage={(text) => { setError(''); setMessage(text); }} onError={(text) => { setMessage(''); setError(text); }} />
@@ -569,6 +572,207 @@ function BestsellerPanel({ onMessage, onError }: { onMessage: (text: string) => 
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+type ShowcaseItem = {
+  variantId: number;
+  barcode: string;
+  modelCode: string | null;
+  productName: string;
+  category: string | null;
+  price: number;
+  stock: number;
+  productUrl: string | null;
+  image: string | null;
+  soldQuantity: number;
+  orderCount: number;
+  ratingAverage: number | null;
+  ratingCount: number;
+  favoriteCount: number;
+};
+
+type ShowcaseResult = {
+  companyCode: string;
+  days: number;
+  totalActive: number;
+  themes: Array<{ code: string; label: string; keywords: string[] }>;
+  theme: { code: string; label: string; keywords: string[] };
+  sections: { bestsellers: ShowcaseItem[]; topRated: ShowcaseItem[]; mostFavorited: ShowcaseItem[]; themed: ShowcaseItem[] };
+};
+
+const SHOWCASE_THEME_OPTIONS = [
+  { code: 'YILBASI', label: 'Yılbaşı / Yeni Yıl' },
+  { code: 'SEVGILILER', label: 'Sevgililer Günü' },
+  { code: 'ANNELER', label: 'Anneler Günü' },
+  { code: 'BAHAR', label: 'Bahar / Yaz' },
+  { code: 'SALON', label: 'Salon & Ofis Ağaçları' },
+  { code: 'ORKIDE', label: 'Orkideler' },
+];
+
+function ShowcasePanel({ onError }: { onError: (text: string) => void }) {
+  const [company, setCompany] = useState('ERHAN');
+  const [days, setDays] = useState(90);
+  const [limit, setLimit] = useState(20);
+  const [minRating, setMinRating] = useState(4.5);
+  const [theme, setTheme] = useState('YILBASI');
+  const [keywords, setKeywords] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<ShowcaseResult | null>(null);
+  const [copied, setCopied] = useState('');
+
+  async function load() {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ company, days: String(days), limit: String(limit), minRating: String(minRating), theme });
+      if (keywords.trim()) params.set('keywords', keywords.trim());
+      setResult(await api<ShowcaseResult>(`/catalog-strategy/showcase?${params.toString()}`));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Vitrin listesi alınamadı.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function copy(label: string, items: ShowcaseItem[]) {
+    const text = items.map((item) => item.barcode).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      setTimeout(() => setCopied(''), 2500);
+    } catch {
+      window.prompt('Barkodları kopyalayın:', text.replace(/\n/g, ', '));
+    }
+  }
+
+  function downloadCsv() {
+    if (!result) return;
+    const rows = [['Bölüm', 'Sıra', 'Barkod', 'Model Kodu', 'Ürün', 'Fiyat', 'Stok', 'Satış', 'Puan', 'Değerlendirme', 'Favori', 'Trendyol Linki']];
+    const add = (label: string, items: ShowcaseItem[]) => items.forEach((item, index) => rows.push([
+      label, String(index + 1), item.barcode, item.modelCode ?? '', item.productName, String(item.price), String(item.stock), String(item.soldQuantity),
+      item.ratingAverage == null ? '' : String(item.ratingAverage), String(item.ratingCount), String(item.favoriteCount), item.productUrl ?? '',
+    ]));
+    add('Çok Satanlar', result.sections.bestsellers);
+    add('Yüksek Puanlılar', result.sections.topRated);
+    add('En Çok Favorilenenler', result.sections.mostFavorited);
+    add(result.theme.label, result.sections.themed);
+    const csv = rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(';')).join('\n');
+    const url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `trendyol-vitrin-${result.companyCode.toLowerCase()}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const sections = result ? [
+    { key: 'best', title: '🔥 Çok Satanlar', note: `Son ${result.days} günün satış adedine göre`, items: result.sections.bestsellers },
+    { key: 'rated', title: '⭐ 5 Yıldızlı / Yüksek Puanlılar', note: `Puanı ${minRating} ve üstü, en az birkaç değerlendirme`, items: result.sections.topRated },
+    { key: 'fav', title: '❤️ En Çok Favorilenenler', note: 'Trendyol favori sayısına göre', items: result.sections.mostFavorited },
+    { key: 'theme', title: `🎄 ${result.theme.label}`, note: `Anahtar kelimeler: ${result.theme.keywords.map((k) => k.trim()).join(', ')}`, items: result.sections.themed },
+  ] : [];
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        Trendyol mağaza sayfasının tasarımı API ile değiştirilemiyor. Bu ekran vitrine konacak ürünleri seçer; sonra
+        <b> partner.trendyol.com → Mağazam → Mağaza Sayfası / Dekorasyon</b> bölümünde her vitrin bölümüne bu ürünleri ekleyin
+        (barkodları kopyala düğmesiyle alabilirsiniz).
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">Mağaza</span>
+            <select className="rounded-lg border border-slate-300 px-3 py-2" value={company} onChange={(event) => setCompany(event.target.value)}>
+              <option value="ERHAN">Erhan Flowers</option>
+              <option value="FLORA">Flora Yapay Çiçek</option>
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">Tema</span>
+            <select className="rounded-lg border border-slate-300 px-3 py-2" value={theme} onChange={(event) => setTheme(event.target.value)}>
+              {SHOWCASE_THEME_OPTIONS.map((option) => <option key={option.code} value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">Özel tema kelimeleri (virgülle, isteğe bağlı)</span>
+            <input className="w-64 rounded-lg border border-slate-300 px-3 py-2" placeholder="ör. çam, kozalak, kırmızı" value={keywords} onChange={(event) => setKeywords(event.target.value)} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">Son kaç gün</span>
+            <input type="number" min={7} max={365} className="w-20 rounded-lg border border-slate-300 px-3 py-2" value={days} onChange={(event) => setDays(Number(event.target.value))} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">Bölüm başı ürün</span>
+            <input type="number" min={5} max={60} className="w-20 rounded-lg border border-slate-300 px-3 py-2" value={limit} onChange={(event) => setLimit(Number(event.target.value))} />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-500">En az puan</span>
+            <input type="number" min={0} max={5} step={0.1} className="w-20 rounded-lg border border-slate-300 px-3 py-2" value={minRating} onChange={(event) => setMinRating(Number(event.target.value))} />
+          </label>
+          <button onClick={load} disabled={loading} className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> Vitrini Hazırla
+          </button>
+          {result && (
+            <button onClick={downloadCsv} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              Excel (CSV) indir
+            </button>
+          )}
+        </div>
+        {result && <p className="mt-3 text-xs text-slate-500">Satışta ve stokta olan {result.totalActive} ilan tarandı.</p>}
+      </div>
+
+      {sections.map((section) => (
+        <div key={section.key} className="rounded-xl border border-slate-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+            <div>
+              <h3 className="font-semibold">{section.title} ({section.items.length})</h3>
+              <p className="text-xs text-slate-500">{section.note}</p>
+            </div>
+            {section.items.length > 0 && (
+              <button onClick={() => copy(section.key, section.items)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                {copied === section.key ? 'Kopyalandı ✓' : 'Barkodları kopyala'}
+              </button>
+            )}
+          </div>
+          {section.items.length === 0 ? (
+            <p className="px-4 py-6 text-sm text-slate-500">Bu bölüme uyan ürün bulunamadı.</p>
+          ) : (
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
+              {section.items.map((item, index) => (
+                <div key={item.variantId} className="flex flex-col overflow-hidden rounded-lg border border-slate-200">
+                  <div className="relative aspect-square bg-slate-50">
+                    {item.image ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={apiFileUrl(item.image)} alt={item.productName} className="h-full w-full object-contain" loading="lazy" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-xs text-slate-400">Görsel yok</div>
+                    )}
+                    <span className="absolute left-2 top-2 rounded bg-slate-900/80 px-1.5 py-0.5 text-xs font-bold text-white">{index + 1}</span>
+                  </div>
+                  <div className="flex flex-1 flex-col gap-1 p-2 text-xs">
+                    <div className="line-clamp-2 font-medium text-slate-800">{item.productName}</div>
+                    <div className="text-slate-500">{item.modelCode ?? '—'} · {item.barcode}</div>
+                    <div className="font-semibold">{money(item.price)} <span className="font-normal text-slate-500">· stok {item.stock}</span></div>
+                    <div className="text-slate-600">
+                      {item.soldQuantity > 0 && <span>🛒 {item.soldQuantity} satış · </span>}
+                      {item.ratingAverage != null && item.ratingCount > 0 && <span>⭐ {item.ratingAverage.toFixed(1)} ({item.ratingCount}) · </span>}
+                      <span>❤️ {item.favoriteCount}</span>
+                    </div>
+                    {item.productUrl && (
+                      <a href={item.productUrl} target="_blank" rel="noreferrer" className="mt-auto flex items-center gap-1 text-orange-600 hover:underline">
+                        Trendyol&apos;da gör <ExternalLink size={12} />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
