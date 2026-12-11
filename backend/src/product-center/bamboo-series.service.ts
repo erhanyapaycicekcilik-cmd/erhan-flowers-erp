@@ -438,12 +438,16 @@ export class BambooSeriesService {
             `Flora Yapay Çiçek ${packWord} yapay bambu paketi: her biri ${row.size} cm boyunda ${row.pack} adet bambu dalı.`,
             'Gerçek dokulu yaprakları ve doğal görünümlü boğumlu gövdesiyle canlı bambu görünümü verir; sulama ve bakım istemez.',
             'Saksıya, uzun vazoya veya köşe düzenlemelerine dikilerek kullanılır. Saksı ve vazo pakete dahil değildir.',
+            'Kesinlikle 50 cm alanda kullanılması tavsiye edilir.',
+            'Ürün görseli temsili olarak yapılmıştır.',
             `Paket içeriği: ${row.pack} adet ${row.size} cm yapay bambu dalı.`,
           ]
         : [
             `${row.pack} adet ${row.size} cm yapay bambu çubuğu.`,
             'Islak doku (gerçek dokunuşlu) yapraklı; her bambu tek gövde, tepede ikili yaprak.',
             'Saksı, vazo ve dekoratif düzenlemeler için uygundur. Saksı dahil değildir.',
+            'Kesinlikle 50 cm alanda kullanılması tavsiye edilir.',
+            'Ürün görseli temsili olarak yapılmıştır.',
             `Paket içeriği: ${row.pack} adet ${row.size} cm bambu çubuğu.`,
           ]).join(' ');
       const price = row.marketplace;
