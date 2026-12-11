@@ -28,11 +28,19 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
+// Tema: Erhan = şeftali zemin + yeşil etiket; Flora = açık gri-mavi zemin + pembe etiket (iki mağazanın kapağı aynı olmasın)
+export type BambooCoverTheme = 'ERHAN' | 'FLORA';
+const THEMES: Record<BambooCoverTheme, { bg: [string, string]; floor: [string, string]; badge: string }> = {
+  ERHAN: { bg: ['#F9E3D3', '#F3D2BE'], floor: ['#E7C9A6', '#D9B48C'], badge: GREEN },
+  FLORA: { bg: ['#EEF2F5', '#DCE4EA'], floor: ['#CFC6BC', '#B9AEA2'], badge: '#B83268' },
+};
+let badgeColor = GREEN;
+
 function badge(ctx: CanvasRenderingContext2D, text: string, cx: number, cy: number, fontSize = 44) {
   ctx.font = `bold ${fontSize}px Arial, Helvetica, sans-serif`;
   const w = ctx.measureText(text).width + fontSize * 0.9;
   const h = fontSize * 1.6;
-  ctx.fillStyle = GREEN;
+  ctx.fillStyle = badgeColor;
   roundRect(ctx, cx - w / 2, cy - h / 2, w, h, 14);
   ctx.fill();
   ctx.fillStyle = '#fff';
@@ -45,20 +53,22 @@ function badge(ctx: CanvasRenderingContext2D, text: string, cx: number, cy: numb
  * Paket kapağı (kullanıcının örnek görselleri gibi): şeftali zemin + ahşap zemin şeridi, `pack` adet bambu yan yana,
  * solda boy oku (üstte "<boy> cm" etiketi), altta her bambu için "5 cm" bölmeli genişlik ölçüsü ve toplam etiketi.
  */
-export async function drawBambooPackCover(spec: { size: number; pack: number; gapCm?: number }): Promise<HTMLCanvasElement> {
+export async function drawBambooPackCover(spec: { size: number; pack: number; gapCm?: number; theme?: BambooCoverTheme }): Promise<HTMLCanvasElement> {
   const img = await sprite();
+  const theme = THEMES[spec.theme ?? 'ERHAN'];
+  badgeColor = theme.badge;
   const gapCm = spec.gapCm ?? 5;
   const canvas = document.createElement('canvas');
   canvas.width = SIZE; canvas.height = SIZE;
   const ctx = canvas.getContext('2d')!;
   const bg = ctx.createLinearGradient(0, 0, 0, 1060);
-  bg.addColorStop(0, '#F9E3D3'); bg.addColorStop(1, '#F3D2BE');
+  bg.addColorStop(0, theme.bg[0]); bg.addColorStop(1, theme.bg[1]);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, SIZE, SIZE);
   // Ahşap zemin
   const floorTop = 1060;
   const fl = ctx.createLinearGradient(0, floorTop, 0, SIZE);
-  fl.addColorStop(0, '#E7C9A6'); fl.addColorStop(1, '#D9B48C');
+  fl.addColorStop(0, theme.floor[0]); fl.addColorStop(1, theme.floor[1]);
   ctx.fillStyle = fl;
   ctx.fillRect(0, floorTop, SIZE, SIZE - floorTop);
 

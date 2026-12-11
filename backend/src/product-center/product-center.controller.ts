@@ -62,8 +62,8 @@ export class ProductCenterController {
 
   @Get('bamboo-series/opened')
   @UseGuards(OwnerGuard)
-  bambooSeriesOpened() {
-    return this.bambooSeries.opened();
+  bambooSeriesOpened(@Query('store') store?: string) {
+    return this.bambooSeries.opened(store);
   }
 
   @Post('bamboo-series/apply-prices')

@@ -102,6 +102,7 @@ type Settings = {
   prices: Record<string, number>;
   costs: Record<string, number>;
   templateVariantId: number | null;
+  floraTemplateVariantId?: number | null;
   assign: Record<string, string>;
   notBamboo: number[];
 };
@@ -200,7 +201,9 @@ const parseCargoTable = (text: string) => Object.fromEntries(
 type OpenedItem = { key: string; pack: number; size: number; variantId: number; modelCode: string | null; productName: string; barcode: string; status: string; price: number; images: string[]; hasCover: boolean };
 type BulkStatus = { running: boolean; total: number; done: number; ok: number; failed: number; errors: string[] };
 type SendResult = { id: number; platform: string; ok: boolean; errorMessage?: string };
-const SEND_PLATFORMS = ['TRENDYOL', 'HEPSIBURADA', 'N11'];
+const SEND_PLATFORMS: Record<Store, string[]> = { ERHAN: ['TRENDYOL', 'HEPSIBURADA', 'N11'], FLORA: ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'] };
+type Store = 'ERHAN' | 'FLORA';
+const STORE_NAME: Record<Store, string> = { ERHAN: 'Erhan Flowers', FLORA: 'Flora Yapay Çiçek' };
 type ImagesInfo = {
   candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string; images: string[] }>;
   templateImages: string[];
@@ -212,7 +215,8 @@ type ImagesInfo = {
 };
 
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
-function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { missing: number; priceUpdates: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+  const platforms = SEND_PLATFORMS[store];
   const [opened, setOpened] = useState<OpenedItem[]>([]);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
@@ -225,11 +229,11 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
   const [commonFrom, setCommonFrom] = useState<number | null>(null);
 
   const loadOpened = async () => {
-    try { setOpened((await api<{ items: OpenedItem[] }>('/product-center/bamboo-series/opened')).items); } catch { /* ilk açılışta boş */ }
+    try { setOpened((await api<{ items: OpenedItem[] }>(`/product-center/bamboo-series/opened?store=${store}`)).items); } catch { /* ilk açılışta boş */ }
   };
   const loadInfo = async () => {
     try {
-      const r = await api<ImagesInfo>('/product-center/bamboo-series/images/info', { method: 'POST', json: { days } });
+      const r = await api<ImagesInfo>('/product-center/bamboo-series/images/info', { method: 'POST', json: { days, store } });
       setInfo(r);
       setPick((p) => (p.length ? p : r.collageSources.length ? r.collageSources : r.candidates.slice(0, 4).map((c) => c.variantId)));
     } catch { /* bilgi alınamadı */ }
@@ -237,11 +241,11 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
   useEffect(() => { void loadOpened(); void loadInfo(); }, []);
 
   async function openMissing() {
-    if (!window.confirm(`${missing} eksik ilan açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
+    if (!window.confirm(`${STORE_NAME[store]}: ${missing} eksik ilan açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
     setBusy('open'); setErrors([]); setNote('Fiyat ayarları kaydediliyor ve ilanlar açılıyor…');
     try {
       await saveSettings();
-      const r = await api<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { method: 'POST', json: { days } });
+      const r = await api<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { method: 'POST', json: { days, store } });
       setErrors(r.errors);
       setNote(`${r.created.length} ilan açıldı${r.errors.length ? `, ${r.errors.length} hata` : ''}. Sıradaki adım: Ölçülü kapakları yap.`);
       await loadOpened();
@@ -259,7 +263,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     for (const o of targets) {
       setNote(`Ölçülü kapak ${ok + errs.length + 1} / ${targets.length} (${o.size} cm, ${o.pack} adet)…`);
       try {
-        const blob = await bambooCoverBlob(await drawBambooPackCover({ size: o.size, pack: o.pack }));
+        const blob = await bambooCoverBlob(await drawBambooPackCover({ size: o.size, pack: o.pack, theme: store }));
         const data = new FormData();
         data.append('file', new File([blob], `bambu-${o.size}-${o.pack}.jpg`, { type: 'image/jpeg' }));
         const out = await api<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data });
@@ -270,7 +274,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     // Kapaklar kaydedilir; ortak görseller (kolaj) uygulandıysa kapak + ortak liste yeniden yazılır
     if (ok) {
       try {
-        await api('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { covers, variantIds: Object.keys(covers).map(Number) } : { covers, recordOnly: true } });
+        await api('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { store, covers, variantIds: Object.keys(covers).map(Number) } : { store, covers, recordOnly: true } });
       } catch (e) { errs.push(`Kapak kaydı: ${(e as Error).message}`); }
     }
     setErrors(errs);
@@ -284,7 +288,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     if (!ids.length) return;
     const noCover = opened.filter((o) => !o.hasCover).length;
     if (noCover && !window.confirm(`${noCover} ilanın ölçülü kapağı yok. Yine de gönderilsin mi?`)) return;
-    if (!noCover && !window.confirm(`${ids.length} ilan${appliedIds.length ? ` (görseli değişen var olan ilanlar dahil)` : ''} Trendyol, Hepsiburada ve N11'e gönderilecek. Devam edilsin mi?`)) return;
+    if (!noCover && !window.confirm(`${ids.length} ilan${appliedIds.length ? ` (görseli değişen var olan ilanlar dahil)` : ''} ${STORE_NAME[store]} hesaplarına (${platforms.join(', ')}) gönderilecek. Devam edilsin mi?`)) return;
     setBusy('send'); setErrors([]);
     const all: SendResult[] = [];
     const STEP = 2;
@@ -293,8 +297,8 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
       setNote(`Gönderiliyor… ${Math.min(i + STEP, ids.length)} / ${ids.length}`);
       let results: SendResult[] | null = null;
       for (let attempt = 0; attempt < 2 && !results; attempt += 1) {
-        try { results = (await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms: SEND_PLATFORMS } })).results; }
-        catch (e) { if (attempt === 1) results = part.flatMap((id) => SEND_PLATFORMS.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` }))); }
+        try { results = (await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms } })).results; }
+        catch (e) { if (attempt === 1) results = part.flatMap((id) => platforms.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` }))); }
       }
       all.push(...results!);
     }
@@ -308,7 +312,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
   async function makeCollage() {
     setBusy('collage'); setErrors([]); setNote('Kolaj hazırlanıyor…');
     try {
-      const r = await api<{ imagePath: string }>('/product-center/bamboo-series/collage', { method: 'POST', json: { variantIds: pick } });
+      const r = await api<{ imagePath: string }>('/product-center/bamboo-series/collage', { method: 'POST', json: { variantIds: pick, store } });
       setNote('Kolaj hazır. Aşağıdaki sırayı kontrol edip "Görselleri uygula"ya basın.');
       setInfo((i) => (i ? { ...i, collage: r.imagePath, collageSources: pick } : i));
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
@@ -323,7 +327,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     if (!window.confirm(`${n} ilanın görselleri değişecek: 1. görsel kendi kapağı, 2. kolaj, sonrası herkeste aynı. Pazaryerine henüz gitmez. Devam edilsin mi?`)) return;
     setBusy('images'); setErrors([]);
     try {
-      const r = await api<{ updated: number; variantIds: number[] }>('/product-center/bamboo-series/images', { method: 'POST', json: { common: commonList, includeExisting, days } });
+      const r = await api<{ updated: number; variantIds: number[] }>('/product-center/bamboo-series/images', { method: 'POST', json: { common: commonList, includeExisting, days, store } });
       setAppliedIds(r.variantIds);
       setNote(`${r.updated} ilanın görselleri güncellendi. Sıradaki adım: Pazaryerlerine gönder.`);
       await loadOpened(); await loadInfo();
@@ -335,7 +339,7 @@ function ApplyPanel({ missing, priceUpdates, days, saveSettings, reload }: { mis
     setBusy('price'); setErrors([]); setNote('Fiyatlar güncelleniyor…');
     try {
       await saveSettings();
-      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days } });
+      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store } });
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await api<BulkStatus>('/products/bulk-price/status');
@@ -452,7 +456,12 @@ export default function BambooSeriesPage() {
   const [packs, setPacks] = useState<Pack[]>([]);
   const [costBasis, setCostBasis] = useState<Settings['costBasis']>('PACK');
   const [costs, setCosts] = useState<Record<string, string>>({});
-  const [templateVariantId, setTemplateVariantId] = useState<number | null>(null);
+  const [store, setStore] = useState<Store>('ERHAN');
+  const [erhanTemplateId, setErhanTemplateId] = useState<number | null>(null);
+  const [floraTemplateId, setFloraTemplateId] = useState<number | null>(null);
+  const templateVariantId = store === 'FLORA' ? floraTemplateId : erhanTemplateId;
+  const tplKey = store === 'FLORA' ? 'floraTemplateVariantId' : 'templateVariantId';
+  const setTemplateVariantId = (id: number | null) => (store === 'FLORA' ? setFloraTemplateId(id) : setErhanTemplateId(id));
   const [assign, setAssign] = useState<Record<string, string>>({});
   const [notBamboo, setNotBamboo] = useState<number[]>([]);
   const [picks, setPicks] = useState<Record<number, { pack: string; size: string }>>({});
@@ -470,7 +479,7 @@ export default function BambooSeriesPage() {
   const [full, setFull] = useState(false);
 
   const pricing = () => {
-    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId, assign, notBamboo, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
+    const out: Record<string, unknown> = { priceSource, shippingSource, costBasis, templateVariantId: erhanTemplateId, floraTemplateVariantId: floraTemplateId, assign, notBamboo, packs, boxExtraCm, shippingCost, cargoTable: parseCargoTable(cargoText) };
     for (const [k] of [...COST_FIELDS, ...LEAF_EXTRA_FIELDS, ...PRICE_FIELDS]) if (form[k] !== undefined && form[k] !== '') out[k] = form[k];
     out.leaves = Object.fromEntries(Object.entries(leaves).filter(([, v]) => v !== ''));
     out.prices = Object.fromEntries(Object.entries(prices).filter(([, v]) => v !== '' && Number(v) > 0));
@@ -484,7 +493,8 @@ export default function BambooSeriesPage() {
     setShippingSource(s.shippingSource ?? 'TRENDYOL');
     setPacks(s.packs ?? []);
     setCostBasis(s.costBasis ?? 'PACK');
-    setTemplateVariantId(s.templateVariantId ?? null);
+    setErhanTemplateId(s.templateVariantId ?? null);
+    setFloraTemplateId(s.floraTemplateVariantId ?? null);
     setAssign(s.assign ?? {});
     setNotBamboo(s.notBamboo ?? []);
     setCosts(Object.fromEntries(Object.entries(s.costs ?? {}).map(([k, v]) => [k, String(v)])));
@@ -495,10 +505,10 @@ export default function BambooSeriesPage() {
     setPrices(Object.fromEntries(Object.entries(s.prices ?? {}).map(([k, v]) => [k, String(v)])));
   };
 
-  async function load(body?: Record<string, unknown>) {
+  async function load(body?: Record<string, unknown>, storeArg: Store = store) {
     setBusy('preview');
     try {
-      const result = await api<Preview>('/product-center/bamboo-series/preview', { method: 'POST', json: { days: Number(days) || 90, ...(body ? { pricing: body } : {}) } });
+      const result = await api<Preview>('/product-center/bamboo-series/preview', { method: 'POST', json: { days: Number(days) || 90, store: storeArg, ...(body ? { pricing: body } : {}) } });
       setPreview(result);
       if (!body) applySettings(result.settings);
       setPackTab((t) => (t && result.summary.packs.includes(t) ? t : result.summary.packs[result.summary.packs.length - 1] ?? null));
@@ -567,7 +577,7 @@ export default function BambooSeriesPage() {
   const markNotBamboo = async (variantId: number, value: boolean) => {
     const next = value ? Array.from(new Set([...notBamboo, variantId])) : notBamboo.filter((x) => x !== variantId);
     setNotBamboo(next);
-    const body = { ...pricing(), notBamboo: next, ...(value && templateVariantId === variantId ? { templateVariantId: null } : {}) };
+    const body = { ...pricing(), notBamboo: next, ...(value && templateVariantId === variantId ? { [tplKey]: null } : {}) };
     try { await api('/product-center/bamboo-series/settings', { method: 'POST', json: body }); } catch (e) { setMessage((e as Error).message); }
     await load(body);
   };
@@ -578,9 +588,24 @@ export default function BambooSeriesPage() {
       <div className="mb-4">
         <h2 className="flex items-center gap-2 text-lg font-bold"><Ruler size={20} /> Bambu Paket Serisi — 50–250 cm, 10&apos;ar cm · 5&apos;li ve 10&apos;lu</h2>
         <p className="text-sm text-slate-500">
-          <b>Önizleme — hiçbir şey göndermez.</b> Erhan Flowers&apos;taki bambu paket ilanlarını (adında &quot;10 Adet&quot;, &quot;5&apos;li&quot; vb.) boy × paket ile eşleştirir.
+          <b>Önizleme — hiçbir şey göndermez.</b> {STORE_NAME[store]}&apos;taki bambu paket ilanlarını (adında &quot;10 Adet&quot;, &quot;5&apos;li&quot; vb.) boy × paket ile eşleştirir.
           <b> Eksik</b> olanlar açılacak, <b>var olanların</b> fiyatı aynı formülle düzeltilecek; var olan / daha önce açılmış / kodu kullanımda olan satır bir daha açılmaz.
         </p>
+      </div>
+
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-line bg-white p-3">
+        <span className="text-sm font-semibold">Mağaza:</span>
+        {(['ERHAN', 'FLORA'] as Store[]).map((st) => (
+          <button key={st} type="button" disabled={busy !== ''}
+            className={`rounded-md border px-3 py-1.5 text-sm ${store === st ? (st === 'FLORA' ? 'border-pink-600 bg-pink-600 text-white' : 'border-emerald-700 bg-emerald-700 text-white') : 'border-line bg-white'}`}
+            onClick={() => { if (st !== store) { setStore(st); setPreview(null); void load(pricing(), st); } }}>{STORE_NAME[st]}</button>
+        ))}
+        {store === 'FLORA' && (
+          <span className="text-xs text-slate-600">
+            Flora serisi ayrı ilanlar: kod <b>FL-BMB-&lt;boy&gt;-&lt;paket&gt;</b>, Flora barkodu, marka Flora Yapay Çiçek, farklı ad/açıklama. <b>Erhan fotoğrafı kopyalanmaz</b> — kapak (B) ve Flora ilanlarından kolaj (C) ile görsellenir.
+            Gönderim Flora hesaplarına (Trendyol, Hepsiburada, N11, Trendrum). Fiyat ayarları iki mağazada ortak.
+          </span>
+        )}
       </div>
 
       <div className="rounded-md border border-line bg-white p-4">
@@ -710,7 +735,7 @@ export default function BambooSeriesPage() {
 
       {message && <div className="mt-3 rounded-md border border-line bg-slate-50 p-3 text-sm">{message}</div>}
 
-      {s && <ApplyPanel missing={s.missing} priceUpdates={s.priceUpdates} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
+      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
 
       {s && (
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-5">
@@ -873,7 +898,7 @@ export default function BambooSeriesPage() {
           </div>
           <div className="mb-2 text-xs text-slate-500">
             Sıra: görseli olan → satış (son {preview.days} gün) → favori → değerlendirme. Yeşil satır şablondur; başkasını seçmek için &quot;Şablon yap&quot;, kalıcı olması için &quot;Ayarları kaydet&quot;.
-            {templateVariantId ? <> <button type="button" className="text-emerald-700 underline" onClick={() => { setTemplateVariantId(null); void load({ ...pricing(), templateVariantId: null }); }}>Otomatiğe dön</button></> : null}
+            {templateVariantId ? <> <button type="button" className="text-emerald-700 underline" onClick={() => { setTemplateVariantId(null); void load({ ...pricing(), [tplKey]: null }); }}>Otomatiğe dön</button></> : null}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -893,7 +918,7 @@ export default function BambooSeriesPage() {
                     <td>
                       {l.variantId === s?.template?.variantId ? <span className="text-xs font-semibold text-emerald-700">şablon</span> : (
                         <button type="button" className="text-xs text-emerald-700 underline" disabled={busy !== '' || l.imageCount === 0}
-                          onClick={() => { setTemplateVariantId(l.variantId); void load({ ...pricing(), templateVariantId: l.variantId }); }}>Şablon yap</button>
+                          onClick={() => { setTemplateVariantId(l.variantId); void load({ ...pricing(), [tplKey]: l.variantId }); }}>Şablon yap</button>
                       )}
                       <button type="button" className="mt-1 block text-xs text-red-600 underline" disabled={busy !== ''} onClick={() => void markNotBamboo(l.variantId, true)}>Bambu değil</button>
                     </td>
