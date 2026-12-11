@@ -74,6 +74,39 @@ export class ProductCenterService implements OnApplicationBootstrap {
 
   onApplicationBootstrap() {
     void this.assignFloraSiteTrees();
+    void this.assignMatrixSiteCategory();
+  }
+
+  // Kombinasyon İlan (MATRIX) ürünleri ERP ürün kartına site kategorisi yazılmadan açılıyordu → sitede
+  // kategori sayfalarında görünmüyordu. Boş olan karta ilanın kategorisi, o da boşsa paravan/seperatör
+  // adında "Bambular > Bambu Seperatör" yazılır (elle verilmiş kategoriye dokunmaz).
+  async assignMatrixSiteCategory() {
+    try {
+      const fromVariant = await this.prisma.$executeRaw`
+        UPDATE products p SET catalog_category = v.catalog_category, catalog_sub_category = COALESCE(p.catalog_sub_category, v.catalog_sub_category), updated_at = NOW()
+        FROM trendyol_product_variants v
+        WHERE v.product_id = p.id AND v.import_source = 'MATRIX'
+          AND COALESCE(p.catalog_category, '') = '' AND COALESCE(v.catalog_category, '') <> ''
+      `;
+      const products = await this.prisma.$executeRaw`
+        UPDATE products p SET catalog_category = 'Bambular', catalog_sub_category = 'Bambu Seperatör', updated_at = NOW()
+        WHERE COALESCE(p.catalog_category, '') = '' AND p.store_code = 'ERHAN'
+          AND p.product_name ~* '(seperat|separat|paravan)' AND p.product_name ~* 'bambu'
+          AND EXISTS (SELECT 1 FROM trendyol_product_variants v WHERE v.product_id = p.id AND v.import_source = 'MATRIX')
+      `;
+      const variants = await this.prisma.$executeRaw`
+        UPDATE trendyol_product_variants v SET catalog_category = p.catalog_category, catalog_sub_category = COALESCE(v.catalog_sub_category, p.catalog_sub_category), updated_at = NOW()
+        FROM products p
+        WHERE v.product_id = p.id AND v.import_source = 'MATRIX'
+          AND COALESCE(v.catalog_category, '') = '' AND COALESCE(p.catalog_category, '') <> ''
+      `;
+      if (fromVariant || products || variants) {
+        this.storeLogger.log(`Kombinasyon ilanlarına site kategorisi yazıldı: ${fromVariant + products} ürün, ${variants} varyant`);
+        void revalidateSite();
+      }
+    } catch (error) {
+      this.storeLogger.warn(`Kombinasyon site kategorisi atanamadı: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   // Flora'nın saksısız ağaçları erhanflowers.com'da "Ağaçlar → Saksısız Ağaçlar" kategorisinde satılır.
@@ -1377,6 +1410,11 @@ export class ProductCenterService implements OnApplicationBootstrap {
     if (!categoryId) throw new BadRequestException('Kategori seçilmeli (şablon ürünün kategorisi yok).');
     const blocked = plan.rows.filter((r) => !r.exists && r.warnings.length);
     if (blocked.length) throw new BadRequestException(`Eksik bilgi: ${Array.from(new Set(blocked.flatMap((r) => r.warnings))).slice(0, 6).join('; ')}`);
+    const sourceCategory = source.catalogCategory || (source.product as any)?.catalogCategory || null;
+    const siteCategory: string | null = sourceCategory || (store === 'ERHAN' ? 'Bambular' : null);
+    const siteSubCategory: string | null = sourceCategory
+      ? (source.catalogSubCategory || (source.product as any)?.catalogSubCategory || null)
+      : (store === 'ERHAN' ? 'Bambu Seperatör' : null);
     const results: Array<Record<string, unknown>> = [];
     for (const row of plan.rows) {
       if (row.exists) { results.push({ key: row.key, modelCode: row.modelCode, variantId: row.variantId, barcode: row.barcode, created: false }); continue; }
@@ -1396,6 +1434,8 @@ export class ProductCenterService implements OnApplicationBootstrap {
               brand: source.brand ?? source.product?.brand ?? STORE_DEFAULT_BRAND[store], storeCode: store, description,
               vatRate: Number(draft?.vatPercent) || 20, origin: 'Turkiye', colorVariant: row.color,
               productHeight: `${row.height} cm`,
+              // Site kategorisi: sitede kategori sayfaları ürün kartının kategorisine bakar
+              catalogCategory: siteCategory, catalogSubCategory: siteSubCategory,
               warrantyMonths: 0, warrantyType: 'Uretici', status: 'ACTIVE',
             },
           });
@@ -1408,7 +1448,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
               stockQuantity: row.stock, images: (source.images ?? []) as Prisma.InputJsonValue, productDescription: description,
               trendyolSalePrice: new Prisma.Decimal(row.price), n11SalePrice: new Prisma.Decimal(row.price), hepsiburadaSalePrice: new Prisma.Decimal(row.price),
               commissionPercent: source.commissionPercent ?? new Prisma.Decimal(20),
-              familyId: source.familyId, shopCategoryId: source.shopCategoryId, catalogCategory: source.catalogCategory, catalogSubCategory: source.catalogSubCategory,
+              familyId: source.familyId, shopCategoryId: source.shopCategoryId, catalogCategory: siteCategory, catalogSubCategory: siteSubCategory,
               importSource: 'MATRIX', importedAt: new Date(),
               status: 'ACTIVE',
             },
