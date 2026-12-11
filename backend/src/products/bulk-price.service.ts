@@ -262,7 +262,7 @@ export class BulkPriceService {
 
       // Flora: kendi mağaza hesaplarına (API bilgisi olmayan platform atlanır), Erhan hesaplarına asla
       if (flora) {
-        const res = await this.integrations.pushPriceForStore('FLORA', { barcode: v.barcode, modelCode: v.currentModelCode, salePrice: price, listPrice: Math.ceil(price * 1.1), stockQuantity: Number(v.stockQuantity ?? 0), allowPriceDrop: true });
+        const res = await this.integrations.pushPriceForStore('FLORA', { barcode: v.barcode, modelCode: v.currentModelCode, salePrice: price, listPrice: Math.ceil(price * 1.1), stockQuantity: Number(v.stockQuantity ?? 0), allowPriceDrop: true }, ['TRENDYOL', 'HEPSIBURADA', 'N11']);
         const bad = res.filter((r) => !r.ok && !(r as { skipped?: boolean }).skipped).map((r) => `${r.platform}: ${String(r.message ?? '').slice(0, 120)}`);
         const sent = res.filter((r) => !(r as { skipped?: boolean }).skipped).length;
         if (sent > 0 && bad.length === sent) throw new Error(bad.join(' | '));
