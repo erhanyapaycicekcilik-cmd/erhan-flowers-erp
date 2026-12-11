@@ -228,7 +228,10 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const [includeExisting, setIncludeExisting] = useState(false);
   const [appliedIds, setAppliedIds] = useState<number[]>([]);
   const [commonFrom, setCommonFrom] = useState<number | null>(null);
-  const [upPick, setUpPick] = useState<string[]>([]); // yüklenen fotoğraflardan seçilenler (sırasıyla)
+  const [upPick, setUpPick] = useState<string[]>([]);
+  // Kendi kapakların: dosya → boy (addan tahmin, elle değişir), hangi pakete uygulanacağı
+  const [coverFiles, setCoverFiles] = useState<Array<{ file: File; url: string; size: number | null }>>([]);
+  const [coverPack, setCoverPack] = useState<'ALL' | '5' | '10'>('10'); // yüklenen fotoğraflardan seçilenler (sırasıyla)
 
   const loadOpened = async () => {
     try { setOpened((await api<{ items: OpenedItem[] }>(`/product-center/bamboo-series/opened?store=${store}`)).items); } catch { /* ilk açılışta boş */ }
@@ -281,6 +284,47 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     }
     setErrors(errs);
     setNote(`${ok} ilana ölçülü kapak eklendi (ilk görsel).${errs.length ? ` ${errs.length} hata.` : ''} Sıradaki adım: Kolaj ve ortak görseller.`);
+    await loadOpened();
+    setBusy('');
+  }
+
+  function pickCoverFiles(files: FileList | null) {
+    if (!files?.length) return;
+    const next = Array.from(files).map((file) => {
+      const nums = (file.name.match(/\d{2,3}/g) ?? []).map(Number).filter((n) => n >= 50 && n <= 250 && n % 10 === 0);
+      return { file, url: URL.createObjectURL(file), size: nums[0] ?? null };
+    });
+    setCoverFiles((c) => [...c, ...next]);
+  }
+
+  async function uploadOwnCovers() {
+    const jobs = coverFiles.flatMap((f) => (f.size == null ? [] : opened.filter((o) => o.size === f.size && (coverPack === 'ALL' || String(o.pack) === coverPack)).map((o) => ({ f, o }))));
+    const noSize = coverFiles.filter((f) => f.size == null).length;
+    if (noSize) { setNote(`${noSize} fotoğrafın boyu seçilmedi — her fotoğrafın altından boyunu seçin.`); return; }
+    if (!jobs.length) { setNote('Bu boylarda açılmış ilan yok (önce A adımı).'); return; }
+    if (!window.confirm(`${jobs.length} ilanın 1. görseli (kapak) yüklediğin fotoğrafla değişecek. Devam edilsin mi?`)) return;
+    setBusy('owncover'); setErrors([]);
+    const errs: string[] = [];
+    const covers: Record<string, string> = {};
+    let ok = 0;
+    for (const { f, o } of jobs) {
+      setNote(`Kapak yükleniyor ${ok + errs.length + 1} / ${jobs.length} (${o.size} cm, ${o.pack}'li)…`);
+      try {
+        const data = new FormData();
+        data.append('file', f.file, f.file.name);
+        const out = await api<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data });
+        covers[String(o.variantId)] = out.imagePath;
+        ok += 1;
+      } catch (e) { errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); }
+    }
+    if (ok) {
+      try {
+        await api('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { store, covers, variantIds: Object.keys(covers).map(Number) } : { store, covers, recordOnly: true } });
+      } catch (e) { errs.push(`Kapak kaydı: ${(e as Error).message}`); }
+    }
+    setErrors(errs);
+    setNote(`${ok} ilana kendi kapağın yüklendi (1. görsel).${errs.length ? ` ${errs.length} hata.` : ''} Kalan boylar için B adımı çizilmiş kapak yapar.`);
+    setCoverFiles([]);
     await loadOpened();
     setBusy('');
   }
@@ -399,7 +443,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         </div>
         <div className={step}>
           <div className="font-semibold">D) Pazaryerlerine gönder</div>
-          <div className="my-1 text-xs text-slate-500">Açılan {opened.length} ilan{appliedIds.length ? ' + görseli değişenler' : ''} → Trendyol, Hepsiburada, N11.</div>
+          <div className="my-1 text-xs text-slate-500">Açılan {opened.length} ilan{appliedIds.length ? ' + görseli değişenler' : ''} → {platforms.join(', ')}.</div>
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void sendAll()}>{busy === 'send' ? 'Gönderiliyor…' : `${new Set([...opened.map((o) => o.variantId), ...appliedIds]).size} ilanı gönder`}</button>
         </div>
         <div className={step}>
@@ -407,6 +451,38 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
           <div className="my-1 text-xs text-slate-500">{priceUpdates} aktif ilan yeni fiyata çekilir ve gönderilir (geri alınabilir).</div>
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || priceUpdates === 0} onClick={() => void applyPrices()}>{busy === 'price' ? (bulk ? `${bulk.done} / ${bulk.total}` : 'Başlıyor…') : `${priceUpdates} fiyatı güncelle`}</button>
         </div>
+      </div>
+      <div className={`${step} mt-3`}>
+        <div className="font-semibold">B2) Kendi kapaklarını yükle (boya göre) — isteğe bağlı, B yerine</div>
+        <div className="my-1 text-xs text-slate-500">Hazır ölçülü fotoğrafların varsa (ör. &quot;210 cm&quot; yazan) seç: dosya adındaki boy otomatik okunur, okunamazsa altından seç. O boydaki ilanların 1. görseli bu fotoğraf olur. Fotoğrafta kaç bambu varsa ona uygun paketi seç.</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="btn btn-primary inline-block cursor-pointer !py-1 text-sm">
+            Kapak fotoğrafı seç
+            <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" disabled={!!busy} onChange={(e) => { pickCoverFiles(e.target.files); e.target.value = ''; }} />
+          </label>
+          <label className="text-xs">Uygulanacak paket:{' '}
+            <select className="field !inline-block !w-auto !py-0.5 text-xs" value={coverPack} onChange={(e) => setCoverPack(e.target.value as 'ALL' | '5' | '10')}>
+              <option value="10">Sadece 10&apos;lu</option>
+              <option value="5">Sadece 5&apos;li</option>
+              <option value="ALL">İkisi de</option>
+            </select>
+          </label>
+          {coverFiles.length > 0 && <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy} onClick={() => void uploadOwnCovers()}>{busy === 'owncover' ? 'Yükleniyor…' : `${coverFiles.length} kapağı ilanlara yükle`}</button>}
+          {coverFiles.length > 0 && <button type="button" className="text-xs text-red-600 underline" onClick={() => setCoverFiles([])}>temizle</button>}
+        </div>
+        {coverFiles.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {coverFiles.map((f, i) => (
+              <div key={f.url} className="text-center text-[11px]">
+                <img src={f.url} alt="" className="h-24 w-24 rounded border border-line object-cover" />
+                <select className="field !inline-block !w-auto !py-0 text-[11px]" value={f.size ?? ''} onChange={(e) => setCoverFiles((c) => c.map((x, j) => (j === i ? { ...x, size: e.target.value ? Number(e.target.value) : null } : x)))}>
+                  <option value="">boy?</option>
+                  {Array.from({ length: 21 }, (_, k) => 50 + k * 10).map((n) => <option key={n} value={n}>{n} cm</option>)}
+                </select>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div className={`${step} mt-3`}>
         <div className="font-semibold">C) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)</div>
