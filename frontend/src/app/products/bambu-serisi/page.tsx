@@ -215,6 +215,19 @@ type ImagesInfo = {
   existing: Array<{ variantId: number; pack: number; size: number; modelCode: string | null; status: string }>;
 };
 
+/** Sunucu hız sınırı (dakikada 30 istek): "Too Many Requests" gelirse bekleyip tekrar dener. */
+async function apiRetry<T>(path: string, init: Parameters<typeof api>[1], onWait?: (sec: number) => void): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await api<T>(path, init); }
+    catch (e) {
+      if (attempt >= 5 || !/too many|429|throttl/i.test((e as Error).message)) throw e;
+      const sec = 20 + attempt * 10;
+      onWait?.(sec);
+      await new Promise((r) => setTimeout(r, sec * 1000));
+    }
+  }
+}
+
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
 function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
   const platforms = SEND_PLATFORMS[store];
@@ -272,7 +285,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         const blob = await bambooCoverBlob(await drawBambooPackCover({ size: o.size, pack: o.pack, theme: store }));
         const data = new FormData();
         data.append('file', new File([blob], `bambu-${o.size}-${o.pack}.jpg`, { type: 'image/jpeg' }));
-        const out = await api<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data });
+        const out = await apiRetry<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`));
         covers[String(o.variantId)] = out.imagePath;
         ok += 1;
       } catch (e) { errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); }
@@ -313,7 +326,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
       try {
         const data = new FormData();
         data.append('file', f.file, f.file.name);
-        const out = await api<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data });
+        const out = await apiRetry<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`));
         covers[String(o.variantId)] = out.imagePath;
         ok += 1;
       } catch (e) { errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); }
@@ -344,7 +357,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
       setNote(`Gönderiliyor… ${Math.min(i + STEP, ids.length)} / ${ids.length}`);
       let results: SendResult[] | null = null;
       for (let attempt = 0; attempt < 2 && !results; attempt += 1) {
-        try { results = (await api<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms } })).results; }
+        try { results = (await apiRetry<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms } }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`))).results; }
         catch (e) { if (attempt === 1) results = part.flatMap((id) => platforms.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` }))); }
       }
       all.push(...results!);
