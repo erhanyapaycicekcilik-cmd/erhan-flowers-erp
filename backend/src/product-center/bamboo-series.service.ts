@@ -43,7 +43,7 @@ const storeOf = (input: Record<string, unknown>): StoreCode => (String(input.sto
 const mapKey = (store: StoreCode) => (store === 'FLORA' ? `${SERIES_MAP_KEY}_flora` : SERIES_MAP_KEY);
 const imagesKey = (store: StoreCode) => (store === 'FLORA' ? `${IMAGES_KEY}_flora` : IMAGES_KEY);
 const MAX_IMAGES = 6;
-type SeriesImages = { collage: string | null; collageSources: number[]; common: string[]; covers: Record<string, string>; backup: Record<string, { images: unknown; imageUrls: unknown }>; appliedAt: string | null };
+type SeriesImages = { uploads: string[]; collage: string | null; collageSources: number[]; common: string[]; covers: Record<string, string>; backup: Record<string, { images: unknown; imageUrls: unknown }>; appliedAt: string | null };
 const DEFAULT_MARKET_KEYWORDS = ['yapay bambu 10 adet', 'yapay bambu 10 lu', 'yapay bambu 5 adet', 'ıslak doku bambu', 'yapay bambu çubuğu'];
 
 type MarketItem = { name: string; brand: string | null; seller: string | null; price: number; size: number; pack: number; url: string | null; favorites: number; keyword: string };
@@ -555,7 +555,7 @@ export class BambooSeriesService {
 
   private async imagesState(store: StoreCode = 'ERHAN'): Promise<SeriesImages> {
     const s = (await this.readSetting<Partial<SeriesImages>>(imagesKey(store))) ?? {};
-    return { collage: s.collage ?? null, collageSources: s.collageSources ?? [], common: s.common ?? [], covers: s.covers ?? {}, backup: s.backup ?? {}, appliedAt: s.appliedAt ?? null };
+    return { uploads: s.uploads ?? [], collage: s.collage ?? null, collageSources: s.collageSources ?? [], common: s.common ?? [], covers: s.covers ?? {}, backup: s.backup ?? {}, appliedAt: s.appliedAt ?? null };
   }
 
   private firstImage(images: unknown): string | null {
@@ -593,6 +593,7 @@ export class BambooSeriesService {
     const existing = plan.rows.flatMap((r) => r.listings.map((l) => ({ variantId: l.variantId, pack: r.pack, size: r.size, modelCode: l.modelCode, status: l.status }))).filter((l) => !openedIds.has(l.variantId));
     return {
       candidates,
+      uploads: state.uploads,
       templateImages: plan.summary.template?.images ?? [],
       collage: state.collage,
       collageSources: state.collageSources,
@@ -605,11 +606,14 @@ export class BambooSeriesService {
   /** Seçilen (en fazla 4) ilanın ilk görselinden 2×2 kolaj (1200×1200, beyaz zemin) — ffmpeg ile. */
   async makeCollage(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const ids = Array.from(new Set((Array.isArray(input.variantIds) ? input.variantIds : []).map((x) => Math.trunc(Number(x))).filter((x) => x > 0))).slice(0, 4);
-    if (ids.length < 2) throw new BadRequestException('Kolaj için en az 2 ilan seçin.');
     const store = storeOf(input);
-    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: store }, select: { id: true, images: true } });
-    const sources = ids.map((id) => this.firstImage(vs.find((v) => v.id === id)?.images)).filter((x): x is string => Boolean(x));
+    // Kaynak: yüklenen fotoğraflar (images) veya ilanların ilk görseli (variantIds)
+    const uploaded = (await this.imagesState(store)).uploads;
+    const imgs = Array.from(new Set((Array.isArray(input.images) ? input.images : []).map((x) => String(x ?? '').trim()).filter((x) => uploaded.includes(x)))).slice(0, 4);
+    const ids = imgs.length ? [] : Array.from(new Set((Array.isArray(input.variantIds) ? input.variantIds : []).map((x) => Math.trunc(Number(x))).filter((x) => x > 0))).slice(0, 4);
+    if (imgs.length < 2 && ids.length < 2) throw new BadRequestException('Kolaj için en az 2 fotoğraf / ilan seçin.');
+    const vs = ids.length ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: store }, select: { id: true, images: true } }) : [];
+    const sources = imgs.length ? [...imgs] : ids.map((id) => this.firstImage(vs.find((v) => v.id === id)?.images)).filter((x): x is string => Boolean(x));
     if (sources.length < 2) throw new BadRequestException('Seçilen ilanların görseli yok.');
     while (sources.length < 4) sources.push(sources[sources.length % 2]);
     const tmp = await fs.mkdtemp(join(tmpdir(), 'bambu-kolaj-'));
@@ -631,6 +635,35 @@ export class BambooSeriesService {
     } finally {
       await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+
+  /** Kendi fotoğrafların: uploads/trendyol-variants/bambu-ortak-*.jpg, mağazanın seri görsel kaydına eklenir (en fazla 20). */
+  async uploadImages(storeValue: unknown, files: Express.Multer.File[]) {
+    const store = storeOf({ store: storeValue });
+    const ok = files.filter((f) => /^image\/(jpeg|png|webp)$/i.test(f.mimetype) && f.buffer?.length);
+    if (!ok.length) throw new BadRequestException('JPG / PNG / WEBP fotoğraf seçin.');
+    const dir = join(process.cwd(), 'uploads', 'trendyol-variants');
+    await fs.mkdir(dir, { recursive: true });
+    const paths: string[] = [];
+    for (const f of ok) {
+      const ext = /png/i.test(f.mimetype) ? 'png' : /webp/i.test(f.mimetype) ? 'webp' : 'jpg';
+      const name = `bambu-ortak-${store.toLowerCase()}-${Date.now()}-${Math.round(Math.random() * 1e6)}.${ext}`;
+      await fs.writeFile(join(dir, name), f.buffer);
+      paths.push(`/uploads/trendyol-variants/${name}`);
+    }
+    const state = await this.imagesState(store);
+    const uploads = Array.from(new Set([...state.uploads, ...paths])).slice(-20);
+    await this.writeSetting(imagesKey(store), { ...state, uploads });
+    return { uploads, added: paths };
+  }
+
+  async removeUpload(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const store = storeOf(input);
+    const state = await this.imagesState(store);
+    const uploads = state.uploads.filter((u) => u !== String(input.path ?? ''));
+    await this.writeSetting(imagesKey(store), { ...state, uploads });
+    return { uploads };
   }
 
   private async localImage(src: string, base: string) {

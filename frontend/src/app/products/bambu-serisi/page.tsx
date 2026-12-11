@@ -207,6 +207,7 @@ const STORE_NAME: Record<Store, string> = { ERHAN: 'Erhan Flowers', FLORA: 'Flor
 type ImagesInfo = {
   candidates: Array<{ variantId: number; modelCode: string | null; productName: string; sold: number; image: string; images: string[] }>;
   templateImages: string[];
+  uploads?: string[];
   collage: string | null;
   collageSources: number[];
   common: string[];
@@ -227,6 +228,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const [includeExisting, setIncludeExisting] = useState(false);
   const [appliedIds, setAppliedIds] = useState<number[]>([]);
   const [commonFrom, setCommonFrom] = useState<number | null>(null);
+  const [upPick, setUpPick] = useState<string[]>([]); // yüklenen fotoğraflardan seçilenler (sırasıyla)
 
   const loadOpened = async () => {
     try { setOpened((await api<{ items: OpenedItem[] }>(`/product-center/bamboo-series/opened?store=${store}`)).items); } catch { /* ilk açılışta boş */ }
@@ -309,22 +311,48 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     setBusy('');
   }
 
-  async function makeCollage() {
+  async function makeCollage(fromUploads = false) {
     setBusy('collage'); setErrors([]); setNote('Kolaj hazırlanıyor…');
     try {
-      const r = await api<{ imagePath: string }>('/product-center/bamboo-series/collage', { method: 'POST', json: { variantIds: pick, store } });
+      const json = fromUploads ? { images: upPick.slice(0, 4), store } : { variantIds: pick, store };
+      const r = await api<{ imagePath: string }>('/product-center/bamboo-series/collage', { method: 'POST', json });
       setNote('Kolaj hazır. Aşağıdaki sırayı kontrol edip "Görselleri uygula"ya basın.');
-      setInfo((i) => (i ? { ...i, collage: r.imagePath, collageSources: pick } : i));
+      setInfo((i) => (i ? { ...i, collage: r.imagePath, collageSources: fromUploads ? [] : pick } : i));
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
-  // Ortak görseller (3. ve sonrası): seçilen bambu ilanının görselleri (varsayılan: kolajın 1. karesi)
+  async function uploadPhotos(files: FileList | null) {
+    if (!files?.length) return;
+    setBusy('upload'); setErrors([]); setNote(`${files.length} fotoğraf yükleniyor…`);
+    try {
+      const data = new FormData();
+      Array.from(files).slice(0, 10).forEach((f) => data.append('files', f));
+      const r = await api<{ uploads: string[]; added: string[] }>(`/product-center/bamboo-series/images/upload?store=${store}`, { method: 'POST', body: data });
+      setInfo((i) => (i ? { ...i, uploads: r.uploads } : i));
+      setUpPick((p) => Array.from(new Set([...p, ...r.added])).slice(0, 5));
+      setNote(`${r.added.length} fotoğraf yüklendi. Kolaj için 2–4 tanesini seçili bırakıp "Fotoğraflardan kolaj yap"a basın (isteğe bağlı), sonra "Görselleri uygula".`);
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
+  }
+
+  async function removePhoto(path: string) {
+    try {
+      const r = await api<{ uploads: string[] }>('/product-center/bamboo-series/images/upload/remove', { method: 'POST', json: { store, path } });
+      setInfo((i) => (i ? { ...i, uploads: r.uploads } : i));
+      setUpPick((p) => p.filter((x) => x !== path));
+    } catch (e) { setNote((e as Error).message); }
+  }
+
+  // Ortak görseller (2. görselden sonrası): kendi fotoğrafların seçiliyse onlar (+ varsa kolaj),
+  // değilse kolaj + seçilen bambu ilanının görselleri (varsayılan: kolajın 1. karesi)
+  const useUploads = upPick.length > 0;
   const commonSource = info?.candidates.find((c) => c.variantId === (commonFrom ?? pick[0])) ?? null;
-  const commonList = info?.collage ? Array.from(new Set([info.collage, ...(commonSource?.images ?? [])])).slice(0, 5) : [];
+  const commonList = useUploads
+    ? Array.from(new Set([...(info?.collage ? [info.collage] : []), ...upPick])).slice(0, 5)
+    : info?.collage ? Array.from(new Set([info.collage, ...(commonSource?.images ?? [])])).slice(0, 5) : [];
 
   async function applyImages() {
     const n = opened.length + (includeExisting ? info?.existing.length ?? 0 : 0);
-    if (!window.confirm(`${n} ilanın görselleri değişecek: 1. görsel kendi kapağı, 2. kolaj, sonrası herkeste aynı. Pazaryerine henüz gitmez. Devam edilsin mi?`)) return;
+    if (!window.confirm(`${n} ilanın görselleri değişecek: 1. görsel kendi kapağı, sonrası herkeste aynı (${commonList.length} görsel). Pazaryerine henüz gitmez. Devam edilsin mi?`)) return;
     setBusy('images'); setErrors([]);
     try {
       const r = await api<{ updated: number; variantIds: number[] }>('/product-center/bamboo-series/images', { method: 'POST', json: { common: commonList, includeExisting, days, store } });
@@ -387,6 +415,35 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         </div>
         {!info ? <div className="text-xs text-slate-400">Yükleniyor…</div> : (
           <>
+            <div className="mb-3 rounded border border-dashed border-pink-400 bg-pink-50/40 p-2">
+              <div className="text-sm font-semibold">Kendi fotoğrafların {store === 'FLORA' ? '(Flora için önerilen — Erhan fotoğrafı kullanma)' : ''}</div>
+              <div className="mb-1 text-xs text-slate-500">Bambu fotoğraflarını yükle (en fazla 10 tane bir seferde). Seçili olanlar her ilanda kapaktan sonra <b>aynı sırayla</b> görünür (en fazla 5). Fotoğrafa basınca seçilir / seçim kalkar.</div>
+              <label className="btn btn-primary inline-block cursor-pointer !py-1 text-sm">
+                {busy === 'upload' ? 'Yükleniyor…' : 'Fotoğraf yükle'}
+                <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" disabled={!!busy} onChange={(e) => { void uploadPhotos(e.target.files); e.target.value = ''; }} />
+              </label>
+              {(info.uploads ?? []).length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(info.uploads ?? []).map((u) => {
+                    const idx = upPick.indexOf(u);
+                    return (
+                      <div key={u} className="relative text-center text-[11px]">
+                        <button type="button" onClick={() => setUpPick((p) => (idx >= 0 ? p.filter((x) => x !== u) : p.length >= 5 ? p : [...p, u]))}
+                          className={`block rounded border p-0.5 ${idx >= 0 ? 'border-pink-600 ring-2 ring-pink-500' : 'border-line opacity-60'}`}>
+                          <img src={apiFileUrl(u)} alt="" className="h-24 w-24 object-cover" />
+                        </button>
+                        <div>{idx >= 0 ? `${idx + 1}. seçili` : 'seçili değil'}</div>
+                        <button type="button" className="absolute right-0 top-0 rounded bg-white/90 px-1 text-red-600" title="Listeden kaldır" onClick={() => void removePhoto(u)}>×</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {upPick.length >= 2 && (
+                <button type="button" className="btn mt-2 !py-1 text-sm" disabled={!!busy} onClick={() => void makeCollage(true)}>{busy === 'collage' ? 'Hazırlanıyor…' : `Fotoğraflardan kolaj yap (ilk ${Math.min(4, upPick.length)}) — isteğe bağlı`}</button>
+              )}
+            </div>
+            {info.candidates.length === 0 && <div className="text-xs text-slate-500">Bu mağazada fotoğraflı bambu ilanı yok — yukarıdan kendi fotoğraflarını yükle.</div>}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
               {info.candidates.map((c) => {
                 const on = pick.includes(c.variantId);
@@ -401,7 +458,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
               })}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || pick.length < 2} onClick={() => void makeCollage()}>{busy === 'collage' ? 'Hazırlanıyor…' : `Kolajı yap (${pick.length} ilan)`}</button>
+              {info.candidates.length > 0 && <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || pick.length < 2} onClick={() => void makeCollage()}>{busy === 'collage' ? 'Hazırlanıyor…' : `Kolajı yap (${pick.length} ilan)`}</button>}
               <label className="flex items-center gap-1 text-xs">
                 <input type="checkbox" checked={includeExisting} onChange={(e) => setIncludeExisting(e.target.checked)} />
                 Var olan {info.existing.length} seri ilanına da uygula (onların 1. görseli kendi görseli kalır)
@@ -409,16 +466,16 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
             </div>
             {commonList.length > 0 && (
               <div className="mt-2">
-                <label className="mb-1 block text-xs">3. görselden sonrası şu ilanın görselleri:{' '}
+                {!useUploads && <label className="mb-1 block text-xs">3. görselden sonrası şu ilanın görselleri:{' '}
                   <select className="field !inline-block !w-auto !py-0.5 text-xs" value={commonSource?.variantId ?? ''} onChange={(e) => setCommonFrom(Number(e.target.value))}>
                     {info.candidates.map((c) => <option key={c.variantId} value={c.variantId}>{c.productName} ({c.images.length} görsel)</option>)}
                   </select>
-                </label>
+                </label>}
                 <div className="text-xs text-slate-500">Her ilanda görsel sırası:</div>
                 <div className="mt-1 flex flex-wrap items-end gap-2">
                   <div className="flex h-24 w-24 items-center justify-center rounded border border-dashed border-emerald-600 text-center text-[11px]">1. kendi ölçülü kapağı</div>
                   {commonList.map((img, i) => (
-                    <div key={img} className="text-center text-[11px]"><img src={apiFileUrl(img)} alt="" className="h-24 w-24 rounded border border-line object-cover" />{i + 2}. {i === 0 ? 'kolaj' : 'ortak'}</div>
+                    <div key={img} className="text-center text-[11px]"><img src={apiFileUrl(img)} alt="" className="h-24 w-24 rounded border border-line object-cover" />{i + 2}. {img === info.collage ? 'kolaj' : 'ortak'}</div>
                   ))}
                 </div>
                 <button type="button" className="btn btn-primary mt-2 !py-1 text-sm" disabled={!!busy || (opened.length === 0 && !includeExisting)} onClick={() => void applyImages()}>{busy === 'images' ? 'Uygulanıyor…' : 'Görselleri uygula'}</button>
