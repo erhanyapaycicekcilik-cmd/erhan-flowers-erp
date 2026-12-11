@@ -161,7 +161,10 @@ export class BulkPriceService {
    * Hedef fiyatlarla uygula (ör. Bambu Paket Serisi fiyat düzeltmesi): her ilana verilen fiyat yazılır ve
    * pazaryerlerine bilerek indirim izniyle gider. Eski fiyatlar "Son işlemi geri al" için saklanır.
    */
-  async applyTargets(items: Array<{ variantId: number; price: number }>, label = 'Hedef fiyat') {
+  // true iken Flora ürünleri de işlenir (kendi mağaza hesaplarına pushPriceForStore ile) — sadece applyTargets({flora}) ve onun geri alması
+  private floraAllowed = false;
+
+  async applyTargets(items: Array<{ variantId: number; price: number }>, label = 'Hedef fiyat', opts: { flora?: boolean } = {}) {
     if (this.job.running) throw new BadRequestException('Devam eden bir toplu fiyat işlemi var, bitmesini bekleyin.');
     const clean = items
       .map((i) => ({ variantId: Math.trunc(Number(i.variantId)), price: Math.round(Number(i.price) * 100) / 100 }))
@@ -172,9 +175,10 @@ export class BulkPriceService {
       select: { id: true, trendyolSalePrice: true },
     });
     const old = new Map(current.map((v) => [v.id, Number(v.trendyolSalePrice ?? 0)]));
-    const undo = { at: new Date().toISOString(), params: { label }, items: clean.map((i) => ({ variantId: i.variantId, price: old.get(i.variantId) ?? 0 })).filter((i) => i.price > 0) };
+    const undo = { at: new Date().toISOString(), params: { label }, flora: !!opts.flora, items: clean.map((i) => ({ variantId: i.variantId, price: old.get(i.variantId) ?? 0 })).filter((i) => i.price > 0) };
     await this.prisma.appSetting.upsert({ where: { key: UNDO_KEY }, create: { key: UNDO_KEY, value: JSON.stringify(undo) }, update: { value: JSON.stringify(undo) } });
     this.start('APPLY', clean.length);
+    this.floraAllowed = !!opts.flora;
     setImmediate(() => this.run(clean).catch((e) => this.logger.error('Hedef fiyat hatası', e)));
     return { started: true, count: clean.length };
   }
@@ -194,9 +198,10 @@ export class BulkPriceService {
     if (this.job.running) throw new BadRequestException('Devam eden bir toplu fiyat işlemi var, bitmesini bekleyin.');
     const row = await this.prisma.appSetting.findUnique({ where: { key: UNDO_KEY } });
     if (!row) throw new BadRequestException('Geri alınacak toplu fiyat işlemi yok.');
-    const data = JSON.parse(row.value) as { items: Array<{ variantId: number; price: number }> };
+    const data = JSON.parse(row.value) as { items: Array<{ variantId: number; price: number }>; flora?: boolean };
     await this.prisma.appSetting.delete({ where: { key: UNDO_KEY } });
     this.start('UNDO', data.items.length);
+    this.floraAllowed = !!data.flora;
     setImmediate(() => this.run(data.items).catch((e) => this.logger.error('Toplu fiyat geri alma hatası', e)));
     return { started: true, count: data.items.length };
   }
@@ -225,6 +230,7 @@ export class BulkPriceService {
         if (i + BATCH < items.length) await new Promise((r) => setTimeout(r, 400));
       }
     } finally {
+      this.floraAllowed = false;
       this.job.running = false;
       this.job.finishedAt = new Date().toISOString();
       this.logger.log(`Toplu fiyat (${this.job.kind}) bitti: ${this.job.ok} başarılı, ${this.job.failed} hatalı`);
@@ -238,7 +244,8 @@ export class BulkPriceService {
         select: { id: true, barcode: true, currentModelCode: true, productName: true, stockQuantity: true, status: true, storeCode: true, productCostDraft: { select: { id: true } } },
       });
       if (!v || v.status !== 'ACTIVE') throw new Error('ürün aktif değil');
-      if (v.storeCode !== 'ERHAN') throw new Error('Flora mağazası ürünü');
+      const flora = v.storeCode === 'FLORA';
+      if (v.storeCode !== 'ERHAN' && !(flora && this.floraAllowed)) throw new Error('Flora mağazası ürünü');
       if (isSiteOnlyModelCode(v.currentModelCode)) throw new Error('WEB- ürünü');
 
       // ERP fiyatları: sonraki yayınlar eski fiyata döndürmesin
@@ -252,6 +259,17 @@ export class BulkPriceService {
         where: { OR: productWhere, NOT: { modelCode: { startsWith: 'WEB-' } } },
         data: { marketPrice: price, listPrice: Math.ceil(price * 1.1) },
       });
+
+      // Flora: kendi mağaza hesaplarına (API bilgisi olmayan platform atlanır), Erhan hesaplarına asla
+      if (flora) {
+        const res = await this.integrations.pushPriceForStore('FLORA', { barcode: v.barcode, modelCode: v.currentModelCode, salePrice: price, listPrice: Math.ceil(price * 1.1), stockQuantity: Number(v.stockQuantity ?? 0), allowPriceDrop: true });
+        const bad = res.filter((r) => !r.ok && !(r as { skipped?: boolean }).skipped).map((r) => `${r.platform}: ${String(r.message ?? '').slice(0, 120)}`);
+        const sent = res.filter((r) => !(r as { skipped?: boolean }).skipped).length;
+        if (sent > 0 && bad.length === sent) throw new Error(bad.join(' | '));
+        this.job.ok++;
+        if (bad.length) this.pushError(`${v.productName}: ${bad.join(' | ')}`);
+        return;
+      }
 
       // Pazaryerlerine sadece fiyat/stok
       const failures: string[] = [];

@@ -10,6 +10,7 @@ import { IntegrationsService } from '../integrations/integrations.service';
 import { ProductionCostsService } from '../production-costs/production-costs.service';
 import { BulkPriceService } from '../products/bulk-price.service';
 import { revalidateSite } from '../common/site-revalidate';
+import { STORE_DEFAULT_BRAND, StoreCode } from '../common/store';
 import { ProductCenterService } from './product-center.service';
 import {
   BambooPricingSettings,
@@ -36,6 +37,11 @@ export const SERIES_MAP_KEY = 'bamboo_series_map';
 export const SERIES_CODE_PREFIX = 'ERH-BMB';
 // Seri görselleri: kolaj + ortak görseller (2. görselden sonrası her ilanda aynı), ilan başına kapak, eski görsellerin yedeği
 const IMAGES_KEY = 'bamboo_series_images';
+// Flora Yapay Çiçek serisi: ayrı eşleme/görsel kayıtları ve FL-BMB-<boy>-<paket> kodları (fiyat ayarları ortak)
+export const FLORA_SERIES_CODE_PREFIX = 'FL-BMB';
+const storeOf = (input: Record<string, unknown>): StoreCode => (String(input.store ?? '').toUpperCase() === 'FLORA' ? 'FLORA' : 'ERHAN');
+const mapKey = (store: StoreCode) => (store === 'FLORA' ? `${SERIES_MAP_KEY}_flora` : SERIES_MAP_KEY);
+const imagesKey = (store: StoreCode) => (store === 'FLORA' ? `${IMAGES_KEY}_flora` : IMAGES_KEY);
 const MAX_IMAGES = 6;
 type SeriesImages = { collage: string | null; collageSources: number[]; common: string[]; covers: Record<string, string>; backup: Record<string, { images: unknown; imageUrls: unknown }>; appliedAt: string | null };
 const DEFAULT_MARKET_KEYWORDS = ['yapay bambu 10 adet', 'yapay bambu 10 lu', 'yapay bambu 5 adet', 'ıslak doku bambu', 'yapay bambu çubuğu'];
@@ -163,13 +169,14 @@ export class BambooSeriesService {
   async preview(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const days = Math.min(365, Math.max(7, Math.trunc(Number(input.days) || 90)));
+    const store = storeOf(input);
     const settings = normalizeBambooPricing(input.pricing ?? {}, await this.getSettings());
     const sizes = bambooSeriesSizes();
     const packCounts = new Set(settings.packs.map((p) => p.count));
 
     const variants = await this.prisma.trendyolProductVariant.findMany({
       where: {
-        storeCode: 'ERHAN',
+        storeCode: store,
         OR: [
           { productName: { contains: 'bambu', mode: 'insensitive' } },
           { seoManualProductName: { contains: 'bambu', mode: 'insensitive' } },
@@ -199,7 +206,7 @@ export class BambooSeriesService {
       else excluded.push({ variantId: v.id, productName: name, modelCode: this.modelCode(v), reason: cls.reason ?? '' });
     }
 
-    const sales = await this.erhanSales(days);
+    const sales = await this.erhanSales(days, store);
     const channels = await this.channelStatuses(candidates.map((c) => c.v.id));
     const listings: Listing[] = candidates.map(({ v, name, pack }) => {
       const modelCode = this.modelCode(v);
@@ -272,17 +279,18 @@ export class BambooSeriesService {
     // Ekrandan başka bir ilan seçildiyse (templateVariantId) o kullanılır.
     const singles = listings.filter((l) => l.pack === 1);
     const templates = [...(singles.length ? singles : listings)].sort(compareBestseller).slice(0, 30);
-    const chosen = settings.templateVariantId ? listings.find((l) => l.variantId === settings.templateVariantId) ?? null : null;
+    const chosenId = store === 'FLORA' ? settings.floraTemplateVariantId : settings.templateVariantId;
+    const chosen = chosenId ? listings.find((l) => l.variantId === chosenId) ?? null : null;
     if (chosen && !templates.some((l) => l.variantId === chosen.variantId)) templates.unshift(chosen);
     const template = chosen ?? templates[0] ?? null;
     const seriesListings = [...byKey.values()].flat();
     const templateImages = template
       ? (((variants.find((v) => v.id === template.variantId)?.images as unknown[]) ?? []).map((x) => String(x ?? '').trim()).filter(Boolean))
       : [];
-    const codeBase = SERIES_CODE_PREFIX;
+    const codeBase = store === 'FLORA' ? FLORA_SERIES_CODE_PREFIX : SERIES_CODE_PREFIX;
 
     // Bir daha açılmama koruması
-    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
     const mappedIds = Object.values(seriesMap).filter((id) => Number(id) > 0).map(Number);
     const mappedAlive = new Set(
       mappedIds.length ? (await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: mappedIds } }, select: { id: true } })).map((v) => v.id) : [],
@@ -336,6 +344,7 @@ export class BambooSeriesService {
 
     return {
       days,
+      store,
       settings,
       summary: {
         rows: rows.length,
@@ -377,40 +386,66 @@ export class BambooSeriesService {
   async open(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const keys = Array.isArray(input.keys) ? new Set(input.keys.map(String)) : null;
-    const plan = await this.preview({ days: input.days });
+    const store = storeOf(input);
+    const flora = store === 'FLORA';
+    const plan = await this.preview({ days: input.days, store });
     const rows = plan.rows.filter((r) => r.willOpen && r.plannedModelCode && (!keys || keys.has(r.key)));
     if (!rows.length) throw new BadRequestException('Açılacak eksik ilan yok.');
+    // Flora: Erhan fotoğrafı ASLA kopyalanmaz — Flora şablonu varsa onun görselleri, yoksa boş (kapak adımı doldurur)
     const templateImages = plan.summary.template?.images ?? [];
-    if (!templateImages.length) throw new BadRequestException('Görsel şablonu bulunamadı; önce bir şablon ilan seçin.');
+    if (!templateImages.length && !flora) throw new BadRequestException('Görsel şablonu bulunamadı; önce bir şablon ilan seçin.');
 
     // İçerik kaynağı: aynı paketteki, ürün kartı olan, en çok satan seri ilanı (yoksa herhangi bir seri ilanı)
     const seriesListings = plan.rows.flatMap((r) => r.listings);
     const ids = seriesListings.map((l) => l.variantId);
     const full = ids.length
-      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: 'ERHAN' }, include: { product: true } })
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: store }, include: { product: true } })
       : [];
     const byId = new Map(full.map((v) => [v.id, v]));
+    // Flora'da seri ilanı yoksa kategori/öznitelik bilgisi Erhan serisinden alınır (marka, görsel, ad, açıklama Flora'nın)
+    const fallback = flora && !full.some((v) => v.product)
+      ? await (async () => {
+          const ep = await this.preview({ days: input.days, store: 'ERHAN' });
+          const el = ep.rows.flatMap((r) => r.listings);
+          const ev = el.length ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: el.map((l) => l.variantId) }, storeCode: 'ERHAN' }, include: { product: true } }) : [];
+          for (const v of ev) byId.set(v.id, v);
+          return el;
+        })()
+      : [];
+    const pool0 = [...seriesListings, ...fallback];
     const contentFor = (pack: number) => {
-      const pool = seriesListings
+      const pool = pool0
         .filter((l) => byId.get(l.variantId)?.product)
         .sort((a, b) => Number(b.pack === pack) - Number(a.pack === pack) || Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || b.sold - a.sold);
       return pool[0] ? byId.get(pool[0].variantId)! : null;
     };
+    const brand = STORE_DEFAULT_BRAND[store];
 
-    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
     const created: Array<{ key: string; variantId: number; modelCode: string; productName: string; barcode: string; price: number }> = [];
     const errors: string[] = [];
     for (const row of rows) {
       const content = contentFor(row.pack);
       if (!content?.product) { errors.push(`${row.key}: içerik alınacak seri ilanı (ürün kartı olan) bulunamadı`); continue; }
       const code = row.plannedModelCode as string;
-      const name = `Yapay Bambu Çubuğu ${row.size} Cm Islak Doku Yapraklı ${row.pack} Adet`;
-      const description = [
-        `${row.pack} adet ${row.size} cm yapay bambu çubuğu.`,
-        'Islak doku (gerçek dokunuşlu) yapraklı; her bambu tek gövde, tepede ikili yaprak.',
-        'Saksı, vazo ve dekoratif düzenlemeler için uygundur. Saksı dahil değildir.',
-        `Paket içeriği: ${row.pack} adet ${row.size} cm bambu çubuğu.`,
-      ].join(' ');
+      // Flora: Erhan ilanıyla aynı ad/açıklama olmasın (iki mağaza bağımsız görünmeli)
+      const packWord = `${row.pack}'${row.pack === 10 ? 'lu' : 'li'}`;
+      const name = flora
+        ? `${packWord} Paket Yapay Bambu ${row.size} Cm Gerçek Dokulu Yapraklı Dekoratif Bambu Dalı`
+        : `Yapay Bambu Çubuğu ${row.size} Cm Islak Doku Yapraklı ${row.pack} Adet`;
+      const description = (flora
+        ? [
+            `Flora Yapay Çiçek ${packWord} yapay bambu paketi: her biri ${row.size} cm boyunda ${row.pack} adet bambu dalı.`,
+            'Gerçek dokulu yaprakları ve doğal görünümlü boğumlu gövdesiyle canlı bambu görünümü verir; sulama ve bakım istemez.',
+            'Saksıya, uzun vazoya veya köşe düzenlemelerine dikilerek kullanılır. Saksı ve vazo pakete dahil değildir.',
+            `Paket içeriği: ${row.pack} adet ${row.size} cm yapay bambu dalı.`,
+          ]
+        : [
+            `${row.pack} adet ${row.size} cm yapay bambu çubuğu.`,
+            'Islak doku (gerçek dokunuşlu) yapraklı; her bambu tek gövde, tepede ikili yaprak.',
+            'Saksı, vazo ve dekoratif düzenlemeler için uygundur. Saksı dahil değildir.',
+            `Paket içeriği: ${row.pack} adet ${row.size} cm bambu çubuğu.`,
+          ]).join(' ');
       const price = row.marketplace;
       const stock = content.stockQuantity > 0 ? content.stockQuantity : 10;
       try {
@@ -418,7 +453,7 @@ export class BambooSeriesService {
           const taken = await tx.product.findFirst({ where: { modelCode: { equals: code, mode: 'insensitive' } }, select: { id: true } })
             || await tx.trendyolProductVariant.findFirst({ where: { OR: [{ currentModelCode: { equals: code, mode: 'insensitive' } }, { proposedModelCode: { equals: code, mode: 'insensitive' } }] }, select: { id: true } });
           if (taken) throw new Error(`model kodu ${code} zaten var`);
-          const barcode = await this.productCenter.nextEan13Barcode(tx, 'ERHAN');
+          const barcode = await this.productCenter.nextEan13Barcode(tx, store);
           const src = content.product!;
           const product = await tx.product.create({
             data: {
@@ -435,7 +470,7 @@ export class BambooSeriesService {
               marketPrice: price,
               listPrice: Math.ceil(price * 1.1),
               imageUrls: templateImages as Prisma.InputJsonValue,
-              brand: src.brand,
+              brand: flora ? brand : src.brand,
               vatRate: src.vatRate,
               origin: src.origin,
               colorVariant: src.colorVariant,
@@ -445,7 +480,7 @@ export class BambooSeriesService {
               leafCount: row.leaves * row.pack,
               catalogCategory: src.catalogCategory,
               catalogSubCategory: src.catalogSubCategory,
-              storeCode: 'ERHAN',
+              storeCode: store,
               status: 'ACTIVE',
               description,
             },
@@ -458,8 +493,8 @@ export class BambooSeriesService {
               currentModelCode: code,
               proposedModelCode: code,
               supplierStockCode: code,
-              brand: content.brand,
-              storeCode: 'ERHAN',
+              brand: flora ? brand : content.brand,
+              storeCode: store,
               trendyolCategoryName: content.trendyolCategoryName,
               productColor: content.productColor,
               productDescription: description,
@@ -507,19 +542,19 @@ export class BambooSeriesService {
         }, false, 'OWNER').catch((e) => this.logger.warn(`Bambu reçetesi kaydedilemedi (${code}): ${e instanceof Error ? e.message : e}`));
 
         seriesMap[row.key] = variantId.id;
-        await this.writeSetting(SERIES_MAP_KEY, seriesMap);
+        await this.writeSetting(mapKey(store), seriesMap);
         created.push({ key: row.key, variantId: variantId.id, modelCode: code, productName: name, barcode: variantId.barcode, price });
       } catch (e) {
         errors.push(`${row.key}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    if (created.length) void revalidateSite();
-    this.logger.log(`Bambu serisi: ${created.length} ilan açıldı, ${errors.length} hata`);
+    if (created.length && !flora) void revalidateSite();
+    this.logger.log(`Bambu serisi (${store}): ${created.length} ilan açıldı, ${errors.length} hata`);
     return { created, errors };
   }
 
-  private async imagesState(): Promise<SeriesImages> {
-    const s = (await this.readSetting<Partial<SeriesImages>>(IMAGES_KEY)) ?? {};
+  private async imagesState(store: StoreCode = 'ERHAN'): Promise<SeriesImages> {
+    const s = (await this.readSetting<Partial<SeriesImages>>(imagesKey(store))) ?? {};
     return { collage: s.collage ?? null, collageSources: s.collageSources ?? [], common: s.common ?? [], covers: s.covers ?? {}, backup: s.backup ?? {}, appliedAt: s.appliedAt ?? null };
   }
 
@@ -535,14 +570,15 @@ export class BambooSeriesService {
    */
   async imagesInfo(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const plan = await this.preview({ days: input.days });
-    const state = await this.imagesState();
-    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const store = storeOf(input);
+    const plan = await this.preview({ days: input.days, store });
+    const state = await this.imagesState(store);
+    const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
     const openedIds = new Set(Object.values(seriesMap).map(Number));
     const all = new Map<number, Listing>();
     for (const l of [...plan.rows.flatMap((r) => r.listings), ...plan.others, ...plan.templates]) if (!openedIds.has(l.variantId)) all.set(l.variantId, l);
     const sorted = [...all.values()].filter((l) => l.imageCount > 0).sort((a, b) => b.sold - a.sold || b.favorites - a.favorites);
-    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: sorted.slice(0, 60).map((l) => l.variantId) } }, select: { id: true, images: true } });
+    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: sorted.slice(0, 60).map((l) => l.variantId) }, storeCode: store }, select: { id: true, images: true } });
     const img = new Map(vs.map((v) => [v.id, this.firstImage(v.images)]));
     const allImgs = new Map(vs.map((v) => [v.id, Array.isArray(v.images) ? (v.images as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 6) : []]));
     const seen = new Set<string>();
@@ -571,7 +607,8 @@ export class BambooSeriesService {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const ids = Array.from(new Set((Array.isArray(input.variantIds) ? input.variantIds : []).map((x) => Math.trunc(Number(x))).filter((x) => x > 0))).slice(0, 4);
     if (ids.length < 2) throw new BadRequestException('Kolaj için en az 2 ilan seçin.');
-    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: 'ERHAN' }, select: { id: true, images: true } });
+    const store = storeOf(input);
+    const vs = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: store }, select: { id: true, images: true } });
     const sources = ids.map((id) => this.firstImage(vs.find((v) => v.id === id)?.images)).filter((x): x is string => Boolean(x));
     if (sources.length < 2) throw new BadRequestException('Seçilen ilanların görseli yok.');
     while (sources.length < 4) sources.push(sources[sources.length % 2]);
@@ -588,8 +625,8 @@ export class BambooSeriesService {
       const args = ['-y', ...files.flatMap((f) => ['-i', f]), '-filter_complex', filter, '-map', '[out]', '-frames:v', '1', '-q:v', '3', join(dir, name)];
       await new Promise<void>((resolve, reject) => execFile('ffmpeg', args, { timeout: 60000 }, (err, _o, stderr) => (err ? reject(new Error(`Kolaj oluşturulamadı: ${String(stderr).split('\n').filter(Boolean).slice(-1)[0] ?? err.message}`)) : resolve())));
       const imagePath = `/uploads/trendyol-variants/${name}`;
-      const state = await this.imagesState();
-      await this.writeSetting(IMAGES_KEY, { ...state, collage: imagePath, collageSources: ids });
+      const state = await this.imagesState(store);
+      await this.writeSetting(imagesKey(store), { ...state, collage: imagePath, collageSources: ids });
       return { imagePath };
     } finally {
       await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
@@ -613,24 +650,25 @@ export class BambooSeriesService {
    */
   async applyImages(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const state = await this.imagesState();
+    const store = storeOf(input);
+    const state = await this.imagesState(store);
     const okPath = (x: unknown) => typeof x === 'string' && /^(\/uploads\/|https?:\/\/)/i.test(x.trim());
     const covers = { ...state.covers };
     if (input.covers && typeof input.covers === 'object') {
       for (const [k, v] of Object.entries(input.covers as Record<string, unknown>)) if (Number(k) > 0 && okPath(v)) covers[String(Math.trunc(Number(k)))] = String(v).trim();
     }
     if (input.recordOnly) {
-      await this.writeSetting(IMAGES_KEY, { ...state, covers });
+      await this.writeSetting(imagesKey(store), { ...state, covers });
       return { updated: 0, variantIds: [], common: state.common };
     }
     const common = Array.isArray(input.common)
       ? Array.from(new Set(input.common.filter(okPath).map((x) => String(x).trim()))).slice(0, MAX_IMAGES - 1)
       : state.common;
     if (!common.length) throw new BadRequestException('Ortak görsel listesi boş (önce kolajı yapın).');
-    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+    const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
     const ids = new Set(Object.values(seriesMap).map(Number).filter((n) => n > 0));
     if (input.includeExisting) {
-      const plan = await this.preview({ days: input.days });
+      const plan = await this.preview({ days: input.days, store });
       for (const l of plan.rows.flatMap((r) => r.listings)) ids.add(l.variantId);
     }
     if (Array.isArray(input.variantIds)) {
@@ -639,7 +677,7 @@ export class BambooSeriesService {
     }
     if (!ids.size) throw new BadRequestException('Görseli değişecek ilan yok.');
     const vs = await this.prisma.trendyolProductVariant.findMany({
-      where: { id: { in: [...ids] }, storeCode: 'ERHAN' },
+      where: { id: { in: [...ids] }, storeCode: store },
       select: { id: true, images: true, productId: true, product: { select: { id: true, imageUrls: true } } },
     });
     const backup = { ...state.backup };
@@ -665,21 +703,22 @@ export class BambooSeriesService {
       ]);
       updated += 1;
     }
-    await this.writeSetting(IMAGES_KEY, { ...state, covers, common, backup, appliedAt: new Date().toISOString() });
+    await this.writeSetting(imagesKey(store), { ...state, covers, common, backup, appliedAt: new Date().toISOString() });
     return { updated, variantIds: vs.map((v) => v.id), common };
   }
 
   /** Bu seriden açılmış ilanlar (kapak / gönderim için): "paket-boy" → ilan. */
-  async opened() {
-    const seriesMap = (await this.readSetting<Record<string, number>>(SERIES_MAP_KEY)) ?? {};
+  async opened(storeValue?: unknown) {
+    const store = storeOf({ store: storeValue });
+    const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
     const ids = Object.values(seriesMap).map(Number).filter((n) => n > 0);
     if (!ids.length) return { items: [] };
     const vs = await this.prisma.trendyolProductVariant.findMany({
-      where: { id: { in: ids } },
+      where: { id: { in: ids }, storeCode: store },
       select: { id: true, barcode: true, currentModelCode: true, productName: true, images: true, status: true, trendyolSalePrice: true, product: { select: { imageUrls: true } } },
     });
     const byId = new Map(vs.map((v) => [v.id, v]));
-    const imgState = await this.imagesState();
+    const imgState = await this.imagesState(store);
     const covers = imgState.covers;
     const common = new Set([...imgState.common, ...(imgState.collage ? [imgState.collage] : [])]);
     const items = Object.entries(seriesMap).flatMap(([key, id]) => {
@@ -698,22 +737,26 @@ export class BambooSeriesService {
   async applyPrices(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const only = Array.isArray(input.variantIds) ? new Set(input.variantIds.map(Number)) : null;
-    const plan = await this.preview({ days: input.days });
+    const store = storeOf(input);
+    const plan = await this.preview({ days: input.days, store });
     const items = plan.rows
       .flatMap((r) => r.priceUpdates)
       .filter((u) => u.next > 0 && u.status === 'ACTIVE' && Math.abs(u.next - u.current) >= 1 && (!only || only.has(u.variantId)))
       .map((u) => ({ variantId: u.variantId, price: u.next }));
     if (!items.length) throw new BadRequestException('Fiyatı değişecek aktif ilan yok.');
-    return this.bulkPrice.applyTargets(items, 'Bambu paket serisi fiyat düzeltmesi');
+    return store === 'FLORA'
+      ? this.bulkPrice.applyTargets(items, 'Flora bambu paket serisi fiyat düzeltmesi', { flora: true })
+      : this.bulkPrice.applyTargets(items, 'Bambu paket serisi fiyat düzeltmesi');
   }
 
   private modelCode(v: { currentModelCode: string | null; proposedModelCode: string | null; product?: { modelCode: string | null } | null }) {
     return v.product?.modelCode || v.currentModelCode || v.proposedModelCode || null;
   }
 
-  /** Erhan pazaryeri satışları (iptal/iade hariç), barkod ve SKU anahtarıyla. */
-  private async erhanSales(days: number) {
+  /** Mağazanın pazaryeri satışları (iptal/iade hariç), barkod ve SKU anahtarıyla. Flora siparişleri FLORA_ önekli. */
+  private async erhanSales(days: number, store: StoreCode = 'ERHAN') {
     const floraPattern = 'FLORA\\_%';
+    if (store === 'FLORA') return this.floraSales(days, floraPattern);
     const rows = await this.prisma.$queryRaw<Array<{ key: string; quantity: number }>>`
       SELECT k.key, SUM(k.quantity)::float AS quantity FROM (
         SELECT i.barcode AS key, i.quantity FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
@@ -721,6 +764,23 @@ export class BambooSeriesService {
         UNION ALL
         SELECT i.sku AS key, i.quantity FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
         WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND i.sku IS DISTINCT FROM i.barcode
+      ) k WHERE k.key IS NOT NULL AND k.key <> '' GROUP BY k.key`;
+    const map = new Map<string, number>();
+    for (const r of rows) {
+      const key = String(r.key).trim().toUpperCase();
+      map.set(key, (map.get(key) ?? 0) + Number(r.quantity || 0));
+    }
+    return map;
+  }
+
+  private async floraSales(days: number, floraPattern: string) {
+    const rows = await this.prisma.$queryRaw<Array<{ key: string; quantity: number }>>`
+      SELECT k.key, SUM(k.quantity)::float AS quantity FROM (
+        SELECT i.barcode AS key, i.quantity FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
+        WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+        UNION ALL
+        SELECT i.sku AS key, i.quantity FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
+        WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND i.sku IS DISTINCT FROM i.barcode
       ) k WHERE k.key IS NOT NULL AND k.key <> '' GROUP BY k.key`;
     const map = new Map<string, number>();
     for (const r of rows) {
