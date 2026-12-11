@@ -92,6 +92,12 @@ export class ProductCenterController {
     return this.bambooSeries.removeUpload(body);
   }
 
+  @Post('bamboo-series/images/reset')
+  @UseGuards(OwnerGuard)
+  bambooSeriesImagesReset(@Body() body: unknown) {
+    return this.bambooSeries.resetImages(body);
+  }
+
   @Post('bamboo-series/collage')
   @UseGuards(OwnerGuard)
   bambooSeriesCollage(@Body() body: unknown) {
