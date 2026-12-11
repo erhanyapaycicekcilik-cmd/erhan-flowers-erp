@@ -603,7 +603,7 @@ export default function BambooSeriesPage() {
         {store === 'FLORA' && (
           <span className="text-xs text-slate-600">
             Flora serisi ayrı ilanlar: kod <b>FL-BMB-&lt;boy&gt;-&lt;paket&gt;</b>, Flora barkodu, marka Flora Yapay Çiçek, farklı ad/açıklama. <b>Erhan fotoğrafı kopyalanmaz</b> — kapak (B) ve Flora ilanlarından kolaj (C) ile görsellenir.
-            Gönderim Flora hesaplarına (Trendyol, Hepsiburada, N11, Trendrum). Fiyat ayarları iki mağazada ortak.
+            Gönderim Flora hesaplarına: Trendyol, Hepsiburada, N11 ve Trendrum'a aynı anda. Fiyat ayarları iki mağazada ortak.
           </span>
         )}
       </div>
