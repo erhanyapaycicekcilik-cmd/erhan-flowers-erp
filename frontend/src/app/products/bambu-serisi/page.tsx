@@ -343,6 +343,21 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     setBusy('');
   }
 
+  // Tek ilana kendi kapağını yükle (1. görsel olur)
+  async function uploadOneCover(o: OpenedItem, file: File | undefined) {
+    if (!file) return;
+    setBusy('owncover'); setErrors([]); setNote(`${o.size} cm ${o.pack}'li kapak yükleniyor…`);
+    try {
+      const data = new FormData();
+      data.append('file', file, file.name);
+      const out = await apiRetry<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor…`));
+      const covers = { [String(o.variantId)]: out.imagePath };
+      await api('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { store, covers, variantIds: [o.variantId] } : { store, covers, recordOnly: true } });
+      setNote(`${o.modelCode ?? o.key}: kapak yüklendi.`);
+      await loadOpened();
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
+  }
+
   async function sendAll() {
     const ids = Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
     if (!ids.length) return;
@@ -585,8 +600,8 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
       {note && <div className="mt-3 rounded-md bg-white p-2 font-medium">{note}</div>}
       {errors.length > 0 && <ul className="mt-2 max-h-40 overflow-auto rounded-md bg-red-50 p-2 text-xs text-red-700">{errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}
       {opened.length > 0 && (
-        <details className="mt-3">
-          <summary className="cursor-pointer text-xs font-semibold">Bu seriden açılan ilanlar ({opened.length})</summary>
+        <details className="mt-3" open>
+          <summary className="cursor-pointer text-xs font-semibold">Bu seriden açılan ilanlar ({opened.length}) — her ilanın kapağını tek tek &quot;Kapak yükle&quot; ile değiştirebilirsin</summary>
           <div className="mt-2 grid grid-cols-3 gap-2 md:grid-cols-8">
             {opened.map((o) => (
               <div key={o.key} className="rounded border border-line bg-white p-1 text-center text-[11px]">
@@ -594,6 +609,10 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
                 <div className="font-semibold">{o.size} cm · {o.pack}&apos;li</div>
                 <div className={o.hasCover ? 'text-emerald-700' : 'text-amber-600'}>{o.hasCover ? 'kapak var' : 'kapak yok'}</div>
                 <div>{money(o.price)}</div>
+                <label className={`mt-1 block cursor-pointer rounded bg-emerald-700 px-1 py-0.5 text-white ${busy ? 'opacity-50' : ''}`}>
+                  Kapak yükle
+                  <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" disabled={!!busy} onChange={(e) => { void uploadOneCover(o, e.target.files?.[0]); e.target.value = ''; }} />
+                </label>
               </div>
             ))}
           </div>
