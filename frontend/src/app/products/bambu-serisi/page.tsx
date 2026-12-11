@@ -201,7 +201,7 @@ const parseCargoTable = (text: string) => Object.fromEntries(
 type OpenedItem = { key: string; pack: number; size: number; variantId: number; modelCode: string | null; productName: string; barcode: string; status: string; price: number; images: string[]; hasCover: boolean };
 type BulkStatus = { running: boolean; total: number; done: number; ok: number; failed: number; errors: string[] };
 type SendResult = { id: number; platform: string; ok: boolean; errorMessage?: string };
-const SEND_PLATFORMS: Record<Store, string[]> = { ERHAN: ['TRENDYOL', 'HEPSIBURADA', 'N11'], FLORA: ['TRENDYOL', 'HEPSIBURADA', 'N11'] };
+const SEND_PLATFORMS: Record<Store, string[]> = { ERHAN: ['TRENDYOL', 'HEPSIBURADA', 'N11'], FLORA: ['TRENDYOL', 'HEPSIBURADA', 'N11', 'TRENDRUM'] };
 type Store = 'ERHAN' | 'FLORA';
 const STORE_NAME: Record<Store, string> = { ERHAN: 'Erhan Flowers', FLORA: 'Flora Yapay Çiçek' };
 type ImagesInfo = {
@@ -603,7 +603,7 @@ export default function BambooSeriesPage() {
         {store === 'FLORA' && (
           <span className="text-xs text-slate-600">
             Flora serisi ayrı ilanlar: kod <b>FL-BMB-&lt;boy&gt;-&lt;paket&gt;</b>, Flora barkodu, marka Flora Yapay Çiçek, farklı ad/açıklama. <b>Erhan fotoğrafı kopyalanmaz</b> — kapak (B) ve Flora ilanlarından kolaj (C) ile görsellenir.
-            Gönderim Flora hesaplarına: Trendyol, Hepsiburada ve N11'e aynı anda. Fiyat ayarları iki mağazada ortak.
+            Gönderim Flora hesaplarına: Trendyol, Hepsiburada, N11 ve Trendrum'a aynı anda. Fiyat ayarları iki mağazada ortak.
           </span>
         )}
       </div>
