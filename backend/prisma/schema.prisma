@@ -2732,3 +2732,38 @@ model BankStatement {
   @@index([dueDate])
   @@map("bank_statements")
 }
+
+/// Kargo firması entegrasyonu (Sürat Kargo): ERP'den açılan gönderi + takip durumu.
+/// source_type: RETAIL_SALE (retail_sales.id) | WEB_ORDER (web_orders.id)
+/// status: SENT (Sürat'a iletildi, kurye almadı) | IN_TRANSIT | DELIVERED | RETURNING | RETURNED | CANCELLED | ERROR
+model CargoShipment {
+  id             Int       @id @default(autoincrement())
+  provider       String    @default("SURAT")
+  sourceType     String    @map("source_type")
+  sourceId       Int       @map("source_id")
+  /// Sürat'a giden OzelKargoTakipNo / WebSiparisKodu (benzersiz)
+  orderCode      String    @map("order_code")
+  status         String    @default("SENT")
+  statusCode     Int?      @map("status_code")
+  statusText     String?   @map("status_text")
+  trackingNumber String?   @map("tracking_number")
+  trackingUrl    String?   @map("tracking_url")
+  location       String?
+  receiverName   String?   @map("receiver_name")
+  deliveredAt    DateTime? @map("delivered_at")
+  desi           Decimal?  @db.Decimal(10, 2)
+  kg             Decimal?  @db.Decimal(10, 2)
+  pieces         Int       @default(1)
+  requestPayload Json?     @map("request_payload")
+  lastResponse   Json?     @map("last_response")
+  lastError      String?   @map("last_error")
+  lastCheckedAt  DateTime? @map("last_checked_at")
+  createdById    Int?      @map("created_by_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@unique([provider, orderCode])
+  @@index([sourceType, sourceId], map: "cargo_shipments_source_idx")
+  @@index([status], map: "cargo_shipments_status_idx")
+  @@map("cargo_shipments")
+}
