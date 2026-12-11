@@ -231,6 +231,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const [upPick, setUpPick] = useState<string[]>([]);
   // Kendi kapakların: dosya → boy (addan tahmin, elle değişir), hangi pakete uygulanacağı
   const [coverFiles, setCoverFiles] = useState<Array<{ file: File; url: string; size: number | null }>>([]);
+  const [withCollage, setWithCollage] = useState(false); // yüklenen fotoğraflarla birlikte kolaj 2. görsel olsun mu
   const [coverPack, setCoverPack] = useState<'ALL' | '5' | '10'>('10'); // yüklenen fotoğraflardan seçilenler (sırasıyla)
 
   const loadOpened = async () => {
@@ -362,6 +363,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
       const r = await api<{ imagePath: string }>('/product-center/bamboo-series/collage', { method: 'POST', json });
       setNote('Kolaj hazır. Aşağıdaki sırayı kontrol edip "Görselleri uygula"ya basın.');
       setInfo((i) => (i ? { ...i, collage: r.imagePath, collageSources: fromUploads ? [] : pick } : i));
+      if (fromUploads) setWithCollage(true);
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
@@ -391,7 +393,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const useUploads = upPick.length > 0;
   const commonSource = info?.candidates.find((c) => c.variantId === (commonFrom ?? pick[0])) ?? null;
   const commonList = useUploads
-    ? Array.from(new Set([...(info?.collage ? [info.collage] : []), ...upPick])).slice(0, 5)
+    ? Array.from(new Set([...(withCollage && info?.collage ? [info.collage] : []), ...upPick])).slice(0, 5)
     : info?.collage ? Array.from(new Set([info.collage, ...(commonSource?.images ?? [])])).slice(0, 5) : [];
 
   async function applyImages() {
@@ -514,6 +516,12 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
                     );
                   })}
                 </div>
+              )}
+              {upPick.length > 0 && info.collage && (
+                <label className="mt-2 flex items-center gap-1 text-xs">
+                  <input type="checkbox" checked={withCollage} onChange={(e) => setWithCollage(e.target.checked)} />
+                  Kolajı da ekle (2. görsel kolaj olur, seçtiğin fotoğraflar 3. sıradan başlar)
+                </label>
               )}
               {upPick.length >= 2 && (
                 <button type="button" className="btn mt-2 !py-1 text-sm" disabled={!!busy} onClick={() => void makeCollage(true)}>{busy === 'collage' ? 'Hazırlanıyor…' : `Fotoğraflardan kolaj yap (ilk ${Math.min(4, upPick.length)}) — isteğe bağlı`}</button>
