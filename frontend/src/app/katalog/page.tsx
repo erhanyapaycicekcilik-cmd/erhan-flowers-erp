@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '@/lib/api';
-import { CheckSquare, Printer, Search, Square, X } from 'lucide-react';
+import { api, apiFileUrl } from '@/lib/api';
+import { CheckSquare, Download, FileSpreadsheet, Printer, Search, Square, X } from 'lucide-react';
 
 type Product = {
   id: number;
@@ -12,6 +12,7 @@ type Product = {
   sitePrice: number;
   marketPrice: number;
   imageUrls: string[];
+  catalogImages?: string[];
   status: string;
   stockQuantity: number;
   category: { id: number; name: string } | null;
@@ -22,6 +23,38 @@ const CATEGORY_ORDER = [
   'Yapay Sarmaşık','Dikey Bahçe','Saksı & Vazo','Bonsai','Zeytin Ağacı','Mini Saksılı Bitki',
 ];
 
+function safeName(value: string) {
+  return value.replace(/[^A-Za-z0-9çğıöşüÇĞİÖŞÜ\- ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'urun';
+}
+
+function extOf(url: string, type?: string) {
+  if (type?.includes('png')) return 'png';
+  if (type?.includes('webp')) return 'webp';
+  const match = url.split('?')[0].match(/\.(jpe?g|png|webp)$/i);
+  return match ? match[1].toLowerCase().replace('jpeg', 'jpg') : 'jpg';
+}
+
+// Görseli dosya olarak indirir; sunucu izin vermezse yeni sekmede açar (sağ tık → kaydet).
+async function downloadImage(url: string, name: string) {
+  const full = apiFileUrl(url);
+  try {
+    const response = await fetch(full, { mode: 'cors' });
+    if (!response.ok) throw new Error(String(response.status));
+    const blob = await response.blob();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `${name}.${extOf(full, blob.type)}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+    return true;
+  } catch {
+    window.open(full, '_blank', 'noopener');
+    return false;
+  }
+}
+
 export default function KatalogPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,11 +62,13 @@ export default function KatalogPage() {
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('');
   const [mode, setMode] = useState<'select' | 'preview'>('select');
+  const [zoom, setZoom] = useState<Product | null>(null);
+  const [downloading, setDownloading] = useState('');
 
   useEffect(() => {
-    api('/products')
-      .then((data: Product[]) => {
-        const active = data.filter(p => p.status === 'ACTIVE');
+    api<Product[]>('/products')
+      .then((data) => {
+        const active = data.filter(p => p.status === 'ACTIVE').map(p => ({ ...p, imageUrls: p.catalogImages?.length ? p.catalogImages : (p.imageUrls ?? []) }));
         setProducts(active);
         setSelected(new Set(active.filter(p => p.stockQuantity > 0 && (p.sitePrice > 0 || p.marketPrice > 0)).map(p => p.id)));
       })
@@ -82,6 +117,41 @@ export default function KatalogPage() {
     return sorted;
   })();
 
+  async function downloadProductImages(p: Product, all = true) {
+    const images = (p.imageUrls ?? []).filter(Boolean);
+    const list = all ? images : images.slice(0, 1);
+    for (let i = 0; i < list.length; i += 1) {
+      await downloadImage(list[i], `${safeName(p.modelCode || p.productName)}${list.length > 1 ? `-${i + 1}` : ''}`);
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+
+  async function downloadSelectedImages() {
+    const list = products.filter(p => selected.has(p.id) && p.imageUrls?.[0]);
+    if (list.length === 0) return;
+    if (list.length > 20 && !window.confirm(`${list.length} ürünün kapak görseli tek tek indirilecek. Tarayıcı "birden fazla dosya indirme" izni isteyebilir. Devam edilsin mi?`)) return;
+    for (let i = 0; i < list.length; i += 1) {
+      setDownloading(`${i + 1}/${list.length}`);
+      await downloadImage(list[i].imageUrls[0], safeName(list[i].modelCode || list[i].productName));
+      await new Promise(r => setTimeout(r, 400));
+    }
+    setDownloading('');
+  }
+
+  function downloadExcel() {
+    const rows = [['Model Kodu', 'Barkod', 'Ürün Adı', 'Kategori', 'Fiyat', 'Stok', 'Görsel 1', 'Görsel 2', 'Görsel 3']];
+    for (const p of products.filter(item => selected.has(item.id))) {
+      const imgs = (p.imageUrls ?? []).map(apiFileUrl);
+      rows.push([p.modelCode, p.barcode, p.productName, p.category?.name ?? '', String(p.sitePrice || p.marketPrice || ''), String(p.stockQuantity), imgs[0] ?? '', imgs[1] ?? '', imgs[2] ?? '']);
+    }
+    const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    link.download = `stoklu-urunler-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+  }
+
   const today = new Date().toLocaleDateString('tr-TR', { year: 'numeric', month: 'long', day: 'numeric' });
 
   if (loading) return <div className="flex items-center justify-center h-screen text-gray-500">Yükleniyor…</div>;
@@ -118,6 +188,20 @@ export default function KatalogPage() {
               {categories.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
             <button
+              onClick={downloadExcel}
+              disabled={selected.size === 0}
+              className="flex items-center gap-2 border border-gray-300 bg-white text-gray-700 px-3 py-1.5 rounded-lg text-sm font-semibold hover:bg-gray-50 disabled:opacity-40"
+            >
+              <FileSpreadsheet size={15} /> Excel İndir
+            </button>
+            <button
+              onClick={downloadSelectedImages}
+              disabled={selected.size === 0 || !!downloading}
+              className="flex items-center gap-2 border border-gray-300 bg-white text-gray-700 px-3 py-1.5 rounded-lg text-sm font-semibold hover:bg-gray-50 disabled:opacity-40"
+            >
+              <Download size={15} /> {downloading ? `İndiriliyor ${downloading}` : 'Seçili Görselleri İndir'}
+            </button>
+            <button
               onClick={() => setMode('preview')}
               disabled={selected.size === 0}
               className="flex items-center gap-2 bg-green-700 text-white px-4 py-1.5 rounded-lg text-sm font-semibold hover:bg-green-800 disabled:opacity-40"
@@ -136,12 +220,13 @@ export default function KatalogPage() {
                     {allFiltered ? <CheckSquare size={16} className="text-green-600" /> : <Square size={16} className="text-gray-400" />}
                   </button>
                 </th>
-                <th className="px-3 py-3 text-left w-14">Görsel</th>
+                <th className="px-3 py-3 text-left w-32">Görsel</th>
                 <th className="px-3 py-3 text-left">Ürün Adı</th>
                 <th className="px-3 py-3 text-left">Model</th>
                 <th className="px-3 py-3 text-left">Kategori</th>
                 <th className="px-3 py-3 text-right">Fiyat</th>
                 <th className="px-3 py-3 text-right">Stok</th>
+                <th className="px-3 py-3 text-center">İndir</th>
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-100">
@@ -162,8 +247,12 @@ export default function KatalogPage() {
                     </td>
                     <td className="px-3 py-2">
                       {img
-                        ? <img src={img} alt="" className="w-10 h-10 object-cover rounded" />
-                        : <div className="w-10 h-10 bg-gray-100 rounded" />}
+                        ? (
+                          <button type="button" onClick={e => { e.stopPropagation(); setZoom(p); }} title="Büyüt">
+                            <img src={apiFileUrl(img)} alt="" loading="lazy" className="w-28 h-28 object-cover rounded-lg border border-gray-100 hover:opacity-90" />
+                          </button>
+                        )
+                        : <div className="w-28 h-28 bg-gray-100 rounded-lg" />}
                     </td>
                     <td className="px-3 py-2 font-medium text-gray-800 max-w-xs">{p.productName}</td>
                     <td className="px-3 py-2 text-gray-500 text-xs">{p.modelCode}</td>
@@ -176,6 +265,18 @@ export default function KatalogPage() {
                     <td className={`px-3 py-2 text-right text-xs ${p.stockQuantity === 0 ? 'text-red-400' : 'text-gray-500'}`}>
                       {p.stockQuantity}
                     </td>
+                    <td className="px-3 py-2 text-center">
+                      {img && (
+                        <button
+                          type="button"
+                          onClick={e => { e.stopPropagation(); void downloadProductImages(p); }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                          title="Ürünün tüm görsellerini indir"
+                        >
+                          <Download size={13} /> {p.imageUrls.length > 1 ? `${p.imageUrls.length} görsel` : 'Görsel'}
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -185,6 +286,33 @@ export default function KatalogPage() {
             <div className="text-center py-16 text-gray-400">Ürün bulunamadı</div>
           )}
         </div>
+
+        {zoom && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => setZoom(null)}>
+            <div className="max-h-full w-full max-w-3xl overflow-auto rounded-xl bg-white p-4" onClick={e => e.stopPropagation()}>
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs text-gray-400">{zoom.modelCode}</p>
+                  <p className="font-medium text-gray-800">{zoom.productName}</p>
+                </div>
+                <button onClick={() => setZoom(null)} className="text-gray-500 hover:text-gray-800"><X size={20} /></button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {zoom.imageUrls.filter(Boolean).map((url, index) => (
+                  <div key={url + index} className="rounded-lg border border-gray-100 p-2">
+                    <img src={apiFileUrl(url)} alt="" className="w-full rounded object-contain" />
+                    <button
+                      onClick={() => downloadImage(url, `${safeName(zoom.modelCode || zoom.productName)}-${index + 1}`)}
+                      className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg bg-green-700 py-1.5 text-sm font-semibold text-white hover:bg-green-800"
+                    >
+                      <Download size={14} /> İndir
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -240,14 +368,14 @@ export default function KatalogPage() {
             <h2 className="text-3xl font-light text-[#0D1510]">{cat}</h2>
             <p className="text-gray-400 text-sm mt-1">{prods.length} ürün</p>
           </div>
-          <div className="grid grid-cols-3 gap-0 border-l border-t border-gray-100">
+          <div className="grid grid-cols-2 gap-0 border-l border-t border-gray-100">
             {prods.map(p => {
               const price = p.sitePrice || p.marketPrice;
               const img = p.imageUrls?.[0];
               return (
                 <div key={p.id} className="border-r border-b border-gray-100 p-4 flex flex-col">
                   <div className="aspect-square bg-gray-50 rounded-lg overflow-hidden mb-3">
-                    {img ? <img src={img} alt={p.productName} className="w-full h-full object-cover" /> : <div className="w-full h-full" />}
+                    {img ? <img src={apiFileUrl(img)} alt={p.productName} className="w-full h-full object-cover" /> : <div className="w-full h-full" />}
                   </div>
                   <div className="flex-1">
                     <p className="text-xs text-gray-400 mb-0.5">{p.modelCode}</p>

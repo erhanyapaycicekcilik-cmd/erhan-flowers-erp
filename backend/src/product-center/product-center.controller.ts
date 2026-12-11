@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, Req, Res, UploadedFile, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Request, Response } from 'express';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -52,6 +52,56 @@ export class ProductCenterController {
   @UseGuards(OwnerGuard)
   bambooSeriesSaveSettings(@Body() body: unknown) {
     return this.bambooSeries.saveSettings(body);
+  }
+
+  @Post('bamboo-series/open')
+  @UseGuards(OwnerGuard)
+  bambooSeriesOpen(@Body() body: unknown) {
+    return this.bambooSeries.open(body);
+  }
+
+  @Get('bamboo-series/opened')
+  @UseGuards(OwnerGuard)
+  bambooSeriesOpened(@Query('store') store?: string) {
+    return this.bambooSeries.opened(store);
+  }
+
+  @Post('bamboo-series/apply-prices')
+  @UseGuards(OwnerGuard)
+  bambooSeriesApplyPrices(@Body() body: unknown) {
+    return this.bambooSeries.applyPrices(body);
+  }
+
+  @Post('bamboo-series/images/info')
+  @UseGuards(OwnerGuard)
+  bambooSeriesImagesInfo(@Body() body: unknown) {
+    return this.bambooSeries.imagesInfo(body);
+  }
+
+  // Seri için kendi fotoğrafların (ortak görsel / kolaj kaynağı) — Flora'da Erhan fotoğrafı kullanılmaz
+  @Post('bamboo-series/images/upload')
+  @UseGuards(OwnerGuard)
+  @UseInterceptors(FilesInterceptor('files', 10, { limits: { fileSize: 20 * 1024 * 1024 } }))
+  bambooSeriesUpload(@Query('store') store: string | undefined, @UploadedFiles() files: Express.Multer.File[]) {
+    return this.bambooSeries.uploadImages(store, files ?? []);
+  }
+
+  @Post('bamboo-series/images/upload/remove')
+  @UseGuards(OwnerGuard)
+  bambooSeriesUploadRemove(@Body() body: unknown) {
+    return this.bambooSeries.removeUpload(body);
+  }
+
+  @Post('bamboo-series/collage')
+  @UseGuards(OwnerGuard)
+  bambooSeriesCollage(@Body() body: unknown) {
+    return this.bambooSeries.makeCollage(body);
+  }
+
+  @Post('bamboo-series/images')
+  @UseGuards(OwnerGuard)
+  bambooSeriesApplyImages(@Body() body: unknown) {
+    return this.bambooSeries.applyImages(body);
   }
 
   @Get('entries')

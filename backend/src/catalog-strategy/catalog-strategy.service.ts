@@ -7,6 +7,7 @@ import { IntegrationCenterService } from '../integrations/services/integration-c
 import { TrendyolScraperService } from '../market-intelligence/trendyol-scraper.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublishingService, StorePublishOption } from '../publishing/publishing.service';
+import { matchesShowcaseKeywords, SHOWCASE_THEMES } from '../common/showcase-themes';
 
 export const CLEANUP_CONFIRM_TEXT = 'SATISA KAPAT';
 const STORE_CODES = ['ERHAN', 'FLORA'] as const;
@@ -333,26 +334,114 @@ export class CatalogStrategyService {
     });
   }
 
+  // ---------- 4) Trendyol mağaza vitrini önerisi ----------
+  // Trendyol mağaza sayfası (dekorasyon) için API yok; satıcı panelinde elle seçilecek ürünlerin listesini hazırlar.
+
+  async showcase(query: { platform?: unknown; company?: unknown; days?: unknown; limit?: unknown; minRating?: unknown; minReviews?: unknown; theme?: unknown; keywords?: unknown }) {
+    const companyCode = this.company(query.company);
+    const days = this.clampInt(query.days, 90, 7, 365);
+    const limit = this.clampInt(query.limit, 20, 5, 60);
+    const minRating = this.clampNumber(query.minRating, 4.5, 0, 5);
+    const minReviews = this.clampInt(query.minReviews, 3, 0, 1000);
+    const platformCode = this.text(query.platform).toUpperCase() || 'TRENDYOL';
+    if (!['TRENDYOL', 'HEPSIBURADA', 'N11', 'ALL'].includes(platformCode)) throw new BadRequestException('Platform TRENDYOL, HEPSIBURADA, N11 veya ALL olmalıdır.');
+
+    const variants = await this.prisma.trendyolProductVariant.findMany({
+      where: { storeCode: companyCode, status: 'ACTIVE', stockQuantity: { gt: 0 }, trendyolSalePrice: { gt: 0 } },
+      select: {
+        id: true, barcode: true, productName: true, currentModelCode: true, proposedModelCode: true, supplierStockCode: true,
+        trendyolCategoryName: true, stockQuantity: true, trendyolProductUrl: true, images: true, trendyolSalePrice: true, n11SalePrice: true, hepsiburadaSalePrice: true,
+        trendyolRatingAverage: true, trendyolRatingCount: true, trendyolFavoriteCount: true,
+      },
+    });
+    const sales = await this.salesByKey(companyCode, days, platformCode === 'ALL' ? null : platformCode);
+
+    const items = variants
+      .filter((variant) => !String(variant.currentModelCode ?? variant.proposedModelCode ?? '').toUpperCase().startsWith('WEB-'))
+      .map((variant) => {
+        const sold = this.lookupSales(sales, [variant.barcode, variant.currentModelCode, variant.proposedModelCode, variant.supplierStockCode]);
+        const rating = variant.trendyolRatingAverage == null ? null : Number(variant.trendyolRatingAverage);
+        const reviews = variant.trendyolRatingCount ?? 0;
+        const favorites = variant.trendyolFavoriteCount ?? 0;
+        // Genel puan: satış ağırlıklı, yıldız ve favori destekli.
+        const score = sold.quantity * 10 + (rating ?? 0) * Math.min(reviews, 50) + favorites * 0.2;
+        return {
+          variantId: variant.id,
+          barcode: variant.barcode,
+          modelCode: variant.currentModelCode || variant.proposedModelCode || variant.supplierStockCode || null,
+          productName: variant.productName,
+          category: variant.trendyolCategoryName,
+          price: platformCode === 'N11' ? Number(variant.n11SalePrice) || Number(variant.trendyolSalePrice)
+            : platformCode === 'HEPSIBURADA' ? Number(variant.hepsiburadaSalePrice) || Number(variant.trendyolSalePrice)
+            : Number(variant.trendyolSalePrice),
+          stock: variant.stockQuantity,
+          productUrl: platformCode === 'TRENDYOL' || platformCode === 'ALL' ? variant.trendyolProductUrl : null,
+          image: this.firstImage(variant.images),
+          soldQuantity: sold.quantity,
+          orderCount: sold.orders,
+          ratingAverage: rating,
+          ratingCount: reviews,
+          favoriteCount: favorites,
+          score: Math.round(score * 10) / 10,
+        };
+      });
+
+    const bestsellers = items.filter((item) => item.soldQuantity > 0)
+      .sort((a, b) => b.soldQuantity - a.soldQuantity || b.orderCount - a.orderCount || b.score - a.score).slice(0, limit);
+    const topRated = items.filter((item) => (item.ratingAverage ?? 0) >= minRating && item.ratingCount >= minReviews)
+      .sort((a, b) => (b.ratingAverage ?? 0) - (a.ratingAverage ?? 0) || b.ratingCount - a.ratingCount || b.soldQuantity - a.soldQuantity).slice(0, limit);
+    const mostFavorited = items.filter((item) => item.favoriteCount > 0)
+      .sort((a, b) => b.favoriteCount - a.favoriteCount || b.score - a.score).slice(0, limit);
+
+    const customKeywords = this.text(query.keywords).split(',').map((item) => item.trim()).filter(Boolean);
+    const themeCode = this.text(query.theme).toUpperCase() || 'YILBASI';
+    const theme = customKeywords.length
+      ? { code: 'OZEL', label: `Özel tema: ${customKeywords.join(', ')}`, keywords: customKeywords }
+      : SHOWCASE_THEMES.find((item) => item.code === themeCode) ?? SHOWCASE_THEMES[0];
+    const themed = items.filter((item) => matchesShowcaseKeywords(`${item.productName} ${item.category ?? ''}`, theme.keywords))
+      .sort((a, b) => b.score - a.score).slice(0, limit);
+
+    return {
+      platform: platformCode, companyCode, days, limit, minRating, minReviews,
+      totalActive: items.length,
+      themes: SHOWCASE_THEMES.map(({ code, label, keywords }) => ({ code, label, keywords })),
+      theme: { code: theme.code, label: theme.label, keywords: theme.keywords },
+      sections: { bestsellers, topRated, mostFavorited, themed },
+    };
+  }
+
+  private firstImage(images: unknown): string | null {
+    const list = Array.isArray(images) ? images : images && typeof images === 'object' ? Object.values(images as Record<string, unknown>) : [];
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) return item.trim();
+      if (item && typeof item === 'object') {
+        const url = (item as Record<string, unknown>).url ?? (item as Record<string, unknown>).imageUrl;
+        if (typeof url === 'string' && url.trim()) return url.trim();
+      }
+    }
+    return null;
+  }
+
   // ---------- yardımcılar ----------
 
-  private async salesByKey(companyCode: string, days: number) {
+  private async salesByKey(companyCode: string, days: number, platform: string | null = null) {
     const floraPattern = 'FLORA\\_%';
     const rows = companyCode === 'FLORA'
       ? await this.prisma.$queryRaw<Array<{ key: string; quantity: number; orders: number }>>`
           SELECT k.key, SUM(k.quantity)::float AS quantity, COUNT(DISTINCT k.order_id)::int AS orders FROM (
             SELECT i.barcode AS key, i.quantity, o.id AS order_id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text)
             UNION ALL
             SELECT i.sku AS key, i.quantity, o.id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND i.sku IS DISTINCT FROM i.barcode
+            WHERE o.external_order_id LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text) AND i.sku IS DISTINCT FROM i.barcode
           ) k WHERE k.key IS NOT NULL AND k.key <> '' GROUP BY k.key`
       : await this.prisma.$queryRaw<Array<{ key: string; quantity: number; orders: number }>>`
           SELECT k.key, SUM(k.quantity)::float AS quantity, COUNT(DISTINCT k.order_id)::int AS orders FROM (
             SELECT i.barcode AS key, i.quantity, o.id AS order_id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text)
             UNION ALL
             SELECT i.sku AS key, i.quantity, o.id FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
-            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND i.sku IS DISTINCT FROM i.barcode
+            WHERE o.external_order_id NOT LIKE ${floraPattern} AND COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int) AND o.status !~* '(cancel|iptal|return|iade|undeliver)' AND (${platform}::text IS NULL OR o.platform = ${platform}::text) AND i.sku IS DISTINCT FROM i.barcode
           ) k WHERE k.key IS NOT NULL AND k.key <> '' GROUP BY k.key`;
     const map = new Map<string, { quantity: number; orders: number }>();
     for (const row of rows) {

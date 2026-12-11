@@ -169,7 +169,7 @@ export default function BulkPricePage() {
           </button>
           {lastUndo && !running && (
             <button type="button" className="btn btn-secondary" onClick={undo} disabled={busy}>
-              <RotateCcw size={16} /> Son işlemi geri al ({lastUndo.params.mode === 'PERCENT' ? `%${lastUndo.params.value}` : `${lastUndo.params.value} TL`}, {lastUndo.count} ürün, {new Date(lastUndo.at).toLocaleString('tr-TR')})
+              <RotateCcw size={16} /> Son işlemi geri al ({(lastUndo.params as { label?: string }).label ?? (lastUndo.params.mode === 'PERCENT' ? `%${lastUndo.params.value}` : `${lastUndo.params.value} TL`)}, {lastUndo.count} ürün, {new Date(lastUndo.at).toLocaleString('tr-TR')})
             </button>
           )}
         </div>

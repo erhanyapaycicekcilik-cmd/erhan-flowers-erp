@@ -32,6 +32,9 @@ export function parsePackCount(name: string): number {
 
 const BAMBOO = /bambu/i;
 const NOT_BAMBOO_STEM = /(paravan|seperat|separat|çit|cit\b|duvar|takım|takim|kafes|çerçeve)/i;
+// Gövdesi + yaprağı bambu olmayanlar: areka / palmiye (adında "bambu" geçse de) ve sadece yaprak / tek dal
+const NOT_REAL_BAMBOO = /(areka|areca|palmiye|\bpalm)/i;
+const LEAF_ONLY = /(tek\s*dal|\byaprak\b)/i;
 
 /** Seriye girer mi: bambu çubuğu (paravan/duvar değil), saksılı değil; paket adedi döner. */
 export function classifyBambooName(name: string): { ok: boolean; pack: number; reason?: string } {
@@ -39,8 +42,32 @@ export function classifyBambooName(name: string): { ok: boolean; pack: number; r
   const pack = parsePackCount(text);
   if (!BAMBOO.test(text)) return { ok: false, pack, reason: 'Adında bambu yok' };
   if (NOT_BAMBOO_STEM.test(text)) return { ok: false, pack, reason: 'Paravan / duvar / set' };
+  if (NOT_REAL_BAMBOO.test(text)) return { ok: false, pack, reason: 'Areka / palmiye (bambu değil)' };
+  if (LEAF_ONLY.test(text) && !/çubu|cubu|gövde|govde/i.test(text)) return { ok: false, pack, reason: 'Sadece yaprak / tek dal' };
   if (/saks[ıiIİ]/i.test(text) && !isPotlessName(text)) return { ok: false, pack, reason: 'Saksılı' };
   return { ok: true, pack };
+}
+
+function normalizeAssign(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    const value = String(x ?? '').trim().toUpperCase();
+    if (/^\d+$/.test(k) && (/^\d+-\d+$/.test(value) || value === 'OUT')) out[k] = value;
+  }
+  return out;
+}
+
+/** Seri dışı kalan ilan: neden + (varsa) önerilen satır "paket-boy". */
+export function bambooMatchHint(size: number | null, pack: number, packs: number[], sizes: number[]): { reason: string; suggestion: string | null } {
+  const min = sizes[0];
+  const max = sizes[sizes.length - 1];
+  const nearest = size != null ? Math.min(max, Math.max(min, Math.round(size / 10) * 10)) : null;
+  const packOk = packs.includes(pack);
+  const reasons: string[] = [];
+  if (size == null) reasons.push('adında boy yok');
+  else if (!sizes.includes(size)) reasons.push(size < min || size > max ? `boy ${size} cm aralık dışında` : `boy ${size} cm 10'un katı değil`);
+  if (!packOk) reasons.push(pack === 1 ? 'adında paket adedi yok (tekli sayıldı)' : `${pack}'li paket`);
+  return { reason: reasons.join(', ') || 'seri dışı', suggestion: packOk && nearest != null ? `${pack}-${nearest}` : null };
 }
 
 /** Paket: adet, koli kesiti ve paket başına giderler (₺, paket başına; costBasis = PACK iken). */
@@ -84,6 +111,9 @@ export type BambooPricingSettings = {
   prices: Record<string, number>; // "paket-boy" (ör. "10-180") → elle e-ticaret fiyatı
   costs: Record<string, number>; // "paket-boy" → elle paket malzeme maliyeti (gövde + yaprak yerine)
   templateVariantId: number | null; // elle seçilen görsel şablonu ilanı (boşsa en çok satan tekli bambu)
+  floraTemplateVariantId: number | null; // Flora serisi için aynı (Flora ilanı)
+  assign: Record<string, string>; // variantId → "paket-boy" (elle plana dahil) veya "OUT" (plandan çıkar)
+  notBamboo: number[]; // elle "bambu değil" işaretlenen ilanlar (areka vb.): seriye, şablona, kolaja girmez
 };
 
 export const DEFAULT_BAMBOO_PACKS: BambooPack[] = [
@@ -117,6 +147,9 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   prices: {},
   costs: {},
   templateVariantId: null,
+  floraTemplateVariantId: null,
+  assign: {},
+  notBamboo: [],
 };
 
 const num = (v: unknown, fallback: number, min = 0, max = 1_000_000) => {
@@ -182,6 +215,13 @@ export function normalizeBambooPricing(input: unknown, base: BambooPricingSettin
     templateVariantId: 'templateVariantId' in b
       ? (Number(b.templateVariantId) > 0 ? Math.trunc(Number(b.templateVariantId)) : null)
       : base.templateVariantId ?? null,
+    floraTemplateVariantId: 'floraTemplateVariantId' in b
+      ? (Number(b.floraTemplateVariantId) > 0 ? Math.trunc(Number(b.floraTemplateVariantId)) : null)
+      : base.floraTemplateVariantId ?? null,
+    assign: 'assign' in b ? normalizeAssign(b.assign) : base.assign ?? {},
+    notBamboo: 'notBamboo' in b
+      ? Array.from(new Set((Array.isArray(b.notBamboo) ? b.notBamboo : []).map((x) => Math.trunc(Number(x))).filter((x) => x > 0)))
+      : base.notBamboo ?? [],
   };
 }
 

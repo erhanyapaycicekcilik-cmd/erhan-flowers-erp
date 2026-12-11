@@ -90,10 +90,13 @@ export class ProductsService {
 
   async list() {
     const products = await this.prisma.product.findMany({
-      include: { category: true, mediaFiles: true },
+      include: { category: true, mediaFiles: true, productCenterVariant: { select: { images: true } } },
       orderBy: { createdAt: 'desc' },
     });
-    return products.map((product) => this.withPublishingStatus(product));
+    return products.map(({ productCenterVariant, ...product }) => ({
+      ...this.withPublishingStatus(product),
+      catalogImages: this.catalogImages(product, productCenterVariant?.images),
+    }));
   }
 
   async create(payload: unknown) {
@@ -1146,6 +1149,28 @@ export class ProductsService {
       const serial = Number(barcode.slice(prefix.length, prefix.length + serialLength));
       return Number.isFinite(serial) ? Math.max(highest, serial) : highest;
     }, 0);
+  }
+
+  // Katalog / listeler için tüm görseller: önce bizim yüklediğimiz fotoğraflar (medya), sonra ürün görselleri, sonra Ürün Merkezi ilan görselleri.
+  private catalogImages(product: Record<string, any>, variantImages: unknown) {
+    const isImage = (value: string) => !/\.(mp4|mov|webm|avi|mkv|pdf)(\?|$)/i.test(value);
+    const media = Array.isArray(product.mediaFiles)
+      ? product.mediaFiles
+          .filter((file: { fileType?: string | null; filePath?: string | null }) => file.filePath && (!file.fileType || !/video|pdf/i.test(file.fileType)))
+          .map((file: { filePath: string }) => file.filePath)
+      : [];
+    const own = Array.isArray(product.imageUrls) ? product.imageUrls : [];
+    const fromVariant = (Array.isArray(variantImages) ? variantImages : variantImages && typeof variantImages === 'object' ? Object.values(variantImages as Record<string, unknown>) : [])
+      .map((item) => (typeof item === 'string' ? item : item && typeof item === 'object' ? (item as Record<string, unknown>).url ?? (item as Record<string, unknown>).imageUrl : null));
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const value of [...media, ...own, ...fromVariant]) {
+      const url = typeof value === 'string' ? value.trim() : '';
+      if (!url || !isImage(url) || seen.has(url)) continue;
+      seen.add(url);
+      result.push(url);
+    }
+    return result;
   }
 
   private withPublishingStatus(product: Record<string, any>) {
