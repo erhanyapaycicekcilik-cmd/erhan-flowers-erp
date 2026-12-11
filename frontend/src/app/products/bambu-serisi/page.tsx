@@ -458,6 +458,9 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const step = 'rounded-md border border-line bg-white p-3';
   return (
     <div className="mt-4 rounded-md border-2 border-emerald-600 bg-emerald-50/40 p-4 text-sm">
+      <div className={`mb-2 rounded-md px-3 py-2 text-base font-bold text-white ${store === 'FLORA' ? 'bg-pink-600' : 'bg-emerald-700'}`}>
+        Şu an çalışılan mağaza: {STORE_NAME[store]} {store === 'FLORA' ? '' : '— Flora için sayfanın en üstünden "Flora Yapay Çiçek"e bas'}
+      </div>
       <div className="mb-1 text-base font-bold">4. Uygula — sırayla basın</div>
       <div className="mb-3 text-xs text-slate-600">Önce yukarıdaki ayarlarla tablodaki fiyatları kontrol edin. Butonlar fiyat ayarlarını da kaydeder.</div>
       <div className="grid gap-3 md:grid-cols-4">
@@ -515,9 +518,9 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         )}
       </div>
       <div className={`${step} mt-3`}>
-        <div className="font-semibold">C) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)</div>
+        <div className="font-semibold">C) Ortak görseller — 2., 3., 4. görsel (BC) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)apos;den sonra, DC) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)apos;den önce)</div>
         <div className="my-1 text-xs text-slate-500">
-          En çok satan bambu ilanlarından 2–4 tanesini seçin → 2×2 kolaj olur. Her ilanda: <b>1. görsel kendi ölçülü kapağı</b>, <b>2. kolaj</b>, sonrası seçtiğiniz bambu ilanının görselleri — 2. görselden sonrası herkeste aynı. Areka/palmiye ve sadece yaprak ilanları listede yok.
+          Her ilanda <b>1. görsel kendi ölçülü kapağı</b>; 2. görselden sonrası <b>herkeste aynı</b>. Aşağıdan kendi fotoğraflarını yükle, sırayla seç, &quot;Görselleri uygula&quot;ya bas.
         </div>
         {!info ? <div className="text-xs text-slate-400">Yükleniyor…</div> : (
           <>
@@ -555,8 +558,10 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
                 <button type="button" className="btn mt-2 !py-1 text-sm" disabled={!!busy} onClick={() => void makeCollage(true)}>{busy === 'collage' ? 'Hazırlanıyor…' : `Fotoğraflardan kolaj yap (ilk ${Math.min(4, upPick.length)}) — isteğe bağlı`}</button>
               )}
             </div>
-            {info.candidates.length === 0 && <div className="text-xs text-slate-500">Bu mağazada fotoğraflı bambu ilanı yok — yukarıdan kendi fotoğraflarını yükle.</div>}
-            <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
+            {info.candidates.length > 0 && (
+            <details className="mt-1">
+              <summary className="cursor-pointer text-xs font-semibold text-slate-600">İsteğe bağlı: mağazanın çok satan ilanlarından kolaj yap ({info.candidates.length} ilan) — kendi fotoğraflarını kullanıyorsan açma</summary>
+            <div className="mt-2 grid grid-cols-3 gap-2 md:grid-cols-6">
               {info.candidates.map((c) => {
                 const on = pick.includes(c.variantId);
                 return (
@@ -570,7 +575,11 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
               })}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              {info.candidates.length > 0 && <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || pick.length < 2} onClick={() => void makeCollage()}>{busy === 'collage' ? 'Hazırlanıyor…' : `Kolajı yap (${pick.length} ilan)`}</button>}
+              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || pick.length < 2} onClick={() => void makeCollage()}>{busy === 'collage' ? 'Hazırlanıyor…' : `Kolajı yap (${pick.length} ilan)`}</button>
+            </div>
+            </details>
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <label className="flex items-center gap-1 text-xs">
                 <input type="checkbox" checked={includeExisting} onChange={(e) => setIncludeExisting(e.target.checked)} />
                 Var olan {info.existing.length} seri ilanına da uygula (onların 1. görseli kendi görseli kalır)
