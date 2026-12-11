@@ -89,7 +89,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
           AND COALESCE(p.catalog_category, '') = '' AND COALESCE(v.catalog_category, '') <> ''
       `;
       const products = await this.prisma.$executeRaw`
-        UPDATE products p SET catalog_category = 'Bambular', catalog_sub_category = 'Bambu Seperatör', updated_at = NOW()
+        UPDATE products p SET catalog_category = 'Bambu', updated_at = NOW()
         WHERE COALESCE(p.catalog_category, '') = '' AND p.store_code = 'ERHAN'
           AND p.product_name ~* '(seperat|separat|paravan)' AND p.product_name ~* 'bambu'
           AND EXISTS (SELECT 1 FROM trendyol_product_variants v WHERE v.product_id = p.id AND v.import_source = 'MATRIX')
@@ -100,8 +100,22 @@ export class ProductCenterService implements OnApplicationBootstrap {
         WHERE v.product_id = p.id AND v.import_source = 'MATRIX'
           AND COALESCE(v.catalog_category, '') = '' AND COALESCE(p.catalog_category, '') <> ''
       `;
-      if (fromVariant || products || variants) {
-        this.storeLogger.log(`Kombinasyon ilanlarına site kategorisi yazıldı: ${fromVariant + products} ürün, ${variants} varyant`);
+      // Tek seferlik (12.2026): Trendyol'da satışta olduğu halde ERP ürün kartı pasif kalan kombinasyon
+      // seperatörleri (beyaz saksılı YC-1149-…) sitede görünmüyordu → kartı tekrar aktif yap.
+      let reactivated = 0;
+      const flag = await this.prisma.appSetting.findUnique({ where: { key: 'matrix_site_reactivate_v1' } });
+      if (!flag) {
+        reactivated = await this.prisma.$executeRaw`
+          UPDATE products p SET status = 'ACTIVE', updated_at = NOW()
+          FROM trendyol_product_variants v
+          WHERE v.product_id = p.id AND v.import_source = 'MATRIX' AND v.status = 'ACTIVE'
+            AND p.status <> 'ACTIVE' AND p.store_code = 'ERHAN'
+            AND p.product_name ~* '(seperat|separat|paravan)'
+        `;
+        await this.prisma.appSetting.create({ data: { key: 'matrix_site_reactivate_v1', value: JSON.stringify({ at: new Date().toISOString(), reactivated }) } });
+      }
+      if (fromVariant || products || variants || reactivated) {
+        this.storeLogger.log(`Kombinasyon ilanları site: ${fromVariant + products} ürüne kategori, ${variants} varyant, ${reactivated} kart tekrar aktif`);
         void revalidateSite();
       }
     } catch (error) {
@@ -1411,10 +1425,10 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const blocked = plan.rows.filter((r) => !r.exists && r.warnings.length);
     if (blocked.length) throw new BadRequestException(`Eksik bilgi: ${Array.from(new Set(blocked.flatMap((r) => r.warnings))).slice(0, 6).join('; ')}`);
     const sourceCategory = source.catalogCategory || (source.product as any)?.catalogCategory || null;
-    const siteCategory: string | null = sourceCategory || (store === 'ERHAN' ? 'Bambular' : null);
+    const siteCategory: string | null = sourceCategory || (store === 'ERHAN' ? 'Bambu' : null);
     const siteSubCategory: string | null = sourceCategory
       ? (source.catalogSubCategory || (source.product as any)?.catalogSubCategory || null)
-      : (store === 'ERHAN' ? 'Bambu Seperatör' : null);
+      : null;
     const results: Array<Record<string, unknown>> = [];
     for (const row of plan.rows) {
       if (row.exists) { results.push({ key: row.key, modelCode: row.modelCode, variantId: row.variantId, barcode: row.barcode, created: false }); continue; }
