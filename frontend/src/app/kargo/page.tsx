@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { AdminShell } from '@/components/AdminShell'
 import { OrdersTabs } from '@/components/OrdersTabs'
 import { api } from '@/lib/api'
-import { SHIPMENT_STATUS } from '@/lib/cargo'
+import { SHIPMENT_STATUS, openSuratLabel } from '@/lib/cargo'
 
 type Settings = {
   enabled: boolean
@@ -19,6 +19,7 @@ type Settings = {
   defaultCargoType: number
   smsToReceiver: boolean
   autoStatus: boolean
+  labelMode: 'NONE' | 'ORTAK_BARKOD'
   configured?: boolean
 }
 
@@ -117,6 +118,16 @@ export default function KargoPage() {
                   <option value={3}>Koli</option><option value={2}>Mi</option><option value={1}>Dosya</option>
                 </select>
               </label>
+              <label className="block md:col-span-3">Barkod etiketi
+                <select className="mt-1 w-full border rounded-lg px-3 py-2" value={s.labelMode ?? 'NONE'} onChange={(e) => set({ labelMode: e.target.value as Settings['labelMode'] })}>
+                  <option value="NONE">Şube basar: bilgi Sürat&apos;a gider, etiketi kurye / şube basar</option>
+                  <option value="ORTAK_BARKOD">Barkodu ERP basar (Ortak Barkod): takip no + etiket hemen gelir, biz yapıştırırız</option>
+                </select>
+                <span className="text-xs text-gray-500">
+                  &quot;Barkodu ERP basar&quot; için Sürat&apos;ın hesabınıza <b>ortak barkod yetkisi</b> tanımlaması gerekir. Etiketin her yazıcıdan basılması için
+                  formatı <b>Base64 (PDF)</b> istemelisiniz; istemezseniz varsayılan EPL (sadece termal etiket yazıcısı).
+                </span>
+              </label>
               <label className="block">Varsayılan desi
                 <input type="number" min={1} className="mt-1 w-full border rounded-lg px-3 py-2" value={s.defaultDesi} onChange={(e) => set({ defaultDesi: Number(e.target.value) })} />
               </label>
@@ -183,6 +194,9 @@ export default function KargoPage() {
                     <td className="px-3 py-2 text-xs">{dt(r.createdAt)}</td>
                     <td className="px-3 py-2 text-xs">{dt(r.lastCheckedAt)}</td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
+                      {r.labelFormat && (
+                        <button onClick={() => openSuratLabel(r.id).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }))} className="text-xs text-red-600 font-semibold hover:underline mr-2">🏷️ Etiket</button>
+                      )}
                       <button disabled={busy} onClick={() => run(() => api('/cargo/surat/track', { method: 'POST', json: { id: r.id } }))} className="text-xs text-blue-600 hover:underline mr-2">Sorgula</button>
                       {!r.trackingNumber && !['CANCELLED', 'DELIVERED'].includes(r.status) && (
                         <button disabled={busy} onClick={() => { if (confirm('ERP\'de iptal edilsin mi? (Sürat Sanal Şube\'den de silmeniz gerekir)')) run(() => api(`/cargo/shipments/${r.id}/cancel`, { method: 'POST', json: {} }), 'İptal edildi.') }}

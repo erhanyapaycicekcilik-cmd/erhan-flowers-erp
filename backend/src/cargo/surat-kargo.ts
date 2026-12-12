@@ -29,6 +29,13 @@ export type SuratSettings = {
   smsToReceiver: boolean
   /** Durum değişince ERP siparişini otomatik Kargoda / Teslim edildi yap */
   autoStatus: boolean
+  /**
+   * NONE = GonderiyiKargoyaGonder (bilgi şubeye düşer, etiketi şube basar)
+   * ORTAK_BARKOD = OrtakBarkodOlustur (takip no + barkod etiketi hemen gelir, etiketi biz basarız).
+   * Sürat'ın hesaba "ortak barkod" yetkisi tanımlaması gerekir; etiket formatı varsayılan EPL,
+   * Sürat'tan Base64 (PDF) istenirse her yazıcıdan basılır.
+   */
+  labelMode: 'NONE' | 'ORTAK_BARKOD'
 }
 
 export const DEFAULT_SURAT_SETTINGS: SuratSettings = {
@@ -43,6 +50,7 @@ export const DEFAULT_SURAT_SETTINGS: SuratSettings = {
   defaultCargoType: 3,
   smsToReceiver: true,
   autoStatus: true,
+  labelMode: 'NONE',
 }
 
 export function suratBaseUrl(env: SuratSettings['env']) {
@@ -151,6 +159,61 @@ export async function suratSendShipment(s: SuratSettings, gonderi: ReturnType<ty
   return { ...r, ok: res.ok && r.ok, httpStatus: res.status, body }
 }
 
+/** Sürat cevap kodları (OrtakBarkodOlustur / GonderiyiKargoyaGonder "Message") */
+const SURAT_CODES: Record<string, string> = {
+  '001': 'Kullanıcı adı veya şifre yanlış', '002': 'Alıcı adı olmalı', '003': 'Alıcı adresi olmalı',
+  '004': 'İl / ilçe geçerli olmalı', '006': 'Desi ve kg sıfırdan büyük olmalı', '008': 'Adet 0\'dan büyük olmalı',
+  '009': 'Bu siparişe ait gönderi zaten oluşmuş', '010': 'Sipariş kaydedildi, varış merkezi bulunamadı',
+  '011': 'Desi güncellendi (varış merkezi bekleniyor)', '012': 'Varış merkezi tespiti bekleniyor',
+  '013': 'Barkod tekrar iletildi', '014': 'Desi/kg güncellendi, barkod tekrar iletildi', '015': 'Desi/kg güncellendi, barkod iletildi',
+  '016': 'Barkod gönderildi', '017': 'Barkod oluşturmada hata', '018': 'Sözleşme bulunamadı (ortak barkod yetkisi yok olabilir)',
+  '019': 'Ev telefonu 10 haneli olmalı', '020': 'Telefon sadece rakam olmalı', '023': 'Cep telefonu 5 ile başlamalı',
+  '024': 'Cep telefonu en az 10 haneli olmalı', '030': 'Kargo türü geçersiz', '031': 'Dosya türünde desi/kg 0 olmalı',
+  '032': 'Mi türünde desi/kg 1 olmalı', '038': 'Takip numarası oluşturulamadı, tekrar deneyin',
+  '039': 'Sipariş kaydedildi ama barkod oluşturulamadı', '040': 'Barkod okuma hatası', '042': 'Sürat sistem hatası',
+}
+/** Başarı sayılan kodlar: sipariş Sürat'ta kayıtlı */
+const SURAT_OK_CODES = ['009', '010', '011', '012', '013', '014', '015', '016', '039']
+
+export function suratCodeText(msg: string) {
+  const code = /^\s*\[?\s*(\d{3})\s*\]?\s*$/.exec(msg)?.[1]
+  return code ? `${code} · ${SURAT_CODES[code] ?? 'Sürat kodu'}` : msg
+}
+
+export type SuratLabel = { format: 'PDF' | 'ZPL' | 'EPL' | 'UNKNOWN'; data: string }
+
+export function detectLabelFormat(raw: string): SuratLabel['format'] {
+  const t = raw.trim()
+  if (t.startsWith('JVBER')) return 'PDF' // base64 "%PDF"
+  if (t.startsWith('^XA') || t.includes('^XZ')) return 'ZPL'
+  if (/^N\s*[\r\n]/.test(t) || /\nP\d/.test(t)) return 'EPL'
+  return 'UNKNOWN'
+}
+
+/** OrtakBarkodOlustur: gönderiyi açar, takip no + barkod etiketi döner */
+export async function suratCreateBarcode(s: SuratSettings, gonderi: ReturnType<typeof buildSuratGonderi>) {
+  const res = await fetch(`${suratBaseUrl(s.env)}/OrtakBarkodOlustur`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ KullaniciAdi: s.username, Sifre: s.sendPassword, Gonderi: gonderi }),
+    signal: AbortSignal.timeout(45000),
+  })
+  const body = await readBody(res)
+  const o = body && typeof body === 'object' ? (body as Record<string, unknown>) : null
+  if (!o) {
+    const r = interpretSendResult(body)
+    return { ok: res.ok && r.ok, message: suratCodeText(r.message), httpStatus: res.status, body, trackingNumber: undefined as string | undefined, labels: [] as SuratLabel[] }
+  }
+  const message = String(o.Message ?? o.message ?? o.errorMessage ?? '').trim()
+  const code = /(\d{3})/.exec(message)?.[1]
+  const isError = o.isError === true || o.IsError === true
+  const raw = (Array.isArray(o.Barcode) ? o.Barcode : o.Barcode ? [o.Barcode] : []).map((b) => String(b ?? '')).filter(Boolean)
+  const labels: SuratLabel[] = raw.map((data) => ({ format: detectLabelFormat(data), data }))
+  const trackingNumber = o.KargoTakipNo ? String(o.KargoTakipNo) : undefined
+  const ok = res.ok && !isError && (!!trackingNumber || labels.length > 0 || (code ? SURAT_OK_CODES.includes(code) : /tamam/i.test(message)))
+  return { ok, message: suratCodeText(message) || (ok ? 'Tamam' : 'Boş cevap'), httpStatus: res.status, body, trackingNumber, labels }
+}
+
 export type SuratTrackResult = {
   found: boolean
   error?: string
@@ -163,6 +226,8 @@ export type SuratTrackResult = {
   receiverName?: string
   deliveredAt?: Date | null
   lastMoveAt?: string
+  /** Şubede evrak oluştu / hareket var (ortak barkodda takip no kurye almadan da gelir) */
+  moved?: boolean
   movements?: Array<{ at: string; place: string; action: string }>
   raw?: unknown
 }
@@ -202,6 +267,7 @@ export async function suratTrack(s: SuratSettings, orderCode: string): Promise<S
   const code = Number(g.KargonunDurumuSayi)
   return {
     found: true,
+    moved: moves.length > 0 || (Number.isFinite(code) && code > 1),
     trackingNumber: g.KargoTakipNo ? String(g.KargoTakipNo) : undefined,
     trackingUrl: g.TakipUrl ? String(g.TakipUrl) : undefined,
     statusCode: Number.isFinite(code) ? code : undefined,

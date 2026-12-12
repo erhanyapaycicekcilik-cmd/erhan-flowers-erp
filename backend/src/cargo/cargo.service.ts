@@ -8,6 +8,7 @@ import {
   SURAT_SETTINGS_KEY,
   SuratSettings,
   buildSuratGonderi,
+  suratCreateBarcode,
   shipmentStatusFromCode,
   suratPhone,
   suratSendShipment,
@@ -80,6 +81,7 @@ export class CargoService {
     if ([1, 2, 3].includes(t)) next.defaultCargoType = t
     if (typeof body.smsToReceiver === 'boolean') next.smsToReceiver = body.smsToReceiver
     if (typeof body.autoStatus === 'boolean') next.autoStatus = body.autoStatus
+    if (body.labelMode === 'NONE' || body.labelMode === 'ORTAK_BARKOD') next.labelMode = body.labelMode
     await this.prisma.appSetting.upsert({
       where: { key: SURAT_SETTINGS_KEY },
       create: { key: SURAT_SETTINGS_KEY, value: JSON.stringify(next) },
@@ -183,28 +185,42 @@ export class CargoService {
       orderCode, name: r.name, address: r.address, city: r.city, district: r.district,
       phone: r.phone, email: r.email, content: r.content, pieces, desi, kg, cargoType, sms: s.smsToReceiver,
     })
-    let result: Awaited<ReturnType<typeof suratSendShipment>>
+    const useBarcode = s.labelMode === 'ORTAK_BARKOD'
+    let result: { ok: boolean; message: string; body: unknown; trackingNumber?: string; labels?: Array<{ format: string; data: string }> }
     try {
-      result = await suratSendShipment(s, gonderi)
+      result = useBarcode ? await suratCreateBarcode(s, gonderi) : await suratSendShipment(s, gonderi)
     } catch (err) {
       throw new BadRequestException(`Sürat'a ulaşılamadı: ${err instanceof Error ? err.message : String(err)}`)
     }
+    const label = result.labels?.[0]
+    const labelData = result.labels?.length ? result.labels.map((l) => l.data).join('\n') : null
+    // Etiket verisi büyük: son cevaba yazılmaz, ayrı kolonda tutulur
+    const responseForLog = useBarcode && result.body && typeof result.body === 'object'
+      ? { ...(result.body as Record<string, unknown>), Barcode: result.labels?.length ? `[${result.labels.length} etiket, ${label?.format}]` : null }
+      : result.body
     const shipment = await this.prisma.cargoShipment.upsert({
       where: { provider_orderCode: { provider: 'SURAT', orderCode } },
       create: {
         provider: 'SURAT', sourceType, sourceId, orderCode,
-        status: result.ok ? 'SENT' : 'ERROR', statusText: result.ok ? 'Sürat\'a iletildi — kurye bekleniyor' : null,
-        desi, kg, pieces, requestPayload: gonderi as any, lastResponse: result.body as any,
+        status: result.ok ? 'SENT' : 'ERROR',
+        statusText: result.ok ? (labelData ? 'Barkod hazır — etiketi yapıştırıp kuryeye verin' : 'Sürat\'a iletildi — kurye bekleniyor') : null,
+        trackingNumber: result.trackingNumber ?? null,
+        trackingUrl: result.trackingNumber ? `https://www.suratkargo.com.tr/KargoTakip/?kargotakipno=${result.trackingNumber}` : null,
+        labelFormat: label?.format ?? null, labelData,
+        desi, kg, pieces, requestPayload: gonderi as any, lastResponse: responseForLog as any,
         lastError: result.ok ? null : result.message, createdById: userId,
       },
       update: {
         status: result.ok ? 'SENT' : 'ERROR', desi, kg, pieces, requestPayload: gonderi as any,
-        lastResponse: result.body as any, lastError: result.ok ? null : result.message,
+        ...(result.trackingNumber ? { trackingNumber: result.trackingNumber, trackingUrl: `https://www.suratkargo.com.tr/KargoTakip/?kargotakipno=${result.trackingNumber}` } : {}),
+        ...(labelData ? { labelFormat: label?.format ?? null, labelData } : {}),
+        lastResponse: responseForLog as any, lastError: result.ok ? null : result.message,
       },
     })
     if (!result.ok) throw new BadRequestException(`Sürat Kargo reddetti: ${result.message}`)
-    await this.markSourceCarrier(r, null)
-    return { ok: true, message: result.message, shipment }
+    await this.markSourceCarrier(r, result.trackingNumber ?? null)
+    const { labelData: _omit, ...publicShipment } = shipment
+    return { ok: true, message: result.message, shipment: publicShipment, hasLabel: !!labelData, labelFormat: label?.format ?? null }
   }
 
   /** Kaynak siparişe kargo firmasını (ve varsa takip no) yaz — retail_sales'te alan var */
@@ -256,8 +272,22 @@ export class CargoService {
   private readonly publicSelect = {
     id: true, provider: true, sourceType: true, sourceId: true, orderCode: true, status: true, statusCode: true,
     statusText: true, trackingNumber: true, trackingUrl: true, location: true, receiverName: true, deliveredAt: true,
-    desi: true, kg: true, pieces: true, lastError: true, lastCheckedAt: true, createdAt: true,
+    desi: true, kg: true, pieces: true, lastError: true, lastCheckedAt: true, createdAt: true, labelFormat: true,
   } as const
+
+  /** Etiket: PDF (base64) → PDF dosyası, ZPL/EPL → termal yazıcıya gönderilecek ham dosya */
+  async label(id: number) {
+    const row = await this.prisma.cargoShipment.findUnique({ where: { id }, select: { orderCode: true, labelFormat: true, labelData: true } })
+    if (!row?.labelData) throw new NotFoundException('Bu gönderinin barkod etiketi yok (Sürat ayarında "Barkodu ERP basar" açık değilken gönderilmiş olabilir).')
+    const name = row.orderCode.replace(/[^A-Za-z0-9-]/g, '_')
+    if (row.labelFormat === 'PDF') {
+      // Birden fazla parça varsa ilk etiket (her parça ayrı PDF gelir)
+      const first = row.labelData.split('\n')[0].replace(/\s+/g, '')
+      return { contentType: 'application/pdf', filename: `surat-${name}.pdf`, data: Buffer.from(first, 'base64') }
+    }
+    const ext = row.labelFormat === 'ZPL' ? 'zpl' : row.labelFormat === 'EPL' ? 'epl' : 'txt'
+    return { contentType: 'text/plain; charset=utf-8', filename: `surat-${name}.${ext}`, data: Buffer.from(row.labelData, 'utf8') }
+  }
 
   async cancelLocal(id: number) {
     const row = await this.prisma.cargoShipment.findUnique({ where: { id } })
@@ -306,7 +336,8 @@ export class CargoService {
             await this.prisma.cargoShipment.update({ where: { id: row.id }, data: { lastCheckedAt: new Date() } })
             continue
           }
-          const status = r.trackingNumber || (r.statusCode ?? 0) > 0 ? shipmentStatusFromCode(r.statusCode) : 'SENT'
+          // Ortak barkodda takip no baştan var → kurye okutana (hareket) kadar SENT kalır
+          const status = r.moved ? shipmentStatusFromCode(r.statusCode) : 'SENT'
           const isChange = status !== row.status || (r.trackingNumber && r.trackingNumber !== row.trackingNumber)
           await this.prisma.cargoShipment.update({
             where: { id: row.id },
@@ -321,7 +352,7 @@ export class CargoService {
           if (isChange) {
             changed++
             if (r.trackingNumber) await this.markSourceCarrier(row as any, r.trackingNumber)
-            if (s.autoStatus && owner) await this.applySourceStatus(row.sourceType as CargoSourceType, row.sourceId, status, r, owner.id)
+            if (s.autoStatus && owner && status !== 'SENT') await this.applySourceStatus(row.sourceType as CargoSourceType, row.sourceId, status, r, owner.id)
           }
         } catch (err) {
           await this.prisma.cargoShipment.update({

@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common'
-import { Request } from 'express'
+import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
+import { Request, Response } from 'express'
 import { AuthGuard } from '../auth/auth.guard'
 import { OwnerGuard } from '../auth/owner.guard'
 import { CargoService } from './cargo.service'
@@ -48,6 +48,15 @@ export class CargoController {
   @Get('shipments')
   list(@Query('status') status?: string, @Query('limit') limit?: string) {
     return this.cargo.list({ status: status || undefined, limit: limit ? Number(limit) : undefined })
+  }
+
+  /** Barkod etiketi: PDF ise PDF, ZPL/EPL ise termal yazıcı dosyası */
+  @Get('shipments/:id/label')
+  async label(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const l = await this.cargo.label(id)
+    res.setHeader('Content-Type', l.contentType)
+    res.setHeader('Content-Disposition', `inline; filename="${l.filename}"`)
+    res.send(l.data)
   }
 
   @Post('shipments/:id/cancel')

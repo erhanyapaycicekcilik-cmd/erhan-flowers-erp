@@ -2758,6 +2758,9 @@ model CargoShipment {
   lastResponse   Json?     @map("last_response")
   lastError      String?   @map("last_error")
   lastCheckedAt  DateTime? @map("last_checked_at")
+  /// Ortak barkod etiketi: PDF (base64) | ZPL | EPL
+  labelFormat    String?   @map("label_format")
+  labelData      String?   @map("label_data")
   createdById    Int?      @map("created_by_id")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")

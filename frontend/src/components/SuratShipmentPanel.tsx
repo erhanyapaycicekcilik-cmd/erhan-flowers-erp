@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
-import { SHIPMENT_STATUS } from '@/lib/cargo'
+import { SHIPMENT_STATUS, openSuratLabel } from '@/lib/cargo'
 
 type Order = {
   kind: 'web' | 'retail'
@@ -42,7 +42,7 @@ export function SuratShipmentPanel({ order, shipment, onChanged }: { order: Orde
   async function send(force = false) {
     setBusy(true); setMsg(null)
     try {
-      const r = await api<{ message: string }>('/cargo/surat/shipments', {
+      const r = await api<{ message: string; hasLabel?: boolean; shipment?: { id: number } }>('/cargo/surat/shipments', {
         method: 'POST',
         json: {
           sourceType: order.kind === 'web' ? 'WEB_ORDER' : 'RETAIL_SALE', sourceId: order.id,
@@ -50,8 +50,9 @@ export function SuratShipmentPanel({ order, shipment, onChanged }: { order: Orde
           ...(edit ? fix : {}),
         },
       })
-      setMsg({ ok: true, text: `Sürat'a iletildi: ${r.message}` })
+      setMsg({ ok: true, text: r.hasLabel ? `Barkod hazır: ${r.message}` : `Sürat'a iletildi: ${r.message}` })
       onChanged()
+      if (r.hasLabel && r.shipment?.id) openSuratLabel(r.shipment.id).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }))
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) })
     } finally { setBusy(false) }
@@ -96,7 +97,13 @@ export function SuratShipmentPanel({ order, shipment, onChanged }: { order: Orde
           {shipment.statusText && <p className="text-xs text-gray-500">{shipment.statusText}{shipment.location ? ` · ${shipment.location}` : ''}</p>}
           {shipment.receiverName && <p className="text-xs text-gray-500">Teslim alan: {shipment.receiverName}</p>}
           {shipment.lastError && <p className="text-xs text-red-600">{shipment.lastError}</p>}
-          <div className="flex gap-2 pt-1">
+          <div className="flex gap-2 pt-1 flex-wrap">
+            {shipment.labelFormat && (
+              <button onClick={() => openSuratLabel(shipment.id).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }))}
+                className="text-xs px-2 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-700">
+                🏷️ Sürat barkodunu yazdır{shipment.labelFormat !== 'PDF' ? ` (${shipment.labelFormat})` : ''}
+              </button>
+            )}
             <button disabled={busy} onClick={track} className="text-xs px-2 py-1 rounded border border-gray-200 hover:bg-gray-50 disabled:opacity-50">🔄 Durumu sorgula</button>
             {shipment.trackingNumber && order.customerPhone && (
               <a target="_blank" rel="noreferrer"
