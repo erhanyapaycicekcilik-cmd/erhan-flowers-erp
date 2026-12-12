@@ -537,7 +537,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         )}
       </div>
       <div className={`${step} mt-3`}>
-        <div className="font-semibold">C) Ortak görseller — 2., 3., 4. görsel (BC) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)apos;den sonra, DC) Kolaj + ortak görseller (A ve B&apos;den sonra, D&apos;den önce)apos;den önce)</div>
+        <div className="font-semibold">C) Ortak görseller — 2., 3., 4. görsel</div>
         <div className="my-1 text-xs text-slate-500">
           Her ilanda <b>1. görsel kendi ölçülü kapağı</b>; 2. görselden sonrası <b>herkeste aynı</b>. Aşağıdan kendi fotoğraflarını yükle, sırayla seç, &quot;Görselleri uygula&quot;ya bas.
         </div>
