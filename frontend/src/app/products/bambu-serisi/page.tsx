@@ -343,6 +343,18 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     setBusy('');
   }
 
+  async function resetImages() {
+    const n = opened.length + (includeExisting ? info?.existing.length ?? 0 : 0);
+    if (!window.confirm(`${STORE_NAME[store]}: bu serideki ${n} ilanın TÜM görselleri silinecek (kapaklar + ortak fotoğraflar). Sonra B2/B ve C ile baştan yükleyeceksin. Pazaryerine bir şey gitmez. Devam edilsin mi?`)) return;
+    setBusy('reset'); setErrors([]);
+    try {
+      const r = await api<{ cleared: number }>('/product-center/bamboo-series/images/reset', { method: 'POST', json: { store, includeExisting, days } });
+      setUpPick([]); setWithCollage(false);
+      setNote(`${r.cleared} ilanın görselleri silindi. Şimdi: B2 (kendi kapakların) → B (kalanlar) → C (ortak fotoğraflar) → D (gönder).`);
+      await loadOpened(); await loadInfo();
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
+  }
+
   // Tek ilana kendi kapağını yükle (1. görsel olur)
   async function uploadOneCover(o: OpenedItem, file: File | undefined) {
     if (!file) return;
@@ -461,7 +473,14 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
       <div className={`mb-2 rounded-md px-3 py-2 text-base font-bold text-white ${store === 'FLORA' ? 'bg-pink-600' : 'bg-emerald-700'}`}>
         Şu an çalışılan mağaza: {STORE_NAME[store]} {store === 'FLORA' ? '' : '— Flora için sayfanın en üstünden "Flora Yapay Çiçek"e bas'}
       </div>
-      <div className="mb-1 text-base font-bold">4. Uygula — sırayla basın</div>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-base font-bold">4. Uygula — sırayla basın</div>
+        {opened.length > 0 && (
+          <button type="button" className="rounded-md border border-red-600 px-3 py-1 text-sm font-semibold text-red-700 hover:bg-red-50" disabled={!!busy} onClick={() => void resetImages()}>
+            {busy === 'reset' ? 'Siliniyor…' : 'Tüm görselleri sil, baştan yükle'}
+          </button>
+        )}
+      </div>
       <div className="mb-3 text-xs text-slate-600">Önce yukarıdaki ayarlarla tablodaki fiyatları kontrol edin. Butonlar fiyat ayarlarını da kaydeder.</div>
       <div className="grid gap-3 md:grid-cols-4">
         <div className={step}>

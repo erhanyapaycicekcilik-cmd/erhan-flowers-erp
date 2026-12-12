@@ -392,7 +392,7 @@ export class BambooSeriesService {
     const rows = plan.rows.filter((r) => r.willOpen && r.plannedModelCode && (!keys || keys.has(r.key)));
     if (!rows.length) throw new BadRequestException('Açılacak eksik ilan yok.');
     // Flora: Erhan fotoğrafı ASLA kopyalanmaz — Flora şablonu varsa onun görselleri, yoksa boş (kapak adımı doldurur)
-    const templateImages = plan.summary.template?.images ?? [];
+    const templateImages = flora ? [] : plan.summary.template?.images ?? [];
     if (!templateImages.length && !flora) throw new BadRequestException('Görsel şablonu bulunamadı; önce bir şablon ilan seçin.');
 
     // İçerik kaynağı: aynı paketteki, ürün kartı olan, en çok satan seri ilanı (yoksa herhangi bir seri ilanı)
@@ -742,6 +742,43 @@ export class BambooSeriesService {
     }
     await this.writeSetting(imagesKey(store), { ...state, covers, common, backup, appliedAt: new Date().toISOString() });
     return { updated, variantIds: vs.map((v) => v.id), common };
+  }
+
+  /**
+   * Seri ilanlarının TÜM görsellerini siler (baştan yüklemek için): variant.images, product.imageUrls ve
+   * 'Trendyol Varyasyon Görselleri' medya kayıtları boşalır; kayıtlı kapaklar ve ortak liste temizlenir.
+   * Seriden açılanlar her zaman, var olan seri ilanları `includeExisting` ile. Pazaryerine göndermez.
+   */
+  async resetImages(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const store = storeOf(input);
+    const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
+    const ids = new Set(Object.values(seriesMap).map(Number).filter((n) => n > 0));
+    if (input.includeExisting) {
+      const plan = await this.preview({ days: input.days, store });
+      for (const l of plan.rows.flatMap((r) => r.listings)) ids.add(l.variantId);
+    }
+    if (!ids.size) throw new BadRequestException('Görseli silinecek ilan yok.');
+    const vs = await this.prisma.trendyolProductVariant.findMany({
+      where: { id: { in: [...ids] }, storeCode: store },
+      select: { id: true, images: true, productId: true, product: { select: { imageUrls: true } } },
+    });
+    const state = await this.imagesState(store);
+    const backup = { ...state.backup };
+    for (const v of vs) {
+      if (!backup[String(v.id)]) backup[String(v.id)] = { images: v.images, imageUrls: v.product?.imageUrls ?? null };
+      await this.prisma.$transaction([
+        this.prisma.trendyolProductVariant.update({ where: { id: v.id }, data: { images: [] as Prisma.InputJsonValue } }),
+        ...(v.productId
+          ? [
+              this.prisma.product.update({ where: { id: v.productId }, data: { imageUrls: [] as Prisma.InputJsonValue } }),
+              this.prisma.mediaFile.deleteMany({ where: { productId: v.productId, folderName: 'Trendyol Varyasyon Görselleri' } }),
+            ]
+          : []),
+      ]);
+    }
+    await this.writeSetting(imagesKey(store), { ...state, covers: {}, common: [], collage: null, collageSources: [], backup, appliedAt: null });
+    return { cleared: vs.length };
   }
 
   /** Bu seriden açılmış ilanlar (kapak / gönderim için): "paket-boy" → ilan. */
