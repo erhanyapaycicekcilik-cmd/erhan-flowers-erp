@@ -8,7 +8,7 @@ import {
   SURAT_SETTINGS_KEY,
   SuratSettings,
   buildSuratGonderi,
-  suratCreateBarcode,
+  suratCreateBarcode, parseSuratLabel,
   shipmentStatusFromCode,
   suratPhone,
   suratSendShipment,
@@ -287,6 +287,36 @@ export class CargoService {
     }
     const ext = row.labelFormat === 'ZPL' ? 'zpl' : row.labelFormat === 'EPL' ? 'epl' : 'txt'
     return { contentType: 'text/plain; charset=utf-8', filename: `surat-${name}.${ext}`, data: Buffer.from(row.labelData, 'utf8') }
+  }
+
+  /**
+   * A5 çıktısı (ERP'nin kendi çıktısı) için veri. Barkoda basılacak kod öncelik sırası:
+   * Sürat etiketindeki barkod verisi → Sürat takip no → bizim OzelKargoTakipNo (sipariş kodu).
+   */
+  async printData(ids: number[]) {
+    const list = ids.filter((n) => Number.isInteger(n) && n > 0).slice(0, 100)
+    if (!list.length) throw new BadRequestException('Gönderi seçilmedi.')
+    const rows = await this.prisma.cargoShipment.findMany({ where: { id: { in: list } }, orderBy: { id: 'asc' } })
+    const s = await this.readSettings()
+    return rows.map((r) => {
+      const g = (r.requestPayload ?? {}) as Record<string, any>
+      const label = parseSuratLabel(r.labelFormat !== 'PDF' ? r.labelData : null, r.labelFormat)
+      const barcode = label.barcode || r.trackingNumber || r.orderCode
+      return {
+        id: r.id, sourceType: r.sourceType, sourceId: r.sourceId, status: r.status,
+        orderCode: r.orderCode, trackingNumber: r.trackingNumber, createdAt: r.createdAt,
+        barcode, barcodeSource: label.barcode ? 'SURAT_LABEL' : r.trackingNumber ? 'TRACKING' : 'ORDER_CODE',
+        arrivalBranch: label.arrivalBranch ?? null, transfer: label.transfer ?? null, senderBranch: label.senderBranch ?? null,
+        receiver: {
+          name: g.KisiKurum ?? '', phone: g.TelefonCep ?? '', address: g.AliciAdresi ?? '', city: g.Il ?? '', district: g.Ilce ?? '',
+        },
+        content: g.SahisBirim ?? '',
+        cargoType: Number(g.KargoTuru) || null,
+        pieces: r.pieces ?? (Number(g.Adet) || 1), desi: r.desi, kg: r.kg,
+        sms: String(g.EkHizmetler ?? '').includes('AliciyaSms'),
+        customerCode: s.username || null,
+      }
+    })
   }
 
   async cancelLocal(id: number) {

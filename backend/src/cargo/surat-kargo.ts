@@ -291,3 +291,40 @@ export function shipmentStatusFromCode(code: number | undefined): 'IN_TRANSIT' |
   if (code != null && code >= 9 && code <= 16) return 'RETURNING'
   return 'IN_TRANSIT'
 }
+
+/**
+ * Sürat ortak barkod etiketinden (ZPL / EPL) A5 çıktısı için alanlar.
+ * Konumlar Sürat'ın sabit 9×12 şablonundan (doküman v4): barkod = Code128 verisi,
+ * varış şubesi (ZPL ^FT193,653 / EPL A193,609), son aktarma (^FT196,725 / A196,658),
+ * gönderen şube (^FT113,78 / A113,50). PDF etiketten okunamaz.
+ */
+export function parseSuratLabel(data: string | null | undefined, format: string | null | undefined): {
+  barcode?: string; arrivalBranch?: string; transfer?: string; senderBranch?: string
+} {
+  const text = String(data ?? '').replace(/\\r\\n/g, '\n')
+  if (!text) return {}
+  const out: { barcode?: string; arrivalBranch?: string; transfer?: string; senderBranch?: string } = {}
+  const clean = (v?: string) => {
+    // ^FH\ onaltılık kaçışları (Sürat CP857 kullanıyor: \99 = Ö)
+    const cp857: Record<string, string> = { '80': 'Ç', '81': 'ü', '87': 'ç', '8D': 'ı', '94': 'ö', '98': 'İ', '99': 'Ö', '9A': 'Ü', '9E': 'Ş', '9F': 'ş', 'A6': 'Ğ', 'A7': 'ğ' }
+    const s = String(v ?? '').replace(/\\([0-9A-Fa-f]{2})/g, (_m, h: string) => cp857[h.toUpperCase()] ?? '').trim()
+    return s || undefined
+  }
+  if (format === 'ZPL' || /\^XA/.test(text)) {
+    out.barcode = clean(/\^BC[^\^]*(?:\^[A-Z]{2}[^\^]*)*?\^FD([^\^]+)\^FS/.exec(text)?.[1])
+    const field = (x: number, y: number) => {
+      const re = new RegExp(`\\^FT${x},${y}\\^[^\\n]*?\\^FD([^\\^]*)\\^FS`)
+      return clean(re.exec(text)?.[1])
+    }
+    out.arrivalBranch = field(193, 653)
+    out.transfer = field(196, 725)
+    out.senderBranch = field(113, 78)
+  } else if (format === 'EPL' || /^\s*N\s*$/m.test(text)) {
+    out.barcode = clean(/^\s*B\d+,\d+,\d+,[^"\n]*"([^"]+)"/m.exec(text)?.[1])
+    const field = (x: number, y: number) => clean(new RegExp(`^\\s*A${x},${y},[^"\\n]*"([^"]*)"`, 'm').exec(text)?.[1])
+    out.arrivalBranch = field(193, 609)
+    out.transfer = field(196, 658)
+    out.senderBranch = field(113, 50)
+  }
+  return out
+}

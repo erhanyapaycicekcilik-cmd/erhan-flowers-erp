@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { AdminShell } from '@/components/AdminShell'
 import { OrdersTabs } from '@/components/OrdersTabs'
 import { api } from '@/lib/api'
-import { SHIPMENT_STATUS, openSuratLabel } from '@/lib/cargo'
+import { SHIPMENT_STATUS, openSuratA5, openSuratLabel } from '@/lib/cargo'
 
 type Settings = {
   enabled: boolean
@@ -76,6 +76,10 @@ export default function KargoPage() {
           </div>
           <div className="flex gap-2">
             <Link href="/web-siparisler" className="text-sm font-semibold px-3 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-50">Siparişlere dön</Link>
+            {rows.some((r) => r.status === 'SENT') && (
+              <button onClick={() => openSuratA5(rows.filter((r) => r.status === 'SENT').map((r) => r.id))}
+                className="text-sm font-semibold px-3 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700">🖨️ Kurye bekleyenleri A5 yazdır ({rows.filter((r) => r.status === 'SENT').length})</button>
+            )}
             <button disabled={busy} onClick={() => run(() => api('/cargo/surat/track', { method: 'POST', json: {} }))}
               className="text-sm font-semibold px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">🔄 Şimdi sorgula</button>
           </div>
@@ -194,6 +198,9 @@ export default function KargoPage() {
                     <td className="px-3 py-2 text-xs">{dt(r.createdAt)}</td>
                     <td className="px-3 py-2 text-xs">{dt(r.lastCheckedAt)}</td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
+                      {!['CANCELLED', 'ERROR'].includes(r.status) && (
+                        <button onClick={() => openSuratA5(r.id)} className="text-xs text-red-600 font-semibold hover:underline mr-2">🖨️ A5</button>
+                      )}
                       {r.labelFormat && (
                         <button onClick={() => openSuratLabel(r.id).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }))} className="text-xs text-red-600 font-semibold hover:underline mr-2">🏷️ Etiket</button>
                       )}

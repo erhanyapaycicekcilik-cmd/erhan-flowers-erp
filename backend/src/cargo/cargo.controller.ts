@@ -45,6 +45,12 @@ export class CargoController {
     return this.cargo.listForKeys(keys)
   }
 
+  /** A5 Sürat çıktısı verisi: ids=1,2,3 */
+  @Get('shipments/print')
+  print(@Query('ids') ids: string) {
+    return this.cargo.printData(String(ids ?? '').split(',').map((x) => Number(x.trim())))
+  }
+
   @Get('shipments')
   list(@Query('status') status?: string, @Query('limit') limit?: string) {
     return this.cargo.list({ status: status || undefined, limit: limit ? Number(limit) : undefined })

@@ -35,3 +35,9 @@ export async function openSuratLabel(shipmentId: number) {
   }
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
+
+/** ERP'nin kendi A5 Sürat çıktısı (Sürat kodu barkodlu) — yeni sekmede açılır, otomatik yazdırır */
+export function openSuratA5(ids: number | number[]) {
+  const list = (Array.isArray(ids) ? ids : [ids]).filter(Boolean).join(',')
+  if (list) window.open(`/kargo/cikti?ids=${list}&auto=1`, '_blank')
+}
