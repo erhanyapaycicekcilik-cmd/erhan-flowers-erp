@@ -1571,7 +1571,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
     return { pot: Number(pot), color, count: Number(count), height: Number(height) };
   }
 
-  private paravanPrompt(spec: { pot: number; color: string; count: number; height: number }, extra = '') {
+  private paravanPrompt(spec: { pot: number; color: string; count: number; height: number }, extra = '', style: 'STUDIO' | 'NATURAL' = 'STUDIO') {
     const white = spec.color === 'B';
     const rows = spec.count > 12 ? `arranged in two slightly staggered rows (${Math.ceil(spec.count / 2)} in the back row, ${Math.floor(spec.count / 2)} in the front row)` : 'in one straight row, evenly spaced';
     const potDesc = white
@@ -1582,7 +1582,10 @@ export class ProductCenterService implements OnApplicationBootstrap {
       `Show EXACTLY ${spec.count} bamboo poles (count them: ${spec.count}), standing perfectly vertical, ${rows}.`,
       `Planter: rectangular box ${spec.pot} cm long, 15 cm deep, 18 cm tall, ${potDesc}.`,
       `Bamboo height above the planter: ${spec.height} cm, so the bamboo is about ${(spec.height / spec.pot).toFixed(1)} times as tall as the planter is long. Keep real proportions.`,
-      'Straight front view, camera at mid height, the whole product fully visible with some margin, centered. Background: plain light grey/white wall and light stone floor like the reference, soft daylight, soft shadow.',
+      style === 'NATURAL'
+        ? 'Setting: a real interior like the attached installation photos (in front of a shop window, glass office partition or cafe wall), real floor, natural daylight from the window. Front view, slightly from one side, the whole product visible.'
+        : 'Straight front view, camera at mid height, the whole product fully visible with some margin, centered. Background: plain light grey/white wall and light stone floor like the reference, soft daylight, soft shadow.',
+      'It must look like a REAL photograph taken with a good camera, not a 3D render or CGI: natural colours, real texture of the bamboo poles (slightly uneven, matte, natural nodes), leaves with natural variation in angle, size and shade, some leaves overlapping, natural soft shadows. Avoid plastic shine, perfect symmetry and over-saturated colours.',
       'No text, no numbers, no dimension lines, no logos, no watermark, no people, no other objects.',
       extra,
     ].filter(Boolean).join('\n');
@@ -1597,16 +1600,22 @@ export class ProductCenterService implements OnApplicationBootstrap {
     if (variant.importSource !== 'MATRIX' || !spec) throw new BadRequestException('Sadece Kombinasyon İlan ekranında açılan paravan ilanları için.');
     const running = this.aiJobs.get(variantId);
     if (running?.status === 'RUNNING' && Date.now() - running.startedAt < 4 * 60000) return { variantId, status: 'RUNNING' };
-    const prompt = this.paravanPrompt(spec, String(b.note ?? '').slice(0, 300));
+    const style = String(b.style ?? '').toUpperCase() === 'NATURAL' ? 'NATURAL' : 'STUDIO';
+    const prompt = this.paravanPrompt(spec, String(b.note ?? '').slice(0, 300), style);
     this.aiJobs.set(variantId, { status: 'RUNNING', startedAt: Date.now(), prompt });
-    void this.runParavanAi(variantId, spec, prompt);
+    void this.runParavanAi(variantId, spec, prompt, style);
     return { variantId, status: 'RUNNING' };
   }
 
-  private async runParavanAi(variantId: number, spec: { pot: number; color: string; count: number; height: number }, prompt: string) {
+  private async runParavanAi(variantId: number, spec: { pot: number; color: string; count: number; height: number }, prompt: string, style: 'STUDIO' | 'NATURAL' = 'STUDIO') {
     try {
       const dir = path.join(process.cwd(), 'templates', 'paravan');
-      const refs = ['referans-1.jpg', 'yakin-cekim.jpg', ...(spec.color === 'B' ? ['beyaz-saksi.jpg'] : ['referans-2.jpg'])]
+      // Gerçek fotoğraflar: ürün + saksı rengi; doğal stilde mekân uygulamaları, stüdyoda tuğla duvar önü çekim (gerçek doku)
+      const colorRef = spec.color === 'B' ? 'beyaz-saksi.jpg' : 'referans-2.jpg';
+      const files = style === 'NATURAL'
+        ? ['yakin-cekim.jpg', 'dogal-mekan-vitrin.jpg', 'dogal-mekan-ofis.jpg', colorRef]
+        : ['referans-1.jpg', 'yakin-cekim.jpg', 'dogal-tugla-duvar.jpg', colorRef];
+      const refs = files
         .map((f) => ({ path: path.join(dir, f), fileType: 'image/jpeg' }))
         .filter((f) => fs.existsSync(f.path));
       if (!refs.length) throw new Error('Referans fotoğraflar sunucuda bulunamadı (templates/paravan).');
