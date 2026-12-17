@@ -305,6 +305,7 @@ function AiImages({ rows, onDone }: { rows: Row[]; onDone: () => void }) {
   const [items, setItems] = useState<Record<number, AiItem>>({});
   const [approved, setApproved] = useState<Record<number, boolean>>({});
   const [note, setNote] = useState('');
+  const [style, setStyle] = useState<'NATURAL' | 'STUDIO'>('NATURAL');
   const [queue, setQueue] = useState<number[]>([]);
   const [msg, setMsg] = useState('');
   const [configured, setConfigured] = useState(true);
@@ -335,7 +336,7 @@ function AiImages({ rows, onDone }: { rows: Row[]; onDone: () => void }) {
 
   async function start(variantId: number) {
     setItems((c) => ({ ...c, [variantId]: { variantId, status: 'RUNNING' } }));
-    try { await api('/product-center/matrix/ai-image', { method: 'POST', json: { variantId, note } }); }
+    try { await api('/product-center/matrix/ai-image', { method: 'POST', json: { variantId, note, style } }); }
     catch (e) { setItems((c) => ({ ...c, [variantId]: { variantId, status: 'ERROR', error: (e as Error).message } })); }
   }
   async function approve(variantId: number, imagePath: string) {
@@ -367,6 +368,10 @@ function AiImages({ rows, onDone }: { rows: Row[]; onDone: () => void }) {
         Gerçek ürün fotoğraflarınız örnek verilir; her ilan kendi bambu adedi, boyu, saksı boyu ve rengiyle üretilir (bir görsel ~20-60 sn). Yapay zekâ bambu sayısında yanılabilir:
         <b> onaylamadan önce sayın</b>, yanlışsa &quot;Tekrar&quot;a basın. Onaylanan görsel ilanın ana görseli olur.
       </p>
+      <div className="mt-2 flex flex-wrap gap-3 text-sm">
+        <label className="flex items-center gap-1"><input type="radio" checked={style === 'NATURAL'} onChange={() => setStyle('NATURAL')} /> Doğal mekân (vitrin / ofis camı önünde, gerçek fotoğraf gibi)</label>
+        <label className="flex items-center gap-1"><input type="radio" checked={style === 'STUDIO'} onChange={() => setStyle('STUDIO')} /> Stüdyo (düz açık zemin)</label>
+      </div>
       <input className="field mt-2 text-sm" placeholder="Ek istek (isteğe bağlı, ör. 'yapraklar daha sık olsun')" value={note} onChange={(e) => setNote(e.target.value)} />
       {msg && <div className="mt-2 rounded bg-slate-50 p-2 text-sm">{msg}</div>}
       <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
