@@ -807,6 +807,52 @@ export class BambooSeriesService {
     return { items };
   }
 
+  /**
+   * Seri ilanlarının son pazaryeri gönderim sonucu. Trendyol ürün açma asenkron: "gönderildi" cevabı onay demek
+   * değildir → batch durumu sorgulanır, reddedilenlerin nedeni gösterilir (aynı batch bir kez sorgulanır).
+   */
+  async sendStatus(body: unknown) {
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const store = storeOf(input);
+    const { items } = await this.opened(store);
+    if (!items.length) return { rows: [] };
+    const logs = await this.prisma.publishingLog.findMany({
+      where: { variantId: { in: items.map((i) => i.variantId) }, actionType: 'LIVE_SEND' },
+      orderBy: { id: 'desc' },
+      select: { variantId: true, status: true, errorMessage: true, requestPayload: true, responseBody: true, createdAt: true },
+    });
+    const latest = new Map<string, (typeof logs)[number]>();
+    for (const log of logs) {
+      const req = (log.requestPayload ?? {}) as Record<string, unknown>;
+      const res = (log.responseBody ?? {}) as Record<string, unknown>;
+      const platform = String(req.platform ?? res.platform ?? '').toUpperCase();
+      const k = `${log.variantId}|${platform}`;
+      if (platform && !latest.has(k)) latest.set(k, log);
+    }
+    const batchCache = new Map<string, Promise<{ ok: boolean; message: string; batchStatus?: string }>>();
+    const rows: Array<Record<string, unknown>> = [];
+    for (const item of items) {
+      const platforms: Array<Record<string, unknown>> = [];
+      for (const [k, log] of latest) {
+        const [vid, platform] = k.split('|');
+        if (Number(vid) !== item.variantId) continue;
+        const res = (log.responseBody ?? {}) as Record<string, unknown>;
+        const row: Record<string, unknown> = { platform, sentAt: log.createdAt, ok: log.status === 'SUCCESS', state: log.status === 'SUCCESS' ? 'SENT' : 'FAILED', message: log.errorMessage || String(res.message ?? '') };
+        const batchId = String(res.batchRequestId ?? '').split(',')[0];
+        if (platform === 'TRENDYOL' && log.status === 'SUCCESS' && batchId) {
+          if (!batchCache.has(batchId)) batchCache.set(batchId, this.integrations.checkBatchStatus('TRENDYOL', batchId, store).catch((e) => ({ ok: false, message: `Sorgulanamadı: ${(e as Error).message}` })));
+          const check = await batchCache.get(batchId)!;
+          row.ok = check.ok;
+          row.state = !check.ok ? 'REJECTED' : check.batchStatus && check.batchStatus !== 'COMPLETED' ? 'PENDING' : 'DONE';
+          row.message = check.ok ? check.message : `Trendyol reddetti: ${check.message}`;
+        }
+        platforms.push(row);
+      }
+      rows.push({ variantId: item.variantId, key: item.key, modelCode: item.modelCode, pack: item.pack, size: item.size, status: item.status, platforms });
+    }
+    return { rows };
+  }
+
   /** Var olan seri ilanlarının fiyatını önizlemedeki yeni fiyata çeker ve pazaryerlerine gönderir (indirim izinli, geri alınabilir). */
   async applyPrices(body: unknown) {
     const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;

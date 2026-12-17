@@ -60,6 +60,12 @@ export class ProductCenterController {
     return this.bambooSeries.open(body);
   }
 
+  @Post('bamboo-series/send-status')
+  @UseGuards(OwnerGuard)
+  bambooSeriesSendStatus(@Body() body: unknown) {
+    return this.bambooSeries.sendStatus(body);
+  }
+
   @Get('bamboo-series/opened')
   @UseGuards(OwnerGuard)
   bambooSeriesOpened(@Query('store') store?: string) {
