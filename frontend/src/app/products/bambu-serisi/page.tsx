@@ -238,8 +238,10 @@ async function apiRetry<T>(path: string, init: Parameters<typeof api>[1], onWait
 }
 
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
-function ApplyPanel({ store, missing, priceUpdates, manualCount, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; manualCount: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; manualKeys: string[]; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
   const [onlyManual, setOnlyManual] = useState(true);
+  const manualCount = manualKeys.length;
+  const limitToList = onlyManual && manualCount > 0;
   const platforms = SEND_PLATFORMS[store];
   const [opened, setOpened] = useState<OpenedItem[]>([]);
   const [busy, setBusy] = useState('');
@@ -272,11 +274,12 @@ function ApplyPanel({ store, missing, priceUpdates, manualCount, days, saveSetti
   useEffect(() => { void loadOpened(); void loadInfo(); }, []);
 
   async function openMissing() {
-    if (!window.confirm(`${STORE_NAME[store]}: ${missing} eksik ilan açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
+    const what = limitToList ? `Fiyat listesindeki ${manualCount} satırdan eksik olanlar` : `${missing} eksik ilan`;
+    if (!window.confirm(`${STORE_NAME[store]}: ${what} açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
     setBusy('open'); setErrors([]); setNote('Fiyat ayarları kaydediliyor ve ilanlar açılıyor…');
     try {
       await saveSettings();
-      const r = await api<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { method: 'POST', json: { days, store } });
+      const r = await api<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { method: 'POST', json: { days, store, ...(limitToList ? { keys: manualKeys } : {}) } });
       setErrors(r.errors);
       setNote(`${r.created.length} ilan açıldı${r.errors.length ? `, ${r.errors.length} hata` : ''}. Sıradaki adım: Ölçülü kapakları yap.`);
       await loadOpened();
@@ -480,7 +483,7 @@ function ApplyPanel({ store, missing, priceUpdates, manualCount, days, saveSetti
     setBusy('price'); setErrors([]); setNote('Fiyatlar güncelleniyor…');
     try {
       await saveSettings();
-      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store, onlyManual: onlyManual && manualCount > 0 } });
+      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store, onlyManual: limitToList } });
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await api<BulkStatus>('/products/bulk-price/status');
@@ -513,7 +516,10 @@ function ApplyPanel({ store, missing, priceUpdates, manualCount, days, saveSetti
         <div className={step}>
           <div className="font-semibold">A) Eksik ilanları aç</div>
           <div className="my-1 text-xs text-slate-500">{missing} eksik boy × paket. Sadece ERP&apos;de açılır.</div>
-          <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || missing === 0} onClick={() => void openMissing()}>{busy === 'open' ? 'Açılıyor…' : `${missing} ilanı aç`}</button>
+          {manualCount > 0 && (
+            <label className="mb-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> Sadece fiyat listesindeki ({manualCount} satır) eksikler</label>
+          )}
+          <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || missing === 0} onClick={() => void openMissing()}>{busy === 'open' ? 'Açılıyor…' : limitToList ? 'Listedeki eksikleri aç' : `${missing} ilanı aç`}</button>
         </div>
         <div className={step}>
           <div className="font-semibold">B) Ölçülü kapakları yap</div>
@@ -530,7 +536,7 @@ function ApplyPanel({ store, missing, priceUpdates, manualCount, days, saveSetti
           <div className="font-semibold">E) Var olanların fiyatını düzelt</div>
           <div className="my-1 text-xs text-slate-500">{priceUpdates} aktif ilan yeni fiyata çekilir ve gönderilir (geri alınabilir).</div>
           {manualCount > 0 && (
-            <label className="mb-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> Sadece elle fiyat yazılan {manualCount} satır (diğer boy/paketlere dokunma)</label>
+            <label className="mb-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> Sadece elle fiyat yazılan {manualCount} satır (A ve E adımları; diğer boy/paketlere dokunma)</label>
           )}
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || priceUpdates === 0} onClick={() => void applyPrices()}>{busy === 'price' ? (bulk ? `${bulk.done} / ${bulk.total}` : 'Başlıyor…') : `${priceUpdates} fiyatı güncelle`}</button>
         </div>
@@ -1021,7 +1027,7 @@ export default function BambooSeriesPage() {
         </div>
       )}
 
-      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} manualCount={Object.values(prices).filter((v) => Number(v) > 0).length} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
+      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} manualKeys={Object.entries(prices).filter(([, v]) => Number(v) > 0).map(([k]) => k)} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
 
       {s && (
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-5">
