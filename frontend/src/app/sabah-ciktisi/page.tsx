@@ -100,8 +100,16 @@ export default function SabahCiktisiPage() {
         api<OrderRow[]>('/integrations/web-orders?limit=200&status=CONFIRMED,PREPARING,READY').catch(() => [] as OrderRow[]),
         api<OrderRow[]>('/integrations/retail-orders?limit=200&status=PAYMENT_PENDING,CONFIRMED,PREPARING,IN_PRODUCTION,READY').catch(() => [] as OrderRow[]),
       ]);
+      // Aynı sipariş numarasından sadece biri gösterilsin (web + retail çakışması)
+      const seen = new Set<string>();
       const all = [...(erp ?? []), ...(web ?? []), ...(retail ?? [])]
-        .filter((o) => Array.isArray(o.items))
+        .filter((o) => {
+          if (!Array.isArray(o.items)) return false;
+          const key = o.saleNumber || o.platformOrderNumber || o.externalOrderId;
+          if (key && seen.has(key)) return false;
+          if (key) seen.add(key);
+          return true;
+        })
         .sort((a, b) => {
           // Önce son kargo saati yaklaşanlar, sonra eski siparişler
           const da = a.deliveryDueAt ? new Date(a.deliveryDueAt).getTime() : Infinity;
