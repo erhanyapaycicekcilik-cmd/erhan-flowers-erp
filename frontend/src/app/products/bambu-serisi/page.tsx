@@ -7,6 +7,8 @@ import { AdminShell } from '@/components/AdminShell';
 import { api, apiFileUrl } from '@/lib/api';
 import { bambooCoverBlob, drawBambooPackCover } from '@/lib/bamboo-pack-cover';
 
+type SendStatusPlatform = { platform: string; ok: boolean; state: string; message?: string };
+type SendStatusRow = { variantId: number; key: string; modelCode: string | null; pack: number; size: number; platforms: SendStatusPlatform[] };
 type Listing = {
   variantId: number;
   barcode: string;
@@ -235,6 +237,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
+  const [sendStatus, setSendStatus] = useState<SendStatusRow[] | null>(null);
   const [bulk, setBulk] = useState<BulkStatus | null>(null);
   const [info, setInfo] = useState<ImagesInfo | null>(null);
   const [pick, setPick] = useState<number[]>([]);
@@ -370,8 +373,17 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
-  async function sendAll() {
-    const ids = Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
+  async function checkSendStatus() {
+    setBusy('status'); setNote('Pazaryeri sonuçları sorgulanıyor (Trendyol onayı dahil)…');
+    try {
+      const r = await api<{ rows: SendStatusRow[] }>('/product-center/bamboo-series/send-status', { method: 'POST', json: { store } });
+      setSendStatus(r.rows);
+      setNote('');
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
+  }
+
+  async function sendAll(only?: number[]) {
+    const ids = only ?? Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
     if (!ids.length) return;
     const noCover = opened.filter((o) => !o.hasCover).length;
     if (noCover && !window.confirm(`${noCover} ilanın ölçülü kapağı yok. Yine de gönderilsin mi?`)) return;
@@ -497,6 +509,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
           <div className="font-semibold">D) Pazaryerlerine gönder</div>
           <div className="my-1 text-xs text-slate-500">Açılan {opened.length} ilan{appliedIds.length ? ' + görseli değişenler' : ''} → {platforms.join(', ')}.</div>
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void sendAll()}>{busy === 'send' ? 'Gönderiliyor…' : `${new Set([...opened.map((o) => o.variantId), ...appliedIds]).size} ilanı gönder`}</button>
+          <button type="button" className="btn mt-1 w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void checkSendStatus()}>{busy === 'status' ? 'Sorgulanıyor…' : 'Gönderim sonucunu kontrol et'}</button>
         </div>
         <div className={step}>
           <div className="font-semibold">E) Var olanların fiyatını düzelt</div>
@@ -626,6 +639,41 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         )}
       </div>
       {note && <div className="mt-3 rounded-md bg-white p-2 font-medium">{note}</div>}
+      {sendStatus && (() => {
+        const failed = (st?: SendStatusPlatform) => !st || st.state === 'FAILED' || st.state === 'REJECTED';
+        const retry = sendStatus.filter((r) => platforms.some((p) => failed(r.platforms.find((x) => x.platform === p)))).map((r) => r.variantId);
+        const label: Record<string, string> = { DONE: 'tamam', PENDING: 'Trendyol işliyor', SENT: 'gönderildi', REJECTED: 'reddedildi', FAILED: 'hata' };
+        return (
+          <div className="mt-3 rounded-md border border-line p-2">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              <b>Gönderim sonucu</b>
+              <span className="text-xs text-slate-500">&quot;tamam&quot; = Trendyol kabul etti (onay/yayın birkaç saat sürebilir). Kırmızılar gitmedi; nedeni yanında.</span>
+              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || retry.length === 0} onClick={() => void sendAll(retry)}>Sadece gitmeyenleri tekrar gönder ({retry.length})</button>
+            </div>
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full text-xs">
+                <thead><tr className="text-left text-slate-500"><th className="pr-2">İlan</th>{platforms.map((p) => <th key={p} className="pr-2">{p}</th>)}</tr></thead>
+                <tbody>
+                  {sendStatus.map((r) => (
+                    <tr key={r.variantId} className="border-t border-line align-top">
+                      <td className="pr-2 font-semibold">{r.modelCode ?? r.key}</td>
+                      {platforms.map((p) => {
+                        const st = r.platforms.find((x) => x.platform === p);
+                        return (
+                          <td key={p} className={`pr-2 ${!st ? 'text-slate-400' : failed(st) ? 'text-red-700' : st.state === 'PENDING' ? 'text-amber-700' : 'text-emerald-700'}`}>
+                            {!st ? 'gönderilmedi' : label[st.state] ?? st.state}
+                            {st && failed(st) && st.message ? <div className="max-w-xs text-[11px]">{st.message}</div> : null}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
       {errors.length > 0 && <ul className="mt-2 max-h-40 overflow-auto rounded-md bg-red-50 p-2 text-xs text-red-700">{errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}
       {opened.length > 0 && (
         <details className="mt-3" open>

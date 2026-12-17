@@ -212,7 +212,12 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     if (missing.length) return this.missing(missing);
 
     const contentId = this.text(this.record(payload).contentId);
-    const productResponse = contentId ? await this.requestContentUpdate(payload, contentId) : await this.requestProductUpsert(payload);
+    let productResponse: Response;
+    try {
+      productResponse = contentId ? await this.requestContentUpdate(payload, contentId) : await this.requestProductUpsert(payload);
+    } catch (error) {
+      return { ok: false, status: 'FAILED', message: error instanceof Error ? error.message : String(error) };
+    }
     let batchRequestId = '';
     if (!productResponse.ok) {
       const errText = await this.safeErrorText(productResponse);
@@ -850,10 +855,16 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     const item = this.productPayload(payload);
     const data = this.record(payload);
     // Marka: ürünün marka adı bu hesabın Trendyol marka listesinde aranır (Flora ürünü Erhan markasıyla gitmesin)
+    // Marka bulunamazsa Erhan markasına (defaultBrandId) DÜŞMEZ: önce hesabın kendi ilanlarındaki marka,
+    // o da yoksa gönderim durur (12.2026: Flora bambu ilanları Erhan markasıyla açılmıştı).
     if (!Number(data.brandId)) {
       const brand = this.text(data.brand);
-      const id = brand && !/^erhan flowers$/i.test(brand) ? await trendyolBrandId(this.productApiBase(), brand, this.productHeaders(supplierId)) : null;
-      if (id) item.brandId = id;
+      if (brand && !/^erhan flowers$/i.test(brand)) {
+        const id = (await trendyolBrandId(this.productApiBase(), brand, this.productHeaders(supplierId)))
+          ?? (await this.accountBrandId(supplierId));
+        if (!id) throw new Error(`"${brand}" markası bu Trendyol hesabında bulunamadı; ürün Erhan markasıyla açılmasın diye gönderilmedi. Trendyol panelinde marka adını kontrol edin.`);
+        item.brandId = id;
+      }
     }
     item.attributes = await this.attributesFor(data, item.categoryId);
     return fetch(url, {
@@ -941,6 +952,28 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     const val = String(this.runtimeCredentials[key] ?? process.env[`TRENDYOL_${key}`] ?? '').trim();
     if (!val && key === 'API_URL') return 'https://api.trendyol.com/sapigw';
     return val;
+  }
+
+  // Hesabın kendi ilanlarında en çok kullanılan (Erhan dışı) marka — mağaza markası Trendyol'da farklı yazılmış olabilir
+  private accountBrandCache: { at: number; id: number | null } | null = null;
+  private async accountBrandId(supplierId: string): Promise<number | null> {
+    if (this.accountBrandCache && Date.now() - this.accountBrandCache.at < 3600_000) return this.accountBrandCache.id;
+    let id: number | null = null;
+    try {
+      const response = await fetch(`${this.productApiBase()}/product/sellers/${supplierId}/products?approved=true&page=0&size=200`, { headers: this.productHeaders(supplierId) });
+      if (response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { content?: Array<Record<string, unknown>> };
+        const counts = new Map<number, number>();
+        for (const p of body.content ?? []) {
+          const bid = Number(p.brandId);
+          if (!bid || bid === this.defaultBrandId || /erhan/i.test(String(p.brand ?? ''))) continue;
+          counts.set(bid, (counts.get(bid) ?? 0) + 1);
+        }
+        id = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      }
+    } catch { id = null; }
+    this.accountBrandCache = { at: Date.now(), id };
+    return id;
   }
 
   private productApiBase() {
