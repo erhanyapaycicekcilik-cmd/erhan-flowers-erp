@@ -238,6 +238,7 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   const [note, setNote] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   const [sendStatus, setSendStatus] = useState<SendStatusRow[] | null>(null);
+  const [skipPlats, setSkipPlats] = useState<string[]>([]);
   const [bulk, setBulk] = useState<BulkStatus | null>(null);
   const [info, setInfo] = useState<ImagesInfo | null>(null);
   const [pick, setPick] = useState<number[]>([]);
@@ -382,30 +383,35 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
-  async function sendAll(only?: number[]) {
+  // only: sadece bu ilanlar; perItem: ilan başına sadece bu platformlar (tekrar gönderimde gidenlere tekrar gitmesin)
+  async function sendAll(only?: number[], perItem?: Record<number, string[]>) {
     const ids = only ?? Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
     if (!ids.length) return;
-    const noCover = opened.filter((o) => !o.hasCover).length;
+    const noCover = opened.filter((o) => ids.includes(o.variantId) && !o.hasCover).length;
     if (noCover && !window.confirm(`${noCover} ilanın ölçülü kapağı yok. Yine de gönderilsin mi?`)) return;
-    if (!noCover && !window.confirm(`${ids.length} ilan${appliedIds.length ? ` (görseli değişen var olan ilanlar dahil)` : ''} ${STORE_NAME[store]} hesaplarına (${platforms.join(', ')}) gönderilecek. Devam edilsin mi?`)) return;
+    const platSummary = perItem ? 'sadece gitmediği platformlar' : platforms.join(', ');
+    if (!noCover && !window.confirm(`${ids.length} ilan ${STORE_NAME[store]} hesaplarına (${platSummary}) gönderilecek. Devam edilsin mi?`)) return;
     setBusy('send'); setErrors([]);
     const all: SendResult[] = [];
-    const STEP = 2;
-    for (let i = 0; i < ids.length; i += STEP) {
-      const part = ids.slice(i, i + STEP);
-      setNote(`Gönderiliyor… ${Math.min(i + STEP, ids.length)} / ${ids.length}`);
+    // Tek tek gönderilir: 2'şerli istek 4 platformla Cloudflare'in 100 sn sınırını aşıp yarıda kalabiliyordu
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      const plats = perItem?.[id] ?? platforms;
+      if (!plats.length) continue;
+      setNote(`Gönderiliyor… ${i + 1} / ${ids.length}`);
       let results: SendResult[] | null = null;
       for (let attempt = 0; attempt < 2 && !results; attempt += 1) {
-        try { results = (await apiRetry<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms } }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`))).results; }
-        catch (e) { if (attempt === 1) results = part.flatMap((id) => platforms.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` }))); }
+        try { results = (await apiRetry<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: [id], platforms: plats } }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`))).results; }
+        catch (e) { if (attempt === 1) results = plats.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` })); }
       }
       all.push(...results!);
     }
     const bad = all.filter((r) => !r.ok);
     const code = new Map<number, string>([...(info?.existing ?? []).map((x) => [x.variantId, x.modelCode ?? `${x.pack}-${x.size}`] as [number, string]), ...opened.map((o) => [o.variantId, o.modelCode ?? o.key] as [number, string])]);
     setErrors(bad.map((r) => `${code.get(r.id) ?? r.id} · ${r.platform}: ${r.errorMessage ?? 'hata'}`));
-    setNote(`Gönderim bitti: ${all.length - bad.length} başarılı, ${bad.length} hatalı. Trendyol/HB onayı birkaç dakika sürebilir.`);
     setBusy('');
+    if (sendStatus) await checkSendStatus();
+    setNote(`Gönderim bitti: ${all.length - bad.length} başarılı, ${bad.length} hatalı. Trendyol/HB onayı birkaç dakika sürebilir; sonucu "Gönderim sonucunu kontrol et" ile görün.`);
   }
 
   async function makeCollage(fromUploads = false) {
@@ -641,14 +647,26 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
       {note && <div className="mt-3 rounded-md bg-white p-2 font-medium">{note}</div>}
       {sendStatus && (() => {
         const failed = (st?: SendStatusPlatform) => !st || st.state === 'FAILED' || st.state === 'REJECTED';
-        const retry = sendStatus.filter((r) => platforms.some((p) => failed(r.platforms.find((x) => x.platform === p)))).map((r) => r.variantId);
+        const usePlats = platforms.filter((p) => !skipPlats.includes(p));
+        const perItem: Record<number, string[]> = {};
+        for (const r of sendStatus) {
+          const miss = usePlats.filter((p) => failed(r.platforms.find((x) => x.platform === p)));
+          if (miss.length) perItem[r.variantId] = miss;
+        }
+        const retry = Object.keys(perItem).map(Number);
         const label: Record<string, string> = { DONE: 'tamam', PENDING: 'Trendyol işliyor', SENT: 'gönderildi', REJECTED: 'reddedildi', FAILED: 'hata' };
         return (
           <div className="mt-3 rounded-md border border-line p-2">
             <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
               <b>Gönderim sonucu</b>
               <span className="text-xs text-slate-500">&quot;tamam&quot; = Trendyol kabul etti (onay/yayın birkaç saat sürebilir). Kırmızılar gitmedi; nedeni yanında.</span>
-              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || retry.length === 0} onClick={() => void sendAll(retry)}>Sadece gitmeyenleri tekrar gönder ({retry.length})</button>
+              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || retry.length === 0} onClick={() => void sendAll(retry, perItem)}>Sadece gitmeyenleri tekrar gönder ({retry.length})</button>
+              <span className="text-xs">Dahil:</span>
+              {platforms.map((p) => (
+                <label key={p} className="flex items-center gap-1 text-xs">
+                  <input type="checkbox" checked={!skipPlats.includes(p)} onChange={(e) => setSkipPlats((x) => (e.target.checked ? x.filter((y) => y !== p) : [...x, p]))} />{p}
+                </label>
+              ))}
             </div>
             <div className="max-h-96 overflow-auto">
               <table className="w-full text-xs">
