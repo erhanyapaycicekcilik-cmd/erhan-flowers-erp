@@ -1575,10 +1575,11 @@ export class ProductCenterService implements OnApplicationBootstrap {
     const white = spec.color === 'B';
     const rows = spec.count > 12 ? `arranged in two slightly staggered rows (${Math.ceil(spec.count / 2)} in the back row, ${Math.floor(spec.count / 2)} in the front row)` : 'in one straight row, evenly spaced';
     const potDesc = white
-      ? 'matte WHITE with very fine light-grey speckles (same box shape as the reference, but white)'
+      ? 'smooth matte WHITE box with small white decorative pebbles on top, exactly like the real white-planter photos attached'
       : 'matte black / anthracite with fine white speckles (granite look), exactly like the planter in the reference photos';
     return [
       'Photorealistic e-commerce product photo. Use the attached photos as the exact reference of the product: an artificial bamboo privacy screen (paravan) made of straight natural yellow-green bamboo poles with light brown nodes, with dark green artificial bamboo leaves on short twigs along the poles, standing in a long rectangular planter filled with white sand.',
+      'The attached photos with the WHITE rectangular planter and white pebbles are real photos of our finished product: copy that real look (natural light-tan / yellowish bamboo poles with brown spots and nodes, leaf density, leaves on thin wire twigs, how the poles stand in the planter). Only the pole count, pole height, planter length and planter colour change as written below.',
       `Show EXACTLY ${spec.count} bamboo poles (count them: ${spec.count}), standing perfectly vertical, ${rows}.`,
       `Planter: rectangular box ${spec.pot} cm long, 15 cm deep, 18 cm tall, ${potDesc}.`,
       `Bamboo height above the planter: ${spec.height} cm, so the bamboo is about ${(spec.height / spec.pot).toFixed(1)} times as tall as the planter is long. Keep real proportions.`,
@@ -1611,10 +1612,15 @@ export class ProductCenterService implements OnApplicationBootstrap {
     try {
       const dir = path.join(process.cwd(), 'templates', 'paravan');
       // Gerçek fotoğraflar: ürün + saksı rengi; doğal stilde mekân uygulamaları, stüdyoda tuğla duvar önü çekim (gerçek doku)
-      const colorRef = spec.color === 'B' ? 'beyaz-saksi.jpg' : 'referans-2.jpg';
+      // gercek-beyaz-saksi-*: bitmiş ürünün gerçek fotoğrafları (beyaz saksı + çakıl), gercek-yakin-cekim: gerçek bambu dokusu
+      const white = spec.color === 'B';
       const files = style === 'NATURAL'
-        ? ['yakin-cekim.jpg', 'dogal-mekan-vitrin.jpg', 'dogal-mekan-ofis.jpg', colorRef]
-        : ['referans-1.jpg', 'yakin-cekim.jpg', 'dogal-tugla-duvar.jpg', colorRef];
+        ? white
+          ? ['gercek-beyaz-saksi-1.jpg', 'gercek-beyaz-saksi-2.jpg', 'gercek-yakin-cekim.jpg', 'dogal-mekan-vitrin.jpg']
+          : ['gercek-beyaz-saksi-1.jpg', 'referans-2.jpg', 'gercek-yakin-cekim.jpg', 'dogal-mekan-vitrin.jpg']
+        : white
+          ? ['gercek-beyaz-saksi-1.jpg', 'gercek-beyaz-saksi-2.jpg', 'gercek-yakin-cekim.jpg', 'beyaz-saksi.jpg']
+          : ['referans-1.jpg', 'referans-2.jpg', 'gercek-beyaz-saksi-1.jpg', 'gercek-yakin-cekim.jpg'];
       const refs = files
         .map((f) => ({ path: path.join(dir, f), fileType: 'image/jpeg' }))
         .filter((f) => fs.existsSync(f.path));
