@@ -13,7 +13,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductionCostsService } from '../production-costs/production-costs.service';
 import { IntegrationCenterService } from '../integrations/services/integration-center.service';
 import { TrendyolAdapter } from '../integrations/adapters/trendyol.adapter';
+import { GeminiImageService } from '../image-processing/gemini-image.service';
+import { OpenAiImageService } from '../image-processing/openai-image.service';
 import { resolveGeminiModel } from '../common/gemini-model';
+import { isPotlessName, potlessName, priceFromRecipe } from '../common/potless';
 import { FLORA_SITE_CATEGORY, FLORA_SITE_SUBCATEGORY, STORE_DEFAULT_BRAND, normalizeStoreCode, storeFilter, withFloraPrefix } from '../common/store';
 
 type EntryPayload = {
@@ -60,12 +63,64 @@ type QuickEntryPayload = {
   marketPrice?: unknown;
 };
 
+/** Bambu gövdesi başına yaprak adedi: 100 cm = 12, her 20 cm +2 (120 = 14, 140 = 16 …) */
+export function defaultLeavesPerBamboo(height: number) {
+  return Math.max(0, 12 + 2 * Math.round((height - 100) / 20));
+}
+
 @Injectable()
 export class ProductCenterService implements OnApplicationBootstrap {
   private readonly storeLogger = new Logger('ProductCenterStore');
 
   onApplicationBootstrap() {
     void this.assignFloraSiteTrees();
+    void this.assignMatrixSiteCategory();
+  }
+
+  // Kombinasyon İlan (MATRIX) ürünleri ERP ürün kartına site kategorisi yazılmadan açılıyordu → sitede
+  // kategori sayfalarında görünmüyordu. Boş olan karta ilanın kategorisi, o da boşsa paravan/seperatör
+  // adında "Bambular > Bambu Seperatör" yazılır (elle verilmiş kategoriye dokunmaz).
+  async assignMatrixSiteCategory() {
+    try {
+      const fromVariant = await this.prisma.$executeRaw`
+        UPDATE products p SET catalog_category = v.catalog_category, catalog_sub_category = COALESCE(p.catalog_sub_category, v.catalog_sub_category), updated_at = NOW()
+        FROM trendyol_product_variants v
+        WHERE v.product_id = p.id AND v.import_source = 'MATRIX'
+          AND COALESCE(p.catalog_category, '') = '' AND COALESCE(v.catalog_category, '') <> ''
+      `;
+      const products = await this.prisma.$executeRaw`
+        UPDATE products p SET catalog_category = 'Bambu', updated_at = NOW()
+        WHERE COALESCE(p.catalog_category, '') = '' AND p.store_code = 'ERHAN'
+          AND p.product_name ~* '(seperat|separat|paravan)' AND p.product_name ~* 'bambu'
+          AND EXISTS (SELECT 1 FROM trendyol_product_variants v WHERE v.product_id = p.id AND v.import_source = 'MATRIX')
+      `;
+      const variants = await this.prisma.$executeRaw`
+        UPDATE trendyol_product_variants v SET catalog_category = p.catalog_category, catalog_sub_category = COALESCE(v.catalog_sub_category, p.catalog_sub_category), updated_at = NOW()
+        FROM products p
+        WHERE v.product_id = p.id AND v.import_source = 'MATRIX'
+          AND COALESCE(v.catalog_category, '') = '' AND COALESCE(p.catalog_category, '') <> ''
+      `;
+      // Tek seferlik (12.2026): Trendyol'da satışta olduğu halde ERP ürün kartı pasif kalan kombinasyon
+      // seperatörleri (beyaz saksılı YC-1149-…) sitede görünmüyordu → kartı tekrar aktif yap.
+      let reactivated = 0;
+      const flag = await this.prisma.appSetting.findUnique({ where: { key: 'matrix_site_reactivate_v1' } });
+      if (!flag) {
+        reactivated = await this.prisma.$executeRaw`
+          UPDATE products p SET status = 'ACTIVE', updated_at = NOW()
+          FROM trendyol_product_variants v
+          WHERE v.product_id = p.id AND v.import_source = 'MATRIX' AND v.status = 'ACTIVE'
+            AND p.status <> 'ACTIVE' AND p.store_code = 'ERHAN'
+            AND p.product_name ~* '(seperat|separat|paravan)'
+        `;
+        await this.prisma.appSetting.create({ data: { key: 'matrix_site_reactivate_v1', value: JSON.stringify({ at: new Date().toISOString(), reactivated }) } });
+      }
+      if (fromVariant || products || variants || reactivated) {
+        this.storeLogger.log(`Kombinasyon ilanları site: ${fromVariant + products} ürüne kategori, ${variants} varyant, ${reactivated} kart tekrar aktif`);
+        void revalidateSite();
+      }
+    } catch (error) {
+      this.storeLogger.warn(`Kombinasyon site kategorisi atanamadı: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   // Flora'nın saksısız ağaçları erhanflowers.com'da "Ağaçlar → Saksısız Ağaçlar" kategorisinde satılır.
@@ -96,6 +151,8 @@ export class ProductCenterService implements OnApplicationBootstrap {
     private readonly productionCosts: ProductionCostsService,
     private readonly integrationCenter: IntegrationCenterService,
     private readonly config: ConfigService,
+    private readonly geminiImage: GeminiImageService,
+    private readonly openAiImage: OpenAiImageService,
   ) {}
 
   async listEntries(search?: string, store?: string) {
@@ -1005,6 +1062,674 @@ export class ProductCenterService implements OnApplicationBootstrap {
     };
   }
 
+  // ─── Erhan çok satanlarının Flora'da SAKSISIZ kopyası ───
+  // Her kaynak ürün için bağımsız yeni Flora ürünü: kendi FL- model kodu + Flora barkodu, ad "… Saksısız",
+  // reçete = kaynak reçetesi − saksı kalemleri (POT grubu ve saksı satırları), fiyat saksısız reçeteden.
+  // Fotoğraf KOPYALANMAZ (Erhan fotoğraflarında saksı var): ürün fotoğrafsız açılır, saksısız çekim Flora
+  // Ürün Merkezi'nden eklenir. Reçete TASLAK kalır; fotoğraf eklenip kontrol edilince onaylanır.
+  // Kaynak → kopya eşlemesi app_settings.flora_potless_map (aynı ürün iki kez kopyalanmaz).
+  async floraPotlessPreview(query: { days?: unknown; limit?: unknown; variantIds?: unknown }) {
+    const days = Math.min(365, Math.max(7, Math.trunc(Number(query.days) || 90)));
+    const limit = Math.min(200, Math.max(1, Math.trunc(Number(query.limit) || 60)));
+    const explicitIds = String(query.variantIds ?? '').split(',').map(Number).filter((n) => Number.isFinite(n) && n > 0);
+
+    const sold = await this.prisma.$queryRaw<Array<{ key: string; quantity: number; orders: number }>>`
+      SELECT COALESCE(NULLIF(i.barcode, ''), i.sku) AS key, SUM(i.quantity)::float AS quantity, COUNT(DISTINCT o.id)::int AS orders
+      FROM marketplace_order_items i
+      JOIN marketplace_orders o ON o.id = i.order_id
+      WHERE COALESCE(o.order_date, o.created_at) >= NOW() - make_interval(days => ${days}::int)
+        AND o.status !~* '(cancel|iptal|return|iade|undeliver)'
+        AND o.external_order_id NOT LIKE 'FLORA\_%'
+        AND COALESCE(NULLIF(i.barcode, ''), i.sku) IS NOT NULL
+      GROUP BY 1
+      ORDER BY 2 DESC
+      LIMIT 600
+    `;
+    const soldByKey = new Map(sold.map((r) => [r.key, r]));
+    const keys = sold.map((r) => r.key);
+
+    const map = await this.floraPotlessMap();
+    // Kopyası açılmış kaynaklar satış listesinden düşse de ekranda kalsın (fotoğraf ekleme / gönderme için)
+    const copiedSourceIds = Object.keys(map).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    const variants = await this.prisma.trendyolProductVariant.findMany({
+      where: explicitIds.length
+        ? { id: { in: explicitIds } }
+        : { storeCode: 'ERHAN', OR: [{ barcode: { in: keys } }, { currentModelCode: { in: keys } }, { supplierStockCode: { in: keys } }, { id: { in: copiedSourceIds } }] },
+      include: { productCostDraft: { include: { items: true, pots: true } }, product: { select: { categoryId: true } } },
+    });
+
+    const existingIds = Object.values(map).map(Number);
+    const existing = existingIds.length
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: existingIds } }, select: { id: true, currentModelCode: true, productName: true, status: true, barcode: true, images: true, stockQuantity: true, trendyolSalePrice: true } })
+      : [];
+    const existingById = new Map(existing.map((v) => [v.id, v]));
+
+    const rows = [];
+    for (const v of variants) {
+      const sale = [v.barcode, v.currentModelCode, v.supplierStockCode].map((k) => (k ? soldByKey.get(k) : undefined)).find(Boolean);
+      const draft = v.productCostDraft;
+      const items = draft?.items ?? [];
+      const keptItems = items.filter((it) => it.group !== 'POT');
+      const potRows = [...items.filter((it) => it.group === 'POT'), ...(draft?.pots ?? [])];
+      const hasTrunk = items.some((it) => it.group === 'LEAF_TRUNK' && it.isActive !== false);
+      const fullCost = draft ? await this.productionCosts.costOf([...items, ...(draft.pots ?? [])]) : 0;
+      const potlessCost = draft ? await this.productionCosts.costOf(keptItems) : 0;
+      const price = priceFromRecipe({
+        cost: potlessCost,
+        profitMarginPercent: Number(draft?.profitMarginPercent ?? 45),
+        vatPercent: Number(draft?.vatPercent ?? 20),
+        shippingCost: Number(draft?.shippingCost ?? 0),
+      });
+      const copyId = map[String(v.id)];
+      const copy = copyId ? existingById.get(Number(copyId)) : undefined;
+      const warnings: string[] = [];
+      if (v.storeCode !== 'ERHAN') warnings.push('Erhan ürünü değil');
+      if (isPotlessName(v.productName)) warnings.push('Zaten saksısız ürün');
+      if (!draft || items.length === 0) warnings.push('Reçete yok — fiyat hesaplanamaz');
+      else if (!hasTrunk) warnings.push('Reçetede gövde/yaprak kalemi yok (saksı ürünü olabilir)');
+      if (draft && potRows.length === 0) warnings.push('Reçetede saksı kalemi yok');
+      if (v.status !== 'ACTIVE') warnings.push('Erhan\'da pasif');
+      rows.push({
+        sourceVariantId: v.id,
+        sourceName: v.productName,
+        sourceModelCode: v.currentModelCode ?? v.proposedModelCode,
+        sourceBarcode: v.barcode,
+        sourceStatus: v.status,
+        sourceStock: v.stockQuantity,
+        sourceImage: Array.isArray(v.images) ? String((v.images as unknown[])[0] ?? '') || null : null,
+        soldQuantity: sale ? Number(sale.quantity) : 0,
+        orderCount: sale ? Number(sale.orders) : 0,
+        erhanPrice: Number(v.trendyolSalePrice ?? 0),
+        fullCost,
+        potCost: this.roundMoney(fullCost - potlessCost),
+        potlessCost,
+        potItems: potRows.map((p) => p.name),
+        newName: potlessName(v.productName),
+        floraPrice: price.marketplace,
+        floraSitePrice: price.site,
+        floraShopPrice: price.shop,
+        ready: warnings.length === 0 || (warnings.length === 1 && warnings[0] === 'Reçetede saksı kalemi yok'),
+        warnings,
+        existingCopy: copy ? { variantId: copy.id, modelCode: copy.currentModelCode, barcode: copy.barcode, productName: copy.productName, status: copy.status, images: this.stringArray(copy.images), stockQuantity: copy.stockQuantity, price: Number(copy.trendyolSalePrice ?? 0) } : null,
+      });
+    }
+    rows.sort((a, b) => b.soldQuantity - a.soldQuantity);
+    if (explicitIds.length) return { days, items: rows };
+    const top = rows.filter((r) => r.soldQuantity > 0).slice(0, limit);
+    const topIds = new Set(top.map((r) => r.sourceVariantId));
+    const copied = rows.filter((r) => r.existingCopy && !topIds.has(r.sourceVariantId));
+    // Açılmış kopyalar üstte (fotoğraf/gönderim bekleyenler kolay bulunsun)
+    const items = [...top, ...copied].sort((a, b) => Number(Boolean(b.existingCopy)) - Number(Boolean(a.existingCopy)) || b.soldQuantity - a.soldQuantity);
+    return { days, items };
+  }
+
+  async floraPotlessCreate(body: { items?: Array<{ sourceVariantId?: unknown; name?: unknown; price?: unknown }> }) {
+    const items = Array.isArray(body?.items) ? body.items : [];
+    if (!items.length) throw new BadRequestException('Kopyalanacak ürün seçilmedi.');
+    if (items.length > 100) throw new BadRequestException('Tek seferde en fazla 100 ürün.');
+    const results: Array<Record<string, unknown>> = [];
+    for (const item of items) {
+      const sourceVariantId = Math.trunc(Number(item.sourceVariantId));
+      try {
+        results.push({ sourceVariantId, ok: true, ...(await this.createFloraPotlessCopy(sourceVariantId, this.text(item.name), Number(item.price) || 0)) });
+      } catch (error) {
+        results.push({ sourceVariantId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    await this.assignFloraSiteTrees();
+    return { ok: results.every((r) => r.ok), created: results.filter((r) => r.ok && !r.skipped).length, results };
+  }
+
+  private async createFloraPotlessCopy(sourceVariantId: number, nameInput: string | null, priceInput: number) {
+    const map = await this.floraPotlessMap();
+    const existingId = Number(map[String(sourceVariantId)] || 0);
+    if (existingId) {
+      const existing = await this.prisma.trendyolProductVariant.findUnique({ where: { id: existingId }, select: { id: true, currentModelCode: true } });
+      if (existing) return { skipped: true, variantId: existing.id, modelCode: existing.currentModelCode, message: 'Bu ürünün saksısız Flora kopyası zaten var.' };
+    }
+    const source = await this.prisma.trendyolProductVariant.findUnique({
+      where: { id: sourceVariantId },
+      include: { productCostDraft: { include: { items: true, pots: true } }, product: true },
+    });
+    if (!source) throw new NotFoundException('Kaynak ürün bulunamadı.');
+    if (normalizeStoreCode(source.storeCode) !== 'ERHAN') throw new BadRequestException('Kaynak Erhan Flowers ürünü olmalı.');
+    const draft = source.productCostDraft;
+    if (!draft || draft.items.length === 0) throw new BadRequestException('Kaynak ürünün reçetesi yok; saksısız fiyat hesaplanamaz.');
+
+    const keptItems = draft.items.filter((it) => it.group !== 'POT');
+    const cost = await this.productionCosts.costOf(keptItems);
+    const price = priceFromRecipe({ cost, profitMarginPercent: Number(draft.profitMarginPercent), vatPercent: Number(draft.vatPercent), shippingCost: Number(draft.shippingCost) });
+    const marketPrice = priceInput > 0 ? Math.round(priceInput) : price.marketplace;
+    if (!(marketPrice > 0)) throw new BadRequestException('Saksısız fiyat 0 çıktı; reçeteyi kontrol edin.');
+    const productName = (nameInput || potlessName(source.productName)).slice(0, 200);
+    const categoryId = source.product?.categoryId
+      ?? (await this.prisma.category.findFirst({ where: { name: { equals: source.trendyolCategoryName ?? '', mode: 'insensitive' } }, select: { id: true } }))?.id
+      ?? (await this.prisma.category.findFirst({ orderBy: { id: 'asc' }, select: { id: true } }))?.id;
+    if (!categoryId) throw new BadRequestException('Kategori bulunamadı.');
+    const baseDescription = source.productDescription ?? source.product?.description ?? '';
+    const description = `${baseDescription ? `${baseDescription}\n\n` : ''}Ürün saksısız gönderilir; saksı dahil değildir. Kendi saksınıza veya vazonuza yerleştirebilirsiniz.`;
+    const sizeVariant = source.productColor || source.detectedSize || 'Saksısız';
+    // Aynı depo: başlangıç stoğu Erhan ürününün stoğu (saksısız hali en az o kadar yapılabilir)
+    const initialStock = Math.max(0, Number(source.stockQuantity) || 0);
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
+      const modelCode = await this.nextFloraModelCode(tx);
+      const stockCode = await this.nextStockCode(tx, modelCode, sizeVariant);
+      const barcode = await this.nextEan13Barcode(tx, 'FLORA');
+      const brand = STORE_DEFAULT_BRAND.FLORA;
+      const product = await tx.product.create({
+        data: {
+          productName, modelCode, barcode, categoryId,
+          stockQuantity: initialStock, criticalStockLevel: 0,
+          costPrice: cost, desi: Number(draft.desi) || 1, shippingCost: Number(draft.shippingCost) || 0,
+          shopPrice: price.shop, sitePrice: price.site, marketPrice, listPrice: marketPrice,
+          imageUrls: [], brand, storeCode: 'FLORA', description,
+          vatRate: Number(draft.vatPercent) || 20, origin: 'Turkiye', colorVariant: sizeVariant,
+          warrantyMonths: 0, warrantyType: 'Uretici', status: 'ACTIVE',
+        },
+      });
+      const variant = await tx.trendyolProductVariant.create({
+        data: {
+          productId: product.id, barcode, productName,
+          currentModelCode: modelCode, proposedModelCode: modelCode, supplierStockCode: stockCode,
+          brand, storeCode: 'FLORA',
+          trendyolCategoryName: source.trendyolCategoryName, productColor: sizeVariant, detectedSize: source.detectedSize,
+          stockQuantity: initialStock, images: [], productDescription: description,
+          trendyolSalePrice: new Prisma.Decimal(marketPrice), n11SalePrice: new Prisma.Decimal(marketPrice), hepsiburadaSalePrice: new Prisma.Decimal(marketPrice),
+          commissionPercent: source.commissionPercent ?? new Prisma.Decimal(20),
+          status: 'ACTIVE',
+        },
+      });
+      return { productId: product.id, variantId: variant.id, modelCode, barcode };
+    });
+
+    // Reçete: kaynak − saksı kalemleri (TASLAK; fotoğraf eklenip kontrol edilince onaylanır)
+    await this.productionCosts.saveVariantCostDraft(created.variantId, {
+      salePrice: marketPrice,
+      marketplaceSalePrice: marketPrice,
+      profitMarginPercent: Number(draft.profitMarginPercent),
+      commissionPercent: Number(source.commissionPercent ?? draft.commissionPercent),
+      vatPercent: Number(draft.vatPercent),
+      shippingCost: Number(draft.shippingCost),
+      desi: Number(draft.desi),
+      marketplaceMarkupPercent: Number(draft.marketplaceMarkupPercent),
+      campaignBufferPercent: Number(draft.campaignBufferPercent),
+      items: keptItems.map((it) => ({
+        name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source,
+        stockCardId: it.stockCardId, manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive,
+        isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey, defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+      })),
+      pots: [],
+    }, false, 'OWNER');
+
+    await this.saveFloraPotlessMap({ ...(await this.floraPotlessMap()), [String(sourceVariantId)]: created.variantId });
+    this.storeLogger.log(`Flora saksısız kopya: ${source.currentModelCode} → ${created.modelCode} (${productName}, ${marketPrice} TL)`);
+    return { ...created, productName, price: marketPrice, cost };
+  }
+
+  // ─── Kombinasyon (matris) ilanları: bambu paravan vb. ───
+  // Saksı boyu × bambu adedi × saksı rengi × bambu boyu → her biri ayrı ürün / ayrı ilan (ayrı barkod + model kodu),
+  // aynı görsel/açıklama/kategori (şablon üründen). Reçete otomatik: bambu kartı × adet + saksı kartı (boy+renk) + şablonun
+  // sarf/işçilik/paketleme kalemleri. Fiyat reçeteden (priceFromRecipe). Stok = kartlardan yapılabilecek adet.
+  private matrixInput(body: unknown) {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const sourceCode = this.requiredText(b.sourceCode, 'Şablon ürünün model kodu / barkodu zorunludur.');
+    const baseName = String(b.baseName ?? '').trim() || 'Yapay Bambu Paravan Seperatör';
+    const nums = (v: unknown) => (Array.isArray(v) ? v : String(v ?? '').split(/[\s,;]+/)).map((x) => Math.trunc(Number(x))).filter((x) => Number.isFinite(x) && x > 0);
+    const pots = (Array.isArray(b.pots) ? b.pots : []).map((p: any) => ({ length: Math.trunc(Number(p?.length)), counts: nums(p?.counts) })).filter((p: any) => p.length > 0 && p.counts.length);
+    const colors = (Array.isArray(b.colors) ? b.colors : []).map((c: any) => ({
+      name: String(c?.name ?? '').trim(),
+      code: String(c?.code ?? c?.name ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'X',
+      potCards: Object.fromEntries(Object.entries((c?.potCards ?? {}) as Record<string, unknown>).map(([k, v]) => [String(Math.trunc(Number(k))), Math.trunc(Number(v)) || 0])),
+    })).filter((c: any) => c.name);
+    const heights = nums(b.heights);
+    const bambooCards = Object.fromEntries(Object.entries((b.bambooCards ?? {}) as Record<string, unknown>).map(([k, v]) => [String(Math.trunc(Number(k))), Math.trunc(Number(v)) || 0]));
+    // Yaprak: her bambu gövdesine boya göre yaprak adedi (varsayılan 100 cm = 12, her 20 cm +2), tek yaprak stok kartı
+    const leafCardId = Math.trunc(Number(b.leafCardId)) || 0;
+    const leavesIn = (b.leaves && typeof b.leaves === 'object' ? b.leaves : {}) as Record<string, unknown>;
+    const leaves = Object.fromEntries(heights.map((h) => {
+      const v = Math.trunc(Number(leavesIn[String(h)]));
+      return [String(h), Number.isFinite(v) && v >= 0 && String(leavesIn[String(h)] ?? '') !== '' ? v : defaultLeavesPerBamboo(h)];
+    })) as Record<string, number>;
+    const prices = (b.prices && typeof b.prices === 'object' ? b.prices : {}) as Record<string, unknown>;
+    const only = Array.isArray(b.keys) ? new Set((b.keys as unknown[]).map(String)) : null;
+    const categoryId = Math.trunc(Number(b.categoryId)) || null;
+    // Sabit maliyet listesi: saksı boyu → TL, bambu boyu → TL (adet başı), ilan başı genel gider. Stok kartı fiyatından bağımsız.
+    const money = (v: unknown) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null; };
+    const costMap = (v: unknown) => Object.fromEntries(Object.entries((v && typeof v === 'object' ? v : {}) as Record<string, unknown>)
+      .map(([k, x]) => [String(Math.trunc(Number(k))), money(x)]).filter(([, x]) => x !== null)) as Record<string, number>;
+    const fixed = b.fixed && typeof b.fixed === 'object' && (b.fixed as any).enabled !== false
+      ? {
+        potCosts: costMap((b.fixed as any).potCosts),
+        bambooCosts: costMap((b.fixed as any).bambooCosts),
+        overhead: money((b.fixed as any).overhead) ?? 0,
+        leafCost: money((b.fixed as any).leafCost),
+        defaultStock: Math.max(0, Math.trunc(Number((b.fixed as any).defaultStock) || 0)),
+      }
+      : null;
+    if (!pots.length || !colors.length || !heights.length) throw new BadRequestException('Saksı boyu/adet, renk ve bambu boyu girilmelidir.');
+    const total = pots.reduce((n: number, p: any) => n + p.counts.length, 0) * colors.length * heights.length;
+    if (total > 400) throw new BadRequestException(`Çok fazla kombinasyon (${total}); en fazla 400.`);
+    return { sourceCode, baseName, pots, colors, heights, bambooCards, leafCardId, leaves, prices, only, categoryId, fixed };
+  }
+
+  async matrixPlan(body: unknown) {
+    const input = this.matrixInput(body);
+    const source = await this.findSizeSeriesSource(input.sourceCode);
+    if (!source) throw new NotFoundException(`"${input.sourceCode}" ile eşleşen şablon ürün bulunamadı.`);
+    const store = normalizeStoreCode((source as any).storeCode);
+    const draft = source.productCostDraft;
+    const extras = (draft?.items ?? []).filter((it) => it.group !== 'POT' && it.group !== 'LEAF_TRUNK');
+    const extrasCost = extras.length ? await this.productionCosts.costOf(extras) : 0;
+    const prefix = String(source.currentModelCode || source.proposedModelCode || source.product?.modelCode || input.sourceCode).trim().toUpperCase().replace(/-\d{2,3}$/, '');
+
+    const cardIds = [...Object.values(input.bambooCards), input.leafCardId, ...input.colors.flatMap((c: any) => Object.values(c.potCards) as number[])].filter((id) => id > 0);
+    const cards = cardIds.length
+      ? await this.prisma.stockCard.findMany({ where: { id: { in: cardIds } }, select: { id: true, name: true, stockQuantity: true } })
+      : [];
+    const cardById = new Map(cards.map((c) => [c.id, c]));
+    const unitCost = new Map<number, number>();
+    for (const id of cardById.keys()) unitCost.set(id, await this.productionCosts.costOf([{ stockCardId: id, quantity: 1, source: 'AUTO' }]));
+
+    const margin = Number(draft?.profitMarginPercent ?? 45);
+    const vat = Number(draft?.vatPercent ?? 20);
+    const shipping = Number(draft?.shippingCost ?? 0);
+    const rows: Array<Record<string, any>> = [];
+    for (const pot of input.pots) for (const count of pot.counts) for (const color of input.colors) for (const height of input.heights) {
+      const key = `${pot.length}-${color.code}-${count}-${height}`;
+      if (input.only && !input.only.has(key)) continue;
+      const bambooId = Number(input.bambooCards[String(height)] || 0);
+      const potId = Number(color.potCards[String(pot.length)] || 0);
+      const warnings: string[] = [];
+      const fixed = input.fixed;
+      const hasCards = Boolean(bambooId && cardById.has(bambooId) && potId && cardById.has(potId));
+      let cost: number;
+      let bambooUnit = unitCost.get(bambooId) ?? 0;
+      let potUnit = unitCost.get(potId) ?? 0;
+      const leafId = input.leafCardId && cardById.has(input.leafCardId) ? input.leafCardId : 0;
+      const leavesPer = input.leaves[String(height)] ?? defaultLeavesPerBamboo(height);
+      const leafQty = leavesPer * count;
+      let leafUnit = unitCost.get(leafId) ?? 0;
+      if (fixed && fixed.leafCost != null) leafUnit = fixed.leafCost;
+      if (leavesPer > 0 && !leafId && (!fixed || fixed.leafCost == null)) warnings.push('Yaprak adet maliyeti / stok kartı girilmedi');
+      const leafTotal = Math.round(leafUnit * leafQty * 100) / 100;
+      if (fixed) {
+        const b = fixed.bambooCosts[String(height)];
+        const p = fixed.potCosts[String(pot.length)];
+        if (b == null) warnings.push(`${height} cm bambu maliyeti girilmedi`);
+        if (p == null) warnings.push(`${pot.length} cm saksı maliyeti girilmedi`);
+        bambooUnit = b ?? 0;
+        potUnit = p ?? 0;
+        cost = Math.round((bambooUnit * count + leafTotal + potUnit + fixed.overhead) * 100) / 100;
+      } else {
+        if (!bambooId || !cardById.has(bambooId)) warnings.push(`${height} cm bambu stok kartı seçilmedi`);
+        if (!potId || !cardById.has(potId)) warnings.push(`${pot.length} cm ${color.name} saksı kartı seçilmedi`);
+        cost = Math.round((bambooUnit * count + leafTotal + potUnit + extrasCost) * 100) / 100;
+      }
+      const calc = priceFromRecipe({ cost, profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping });
+      const manual = Number(input.prices[key]);
+      const bambooStock = cardById.get(bambooId)?.stockQuantity ?? 0;
+      const potStock = cardById.get(potId)?.stockQuantity ?? 0;
+      const leafStock = leafId ? Math.floor(Number(cardById.get(leafId)?.stockQuantity ?? 0) / Math.max(1, leafQty)) : Infinity;
+      rows.push({
+        key, potLength: pot.length, color: color.name, colorCode: color.code, count, height,
+        modelCode: `${prefix}-${pot.length}${color.code}-${count}-${height}`,
+        productName: `${input.baseName} ${height} Cm ${count} Adet Bambulu ${pot.length} Cm ${color.name} Saksılı`.replace(/\s+/g, ' ').trim(),
+        bambooCardId: bambooId || null, potCardId: potId || null, leafCardId: leafId || null, leafCardName: cardById.get(leafId)?.name ?? null,
+        leavesPerBamboo: leavesPer, leafQty, leafUnitCost: leafUnit, leafCost: leafTotal, leafSource: fixed && fixed.leafCost != null ? 'MANUAL' : 'AUTO',
+        bambooCardName: cardById.get(bambooId)?.name ?? null, potCardName: cardById.get(potId)?.name ?? null,
+        cost, bambooUnitCost: bambooUnit, potUnitCost: potUnit, overhead: fixed ? fixed.overhead : extrasCost,
+        shopPrice: calc.shop, sitePrice: calc.site, price: manual > 0 ? Math.round(manual) : calc.marketplace,
+        stock: hasCards ? Math.max(0, Math.min(Math.floor(Number(bambooStock) / count), Math.floor(Number(potStock)), leafStock)) : fixed ? fixed.defaultStock : 0,
+        warnings,
+      });
+    }
+    const existing = rows.length
+      ? await this.prisma.trendyolProductVariant.findMany({ where: { OR: [{ currentModelCode: { in: rows.map((r) => r.modelCode) } }, { proposedModelCode: { in: rows.map((r) => r.modelCode) } }] }, select: { id: true, currentModelCode: true, proposedModelCode: true, barcode: true, images: true } })
+      : [];
+    const existingByCode = new Map<string, { id: number; barcode: string; images: unknown }>();
+    for (const e of existing) for (const c of [e.currentModelCode, e.proposedModelCode]) if (c) existingByCode.set(c, { id: e.id, barcode: e.barcode, images: e.images });
+    for (const r of rows) { const e = existingByCode.get(r.modelCode); r.exists = Boolean(e); r.variantId = e?.id ?? null; r.barcode = e?.barcode ?? null; r.images = Array.isArray(e?.images) ? e!.images : []; }
+
+    const category = await this.prisma.category.findUnique({ where: { id: input.categoryId ?? source.product?.categoryId ?? 0 } }).catch(() => null);
+    return {
+      input,
+      source,
+      store,
+      extras,
+      summary: {
+        variantId: source.id, modelCode: prefix, productName: source.productName, store,
+        imageCount: Array.isArray(source.images) ? source.images.length : 0,
+        images: Array.isArray(source.images) ? source.images : [],
+        extrasCost: input.fixed ? input.fixed.overhead : extrasCost,
+        extrasItems: input.fixed ? ['Genel gider (sabit liste)'] : extras.map((e) => e.name),
+        fixedCosts: Boolean(input.fixed), profitMarginPercent: margin, vatPercent: vat, shippingCost: shipping,
+        category: category ? { id: category.id, name: category.name, trendyolCategoryId: category.trendyolCategoryId, hepsiburadaCategoryId: category.hepsiburadaCategoryId, n11CategoryId: category.n11CategoryId } : null,
+      },
+      rows,
+    };
+  }
+
+  async matrixPreview(body: unknown) {
+    const plan = await this.matrixPlan(body);
+    return { source: plan.summary, items: plan.rows };
+  }
+
+  async matrixCreate(body: unknown) {
+    const plan = await this.matrixPlan(body);
+    const { source, store, extras, input } = plan;
+    const draft = source.productCostDraft;
+    const categoryId = input.categoryId ?? source.product?.categoryId ?? null;
+    if (!categoryId) throw new BadRequestException('Kategori seçilmeli (şablon ürünün kategorisi yok).');
+    const blocked = plan.rows.filter((r) => !r.exists && r.warnings.length);
+    if (blocked.length) throw new BadRequestException(`Eksik bilgi: ${Array.from(new Set(blocked.flatMap((r) => r.warnings))).slice(0, 6).join('; ')}`);
+    const sourceCategory = source.catalogCategory || (source.product as any)?.catalogCategory || null;
+    const siteCategory: string | null = sourceCategory || (store === 'ERHAN' ? 'Bambu' : null);
+    const siteSubCategory: string | null = sourceCategory
+      ? (source.catalogSubCategory || (source.product as any)?.catalogSubCategory || null)
+      : null;
+    const results: Array<Record<string, unknown>> = [];
+    for (const row of plan.rows) {
+      if (row.exists) { results.push({ key: row.key, modelCode: row.modelCode, variantId: row.variantId, barcode: row.barcode, created: false }); continue; }
+      try {
+        const description = rename(source.productDescription ?? source.product?.description ?? '', row);
+        const created = await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
+          const barcode = await this.nextEan13Barcode(tx, store);
+          const sizeVariant = `${row.height} Cm / ${row.count} Adet / ${row.potLength} Cm ${row.color}`;
+          const product = await tx.product.create({
+            data: {
+              productName: row.productName, modelCode: row.modelCode, barcode, categoryId,
+              stockQuantity: row.stock, criticalStockLevel: 0,
+              costPrice: row.cost, desi: Number(draft?.desi) || 1, shippingCost: Number(draft?.shippingCost) || 0,
+              shopPrice: row.shopPrice, sitePrice: row.sitePrice, marketPrice: row.price, listPrice: row.price,
+              imageUrls: (source.product?.imageUrls ?? []) as Prisma.InputJsonValue,
+              brand: source.brand ?? source.product?.brand ?? STORE_DEFAULT_BRAND[store], storeCode: store, description,
+              vatRate: Number(draft?.vatPercent) || 20, origin: 'Turkiye', colorVariant: row.color,
+              productHeight: `${row.height} cm`,
+              // Site kategorisi: sitede kategori sayfaları ürün kartının kategorisine bakar
+              catalogCategory: siteCategory, catalogSubCategory: siteSubCategory,
+              warrantyMonths: 0, warrantyType: 'Uretici', status: 'ACTIVE',
+            },
+          });
+          const variant = await tx.trendyolProductVariant.create({
+            data: {
+              productId: product.id, barcode, productName: row.productName,
+              currentModelCode: row.modelCode, proposedModelCode: row.modelCode, supplierStockCode: row.modelCode,
+              brand: source.brand ?? STORE_DEFAULT_BRAND[store], storeCode: store,
+              trendyolCategoryName: source.trendyolCategoryName, productColor: row.color, detectedSize: `${row.height} cm`,
+              stockQuantity: row.stock, images: (source.images ?? []) as Prisma.InputJsonValue, productDescription: description,
+              trendyolSalePrice: new Prisma.Decimal(row.price), n11SalePrice: new Prisma.Decimal(row.price), hepsiburadaSalePrice: new Prisma.Decimal(row.price),
+              commissionPercent: source.commissionPercent ?? new Prisma.Decimal(20),
+              familyId: source.familyId, shopCategoryId: source.shopCategoryId, catalogCategory: siteCategory, catalogSubCategory: siteSubCategory,
+              importSource: 'MATRIX', importedAt: new Date(),
+              status: 'ACTIVE',
+            },
+          });
+          void sizeVariant;
+          return { variantId: variant.id, barcode };
+        }, { timeout: 30000 });
+        await this.productionCosts.saveVariantCostDraft(created.variantId, {
+          salePrice: row.price, marketplaceSalePrice: row.price,
+          profitMarginPercent: Number(draft?.profitMarginPercent ?? 45), commissionPercent: Number(draft?.commissionPercent ?? source.commissionPercent ?? 21),
+          vatPercent: Number(draft?.vatPercent ?? 20), shippingCost: Number(draft?.shippingCost ?? 0), desi: Number(draft?.desi ?? 1),
+          marketplaceMarkupPercent: Number(draft?.marketplaceMarkupPercent ?? 35), campaignBufferPercent: Number(draft?.campaignBufferPercent ?? 0),
+          items: this.matrixRecipeItems(row, input, extras),
+          pots: [],
+        }, false, 'OWNER');
+        results.push({ key: row.key, modelCode: row.modelCode, variantId: created.variantId, barcode: created.barcode, created: true, price: row.price });
+      } catch (error) {
+        results.push({ key: row.key, modelCode: row.modelCode, created: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    void revalidateSite();
+    this.storeLogger.log(`Matris ilan: ${results.filter((r) => r.created).length} ürün açıldı (${plan.summary.modelCode})`);
+    return { source: plan.summary, items: results };
+
+    function rename(text: string, row: Record<string, any>) {
+      const note = `Ölçü: ${row.height} cm bambu, ${row.count} adet, ${row.potLength} cm ${row.color} saksı.`;
+      return text ? `${text}\n\n${note}` : note;
+    }
+  }
+
+  private matrixRecipeItems(row: Record<string, any>, input: ReturnType<ProductCenterService['matrixInput']>, extras: Array<any>) {
+    const leaf = row.leafQty > 0 ? [{
+      name: `Bambu yaprağı (${row.leavesPerBamboo} yaprak × ${row.count} bambu)${row.leafCardName ? ` (${row.leafCardName})` : ''}`,
+      group: 'LEAF_TRUNK', quantity: row.leafQty, unit: 'adet', source: row.leafSource, stockCardId: row.leafCardId,
+      manualUnitCost: row.leafSource === 'MANUAL' ? row.leafUnitCost : 0, isActive: true,
+    }] : [];
+    if (input.fixed) {
+      // Sabit maliyet: MANUAL kalemler (stok kartı fiyatı değişse de maliyet değişmez; kart bağlıysa stok takibi için kalır)
+      return [
+        { name: `Bambu gövde ${row.height} cm${row.bambooCardName ? ` (${row.bambooCardName})` : ''}`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'MANUAL', stockCardId: row.bambooCardId, manualUnitCost: row.bambooUnitCost, isActive: true },
+        ...leaf,
+        { name: `Saksı ${row.potLength} cm ${row.color}${row.potCardName ? ` (${row.potCardName})` : ''}`, group: 'POT', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: row.potCardId, manualUnitCost: row.potUnitCost, isActive: true },
+        ...(input.fixed.overhead > 0 ? [{ name: 'Genel gider', group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: input.fixed.overhead, isActive: true }] : []),
+      ];
+    }
+    return [
+      { name: row.bambooCardName ?? `Bambu gövde ${row.height} cm`, group: 'LEAF_TRUNK', quantity: row.count, unit: 'adet', source: 'AUTO', stockCardId: row.bambooCardId, manualUnitCost: 0, isActive: true },
+      ...leaf,
+      { name: row.potCardName ?? `Saksı ${row.potLength} cm ${row.color}`, group: 'POT', quantity: 1, unit: 'adet', source: 'AUTO', stockCardId: row.potCardId, manualUnitCost: 0, isActive: true },
+      ...extras.map((it) => ({
+        name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source, stockCardId: it.stockCardId,
+        manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive, isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey,
+        defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+      })),
+    ];
+  }
+
+  /** Açılmış kombinasyon ilanlarının reçetesini / maliyetini / fiyatını güncel ayarlarla yeniden yazar (pazaryerine göndermez). */
+  async matrixUpdateCosts(body: unknown) {
+    const plan = await this.matrixPlan(body);
+    const { source, extras, input } = plan;
+    const draft = source.productCostDraft;
+    const keepPrice = Boolean((body as any)?.keepPrice);
+    const results: Array<Record<string, unknown>> = [];
+    for (const row of plan.rows.filter((r) => r.exists && r.variantId)) {
+      if (row.warnings.length) { results.push({ key: row.key, modelCode: row.modelCode, ok: false, error: row.warnings.join('; ') }); continue; }
+      try {
+        const v = await this.prisma.trendyolProductVariant.findUnique({ where: { id: row.variantId }, select: { id: true, importSource: true, productId: true, trendyolSalePrice: true } });
+        if (!v || v.importSource !== 'MATRIX') { results.push({ key: row.key, modelCode: row.modelCode, ok: false, error: 'Kombinasyon ilanı değil' }); continue; }
+        const price = keepPrice ? Number(v.trendyolSalePrice ?? row.price) : row.price;
+        await this.productionCosts.saveVariantCostDraft(v.id, {
+          salePrice: price, marketplaceSalePrice: price,
+          profitMarginPercent: Number(draft?.profitMarginPercent ?? 45), commissionPercent: Number(draft?.commissionPercent ?? source.commissionPercent ?? 21),
+          vatPercent: Number(draft?.vatPercent ?? 20), shippingCost: Number(draft?.shippingCost ?? 0), desi: Number(draft?.desi ?? 1),
+          marketplaceMarkupPercent: Number(draft?.marketplaceMarkupPercent ?? 35), campaignBufferPercent: Number(draft?.campaignBufferPercent ?? 0),
+          items: this.matrixRecipeItems(row, input, extras),
+          pots: [],
+        }, false, 'OWNER');
+        if (!keepPrice) {
+          await this.prisma.trendyolProductVariant.update({ where: { id: v.id }, data: { trendyolSalePrice: new Prisma.Decimal(price), n11SalePrice: new Prisma.Decimal(price), hepsiburadaSalePrice: new Prisma.Decimal(price) } });
+        }
+        if (v.productId) {
+          await this.prisma.product.update({ where: { id: v.productId }, data: { costPrice: row.cost, ...(keepPrice ? {} : { shopPrice: row.shopPrice, sitePrice: row.sitePrice, marketPrice: price, listPrice: price }) } }).catch(() => undefined);
+        }
+        results.push({ key: row.key, modelCode: row.modelCode, variantId: v.id, ok: true, cost: row.cost, price });
+      } catch (error) {
+        results.push({ key: row.key, modelCode: row.modelCode, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    this.storeLogger.log(`Matris maliyet güncelleme: ${results.filter((r) => r.ok).length}/${results.length} ilan`);
+    return { updated: results.filter((r) => r.ok).length, items: results };
+  }
+
+  /**
+   * Bambu paravan kombinasyonları için yapay zekâ görseli (Gemini / OpenAI görsel düzenleme).
+   * Referans: backend/templates/paravan (gerçek ürün fotoğrafları + beyaz saksı). Model kodu sonu
+   * `-<saksı><B|S>-<adet>-<boy>`. Üretim uzun sürdüğü için arka planda iş olarak çalışır (Cloudflare 100 sn sınırı);
+   * sonuç ilana otomatik yazılmaz, ekranda onaylanınca `matrix/images` ile yazılır.
+   */
+  private aiJobs = new Map<number, { status: 'RUNNING' | 'DONE' | 'ERROR'; imagePath?: string; error?: string; startedAt: number; prompt?: string }>();
+
+  private paravanSpec(code: string) {
+    const m = String(code || '').match(/-(\d+)([A-Z]{1,3})-(\d+)-(\d+)$/);
+    if (!m) return null;
+    const [, pot, color, count, height] = m;
+    return { pot: Number(pot), color, count: Number(count), height: Number(height) };
+  }
+
+  private paravanPrompt(spec: { pot: number; color: string; count: number; height: number }, extra = '') {
+    const white = spec.color === 'B';
+    const rows = spec.count > 12 ? `arranged in two slightly staggered rows (${Math.ceil(spec.count / 2)} in the back row, ${Math.floor(spec.count / 2)} in the front row)` : 'in one straight row, evenly spaced';
+    const potDesc = white
+      ? 'matte WHITE with very fine light-grey speckles (same box shape as the reference, but white)'
+      : 'matte black / anthracite with fine white speckles (granite look), exactly like the planter in the reference photos';
+    return [
+      'Photorealistic e-commerce product photo. Use the attached photos as the exact reference of the product: an artificial bamboo privacy screen (paravan) made of straight natural yellow-green bamboo poles with light brown nodes, with dark green artificial bamboo leaves on short twigs along the poles, standing in a long rectangular planter filled with white sand.',
+      `Show EXACTLY ${spec.count} bamboo poles (count them: ${spec.count}), standing perfectly vertical, ${rows}.`,
+      `Planter: rectangular box ${spec.pot} cm long, 15 cm deep, 18 cm tall, ${potDesc}.`,
+      `Bamboo height above the planter: ${spec.height} cm, so the bamboo is about ${(spec.height / spec.pot).toFixed(1)} times as tall as the planter is long. Keep real proportions.`,
+      'Straight front view, camera at mid height, the whole product fully visible with some margin, centered. Background: plain light grey/white wall and light stone floor like the reference, soft daylight, soft shadow.',
+      'No text, no numbers, no dimension lines, no logos, no watermark, no people, no other objects.',
+      extra,
+    ].filter(Boolean).join('\n');
+  }
+
+  async matrixAiStart(body: unknown) {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const variantId = Math.trunc(Number(b.variantId));
+    const variant = await this.prisma.trendyolProductVariant.findUnique({ where: { id: variantId }, select: { id: true, importSource: true, currentModelCode: true, proposedModelCode: true } });
+    if (!variant) throw new NotFoundException('İlan bulunamadı.');
+    const spec = this.paravanSpec(String(variant.currentModelCode || variant.proposedModelCode || ''));
+    if (variant.importSource !== 'MATRIX' || !spec) throw new BadRequestException('Sadece Kombinasyon İlan ekranında açılan paravan ilanları için.');
+    const running = this.aiJobs.get(variantId);
+    if (running?.status === 'RUNNING' && Date.now() - running.startedAt < 4 * 60000) return { variantId, status: 'RUNNING' };
+    const prompt = this.paravanPrompt(spec, String(b.note ?? '').slice(0, 300));
+    this.aiJobs.set(variantId, { status: 'RUNNING', startedAt: Date.now(), prompt });
+    void this.runParavanAi(variantId, spec, prompt);
+    return { variantId, status: 'RUNNING' };
+  }
+
+  private async runParavanAi(variantId: number, spec: { pot: number; color: string; count: number; height: number }, prompt: string) {
+    try {
+      const dir = path.join(process.cwd(), 'templates', 'paravan');
+      const refs = ['referans-1.jpg', 'yakin-cekim.jpg', ...(spec.color === 'B' ? ['beyaz-saksi.jpg'] : ['referans-2.jpg'])]
+        .map((f) => ({ path: path.join(dir, f), fileType: 'image/jpeg' }))
+        .filter((f) => fs.existsSync(f.path));
+      if (!refs.length) throw new Error('Referans fotoğraflar sunucuda bulunamadı (templates/paravan).');
+      const buffer = this.openAiImage.isConfigured()
+        ? await this.openAiImage.editImage({ sourceFiles: refs, fileType: 'image/png', prompt })
+        : await this.geminiImage.editImage({ sourceFiles: refs, prompt });
+      const outDir = path.join(process.cwd(), 'uploads', 'trendyol-variants');
+      fs.mkdirSync(outDir, { recursive: true });
+      const name = `ai-paravan-${variantId}-${Date.now()}.png`;
+      fs.writeFileSync(path.join(outDir, name), buffer);
+      this.aiJobs.set(variantId, { status: 'DONE', imagePath: `/uploads/trendyol-variants/${name}`, startedAt: Date.now() });
+    } catch (error) {
+      this.aiJobs.set(variantId, { status: 'ERROR', error: error instanceof Error ? error.message : String(error), startedAt: Date.now() });
+    }
+  }
+
+  matrixAiStatus(ids: string) {
+    const list = String(ids || '').split(',').map((x) => Math.trunc(Number(x))).filter((x) => x > 0).slice(0, 400);
+    return {
+      configured: this.geminiImage.isConfigured() || this.openAiImage.isConfigured(),
+      items: list.map((id) => {
+        const job = this.aiJobs.get(id);
+        return job ? { variantId: id, status: job.status, imagePath: job.imagePath ?? null, error: job.error ?? null } : { variantId: id, status: 'NONE' };
+      }),
+    };
+  }
+
+  /** Kombinasyon ilanlarına grup grup görsel: verilen liste variant.images + product.imageUrls olur (yayında ikisi birleşir). */
+  async matrixSetImages(body: unknown) {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+    const ids = Array.from(new Set((Array.isArray(b.variantIds) ? b.variantIds : []).map((x: unknown) => Math.trunc(Number(x))).filter((x: number) => x > 0))) as number[];
+    const images = Array.from(new Set((Array.isArray(b.images) ? b.images : []).map((x: unknown) => String(x ?? '').trim())
+      .filter((x: string) => /^(\/uploads\/|https?:\/\/)/i.test(x)))) as string[];
+    if (!ids.length) throw new BadRequestException('İlan seçilmedi.');
+    if (ids.length > 400) throw new BadRequestException('En fazla 400 ilan.');
+    const variants = await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids } }, select: { id: true, productId: true, importSource: true } });
+    const wrong = variants.filter((v) => v.importSource !== 'MATRIX');
+    if (wrong.length || variants.length !== ids.length) throw new BadRequestException('Sadece Kombinasyon İlan ekranında açılan ürünlerin görseli buradan değiştirilir.');
+    const productIds = variants.map((v) => v.productId).filter((x): x is number => Boolean(x));
+    await this.prisma.$transaction([
+      this.prisma.trendyolProductVariant.updateMany({ where: { id: { in: ids } }, data: { images: images as Prisma.InputJsonValue } }),
+      this.prisma.product.updateMany({ where: { id: { in: productIds } }, data: { imageUrls: images as Prisma.InputJsonValue } }),
+      // yükleme sırasında ilk ilana eklenen medya kaydı: listede olmayan kalmasın (yayında görsellere karışır)
+      this.prisma.mediaFile.deleteMany({ where: { productId: { in: productIds }, folderName: 'Trendyol Varyasyon Görselleri', filePath: { notIn: images } } }),
+    ]);
+    return { ok: true, updated: ids.length, images };
+  }
+
+  private async floraPotlessVariant(variantId: number) {
+    const variant = await this.prisma.trendyolProductVariant.findUnique({ where: { id: variantId }, select: { id: true, storeCode: true, stockQuantity: true, productId: true, barcode: true } });
+    if (!variant) throw new NotFoundException('Flora ürünü bulunamadı.');
+    if (normalizeStoreCode(variant.storeCode) !== 'FLORA') throw new BadRequestException('Bu ürün Flora ürünü değil.');
+    return variant;
+  }
+
+  async floraPotlessSetStock(variantId: number, quantityInput: unknown) {
+    const variant = await this.floraPotlessVariant(variantId);
+    const quantity = Math.trunc(Number(quantityInput));
+    if (!Number.isFinite(quantity) || quantity < 0 || quantity > 100000) throw new BadRequestException('Geçerli bir stok adedi girin.');
+    await this.prisma.trendyolProductVariant.update({ where: { id: variant.id }, data: { stockQuantity: quantity } });
+    if (variant.productId) await this.prisma.product.update({ where: { id: variant.productId }, data: { stockQuantity: quantity } }).catch(() => null);
+    return { ok: true, stockQuantity: quantity };
+  }
+
+  /** Son pazaryeri gönderimlerinin sonucu; Trendyol'da asenkron işlem sonucu (batch) da sorgulanır. */
+  async floraPotlessStatus(variantId: number) {
+    const variant = await this.floraPotlessVariant(variantId);
+    const logs = await this.prisma.publishingLog.findMany({
+      where: { variantId: variant.id, actionType: 'LIVE_SEND' },
+      orderBy: { id: 'desc' },
+      take: 40,
+    });
+    const latest = new Map<string, (typeof logs)[number]>();
+    for (const log of logs) {
+      const req = (log.requestPayload ?? {}) as Record<string, unknown>;
+      const res = (log.responseBody ?? {}) as Record<string, unknown>;
+      const platform = String(req.platform ?? res.platform ?? '').toUpperCase();
+      if (platform && !latest.has(platform)) latest.set(platform, log);
+    }
+    const platforms = [];
+    for (const [platform, log] of latest) {
+      const res = (log.responseBody ?? {}) as Record<string, unknown>;
+      const row: Record<string, unknown> = {
+        platform,
+        sentAt: log.createdAt,
+        status: log.status,
+        ok: log.status === 'SUCCESS',
+        message: log.errorMessage || (log.missingFields?.length ? `Eksik alanlar: ${log.missingFields.join(', ')}` : String(res.message ?? '')),
+      };
+      const batchRequestId = String(res.batchRequestId ?? '');
+      if (platform === 'TRENDYOL' && log.status === 'SUCCESS' && batchRequestId) {
+        try {
+          const adapter = new TrendyolAdapter(await this.integrationCenter.storeCredentials('TRENDYOL', 'FLORA'));
+          const check = await adapter.checkBatchStatus(batchRequestId);
+          row.ok = check.ok;
+          row.batchStatus = check.batchStatus ?? null;
+          row.message = check.ok ? check.message : `Trendyol reddetti: ${check.message}`;
+        } catch (error) {
+          row.message = `Trendyol sonucu sorgulanamadı: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      platforms.push(row);
+    }
+    return { variantId: variant.id, stockQuantity: variant.stockQuantity, platforms };
+  }
+
+  private async floraPotlessMap(): Promise<Record<string, number>> {
+    const row = await this.prisma.$queryRaw<Array<{ value: string }>>`SELECT value FROM app_settings WHERE key = 'flora_potless_map' LIMIT 1`;
+    try { return row[0]?.value ? JSON.parse(row[0].value) : {}; } catch { return {}; }
+  }
+
+  private async saveFloraPotlessMap(value: Record<string, number>) {
+    const json = JSON.stringify(value);
+    await this.prisma.$executeRaw`
+      INSERT INTO app_settings (key, value, updated_at) VALUES ('flora_potless_map', ${json}, NOW())
+      ON CONFLICT (key) DO UPDATE SET value = ${json}, updated_at = NOW()
+    `;
+  }
+
+  private roundMoney(n: number) {
+    return Math.round(n * 100) / 100;
+  }
+
   // Model kodu prensibi: ERH-XXXX, kategori bazinda ayrilmis numara serisi
   // (orn. Agaclar 1000'ler, Bambu Saksili 2000'ler). Kategori.startCode/currentCode
   // serinin sinirini ve son kullanilan numarayi tutar.
@@ -1058,7 +1783,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
 
   // Barkod serileri ayrı: Flora Yapay Çiçek yeni barkodları 8699… aralığından (seri no 900000000+),
   // Erhan Flowers kendi aralığından devam eder. Her barkod tüm tablolarda tekillik kontrolünden geçer.
-  private async nextEan13Barcode(tx: Prisma.TransactionClient, store: string = 'ERHAN') {
+  async nextEan13Barcode(tx: Prisma.TransactionClient, store: string = 'ERHAN') {
     const prefix = '869';
     const isFlora = normalizeStoreCode(store) === 'FLORA';
     const seriesMin = isFlora ? 900000000 : 0;
@@ -1543,6 +2268,7 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
         shopCategoryId: true,
         shopCategory: { select: { id: true, name: true } },
         trendyolSalePrice: true,
+        trendyolProductUrl: true,
         stockQuantity: true,
         status: true,
         catalogCategory: true,
@@ -1553,6 +2279,7 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
             potSize: true, potType: true, productHeight: true,
             leafCount: true, stemCount: true, branchCount: true, leavesPerBranch: true,
             catalogCategory: true, catalogSubCategory: true,
+            shopPrice: true,
           }
         },
       },
@@ -1587,8 +2314,22 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
     const priceStep = Number(input.priceStep ?? 100);
     const nameFrom = String(input.nameFrom ?? '').trim();
     const nameTo = String(input.nameTo ?? '').trim();
-    if (!(start > 0 && end >= start && stepCm > 0)) throw new BadRequestException('Boy aralığı geçersiz.');
-    if ((end - start) / stepCm > 40) throw new BadRequestException('En fazla 40 boy oluşturulabilir.');
+    // Boy listesi ("100,120,140") verilirse aralık yerine o kullanılır
+    const sizeList = (Array.isArray(input.sizes) ? input.sizes : String(input.sizes ?? '').split(/[\s,;]+/))
+      .map((v) => Math.trunc(Number(v))).filter((v) => Number.isFinite(v) && v > 0 && v < 1000);
+    // Boy başına elle maliyet / fiyat: { "100": 450 }
+    const perSize = (value: unknown) => {
+      const out = new Map<number, number>();
+      if (value && typeof value === 'object') for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        const n = Number(v);
+        if (Number(k) > 0 && Number.isFinite(n) && n > 0) out.set(Number(k), n);
+      }
+      return out;
+    };
+    const costBySize = perSize(input.costs);
+    const priceBySize = perSize(input.prices);
+    if (!sizeList.length && !(start > 0 && end >= start && stepCm > 0)) throw new BadRequestException('Boy aralığı geçersiz.');
+    if (sizeList.length > 40 || (!sizeList.length && (end - start) / stepCm > 40)) throw new BadRequestException('En fazla 40 boy oluşturulabilir.');
     if (!Number.isFinite(priceStep)) throw new BadRequestException('Fiyat artışı geçersiz.');
 
     const source = await this.findSizeSeriesSource(sourceCode);
@@ -1604,12 +2345,19 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
       : sourceCode.toUpperCase()).trim();
     const sourceName = source.seoManualProductName ?? source.seoProductName ?? source.productName;
     const sizeMatch = sourceName.match(/(\d{2,3})\s*cm/i) ?? source.productName.match(/(\d{2,3})\s*cm/i);
-    if (!sizeMatch) throw new BadRequestException('Kaynak ürün adında boy bulunamadı (örn. "150 Cm").');
-    const baseSize = Number(sizeMatch[1]);
+    // Adında boy yoksa (ör. "Bambu Paravan Seperatör") boy ada eklenir; fiyat farkı ilk boydan hesaplanır
+    const nameHasSize = Boolean(sizeMatch);
+    const sizes: number[] = [];
+    if (sizeList.length) sizes.push(...Array.from(new Set(sizeList)).sort((a, b) => a - b));
+    else for (let size = start; size <= end; size += stepCm) sizes.push(size);
+    const baseSize = sizeMatch ? Number(sizeMatch[1]) : sizes[0];
+    const stepForPrice = sizeList.length ? (sizes.length > 1 ? Math.max(1, Math.min(...sizes.slice(1).map((v, i) => v - sizes[i]))) : 10) : stepCm;
 
-    const rename = (value: string | null | undefined, size: number) => {
+    const rename = (value: string | null | undefined, size: number, isName = false) => {
       if (value == null) return value ?? null;
-      let text = value.replace(new RegExp(`\\b${baseSize}\\s*cm\\b`, 'gi'), `${size} Cm`);
+      let text = nameHasSize
+        ? value.replace(new RegExp(`\\b${baseSize}\\s*cm\\b`, 'gi'), `${size} Cm`)
+        : (isName ? `${value.trim()} ${size} Cm` : value);
       if (nameFrom) text = text.replace(new RegExp(nameFrom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), nameTo);
       return text;
     };
@@ -1618,20 +2366,24 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
       return number > 0 ? Math.max(1, Math.round((number + delta) * 100) / 100) : number;
     };
 
-    const sizes: number[] = [];
-    for (let size = start; size <= end; size += stepCm) if (size !== baseSize) sizes.push(size);
-
-    const plan = sizes.map((size) => {
-      const delta = ((size - baseSize) / stepCm) * priceStep;
+    const draftSrc = source.productCostDraft;
+    const recipeCost = draftSrc?.items?.length ? await this.productionCosts.costOf([...draftSrc.items, ...(draftSrc.pots ?? [])]) : 0;
+    const plan = sizes.filter((size) => !(nameHasSize && size === baseSize)).map((size) => {
+      const delta = ((size - baseSize) / stepForPrice) * priceStep;
+      const cost = costBySize.get(size) ?? null;
+      const fromCost = cost ? priceFromRecipe({ cost, profitMarginPercent: Number(draftSrc?.profitMarginPercent ?? 45), vatPercent: Number(draftSrc?.vatPercent ?? 20), shippingCost: Number(draftSrc?.shippingCost ?? 0) }) : null;
+      const manualPrice = priceBySize.get(size) ?? fromCost?.marketplace ?? null;
+      const price = (value: unknown) => (manualPrice ? manualPrice : shift(value, delta));
       return {
         size,
         delta,
+        cost,
         modelCode: `${baseModelCode}-${size}`,
-        productName: rename(source.productName, size) as string,
-        trendyolSalePrice: shift(source.trendyolSalePrice, delta),
-        n11SalePrice: shift(source.n11SalePrice, delta),
-        hepsiburadaSalePrice: shift(source.hepsiburadaSalePrice, delta),
-        shopPrice: shift(source.product?.shopPrice, delta),
+        productName: rename(source.productName, size, true) as string,
+        trendyolSalePrice: price(source.trendyolSalePrice),
+        n11SalePrice: price(source.n11SalePrice),
+        hepsiburadaSalePrice: price(source.hepsiburadaSalePrice),
+        shopPrice: fromCost && !priceBySize.has(size) ? fromCost.shop : shift(source.product?.shopPrice, delta),
       };
     });
 
@@ -1655,7 +2407,12 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
       productId: source.productId,
       modelCode: baseModelCode,
       productName: source.productName,
-      baseSize,
+      baseSize: nameHasSize ? baseSize : null,
+      storeCode: normalizeStoreCode((source as any).storeCode),
+      recipeCost,
+      profitMarginPercent: Number(draftSrc?.profitMarginPercent ?? 45),
+      vatPercent: Number(draftSrc?.vatPercent ?? 20),
+      shippingCost: Number(draftSrc?.shippingCost ?? 0),
       trendyolSalePrice: Number(source.trendyolSalePrice),
       stockQuantity: source.stockQuantity,
       imageCount: Array.isArray(source.images) ? source.images.length : 0,
@@ -1670,12 +2427,12 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
 
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('LOCK TABLE "products", "trendyol_product_variants", "stock_cards", "barcode_logs" IN SHARE ROW EXCLUSIVE MODE');
-      const results: Array<{ size: number; modelCode: string; productName: string; barcode: string; variantId: number; productId: number | null; created: boolean; trendyolSalePrice: number }> = [];
+      const results: Array<{ size: number; modelCode: string; productName: string; barcode: string; variantId: number; productId: number | null; created: boolean; trendyolSalePrice: number; cost: number | null }> = [];
 
       for (const row of plan) {
         const existing = existingByCode.get(row.modelCode);
         if (existing) {
-          results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode: existing.barcode, variantId: existing.id, productId: null, created: false, trendyolSalePrice: row.trendyolSalePrice });
+          results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode: existing.barcode, variantId: existing.id, productId: null, created: false, trendyolSalePrice: row.trendyolSalePrice, cost: row.cost });
           continue;
         }
         const barcode = await this.nextEan13Barcode(tx, normalizeStoreCode((source as any).storeCode));
@@ -1694,8 +2451,8 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
               productHeight: `${row.size} cm`,
               shopPrice: row.shopPrice,
               sitePrice: shift(source.product.sitePrice, row.delta),
-              marketPrice: shift(source.product.marketPrice, row.delta),
-              listPrice: shift(source.product.listPrice, row.delta),
+              marketPrice: row.trendyolSalePrice || shift(source.product.marketPrice, row.delta),
+              listPrice: row.trendyolSalePrice || shift(source.product.listPrice, row.delta),
               imageUrls: (source.product.imageUrls ?? []) as Prisma.InputJsonValue,
               status: 'ACTIVE',
             },
@@ -1726,14 +2483,14 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
             suggestedFamilyName: source.suggestedFamilyName,
             detectedSize: `${row.size} cm`,
             detectedPot: rename(source.detectedPot, row.size),
-            seoProductName: rename(source.seoProductName, row.size),
-            seoManualProductName: rename(source.seoManualProductName, row.size),
+            seoProductName: rename(source.seoProductName, row.size, true),
+            seoManualProductName: rename(source.seoManualProductName, row.size, true),
             seoDistinctiveFeature: rename(source.seoDistinctiveFeature, row.size),
-            seoMarketTitle: rename(source.seoMarketTitle, row.size),
-            seoWebTitle: rename(source.seoWebTitle, row.size),
+            seoMarketTitle: rename(source.seoMarketTitle, row.size, true),
+            seoWebTitle: rename(source.seoWebTitle, row.size, true),
             seoShortDescription: rename(source.seoShortDescription, row.size),
             seoLongDescription: rename(source.seoLongDescription, row.size),
-            seoMetaTitle: rename(source.seoMetaTitle, row.size),
+            seoMetaTitle: rename(source.seoMetaTitle, row.size, true),
             seoMetaDescription: rename(source.seoMetaDescription, row.size),
             seoKeywords: source.seoKeywords,
             seoImageAltText: rename(source.seoImageAltText, row.size),
@@ -1772,10 +2529,41 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
           },
         });
 
-        results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode, variantId: variant.id, productId, created: true, trendyolSalePrice: row.trendyolSalePrice });
+        results.push({ size: row.size, modelCode: row.modelCode, productName: row.productName, barcode, variantId: variant.id, productId, created: true, trendyolSalePrice: row.trendyolSalePrice, cost: row.cost });
       }
       return results;
     }, { timeout: 60000 });
+
+    // Her boyun kendi maliyet reçetesi (TASLAK): elle maliyet girildiyse tek kalem, yoksa kaynak reçetenin kopyası.
+    // Ürün Merkezi'nde her boy ayrı düzenlenir.
+    for (const row of created) {
+      if (!row.created) continue;
+      const items = row.cost
+        ? [{ name: `Elle girilen maliyet (${row.size} cm)`, group: 'OTHER', quantity: 1, unit: 'adet', source: 'MANUAL', stockCardId: null, manualUnitCost: row.cost, isActive: true, isDefaultExpense: false, defaultExpenseKey: null, defaultAmount: null }]
+        : (draftSrc?.items ?? []).map((it) => ({
+            name: it.name, group: it.group, quantity: Number(it.quantity), unit: it.unit, source: it.source, stockCardId: it.stockCardId,
+            manualUnitCost: Number(it.manualUnitCost), isActive: it.isActive, isDefaultExpense: it.isDefaultExpense, defaultExpenseKey: it.defaultExpenseKey,
+            defaultAmount: it.defaultAmount == null ? null : Number(it.defaultAmount),
+          }));
+      const pots = row.cost ? [] : (draftSrc?.pots ?? []).map((pt) => ({
+        name: pt.name, potType: pt.potType, color: pt.color, width: Number(pt.width), length: Number(pt.length), height: Number(pt.height),
+        diameter: Number(pt.diameter), quantity: Number(pt.quantity), source: pt.source, stockCardId: pt.stockCardId, manualUnitCost: Number(pt.manualUnitCost),
+      }));
+      if (!items.length && !pots.length) continue;
+      await this.productionCosts.saveVariantCostDraft(row.variantId, {
+        salePrice: row.trendyolSalePrice,
+        marketplaceSalePrice: row.trendyolSalePrice,
+        profitMarginPercent: Number(draftSrc?.profitMarginPercent ?? 45),
+        commissionPercent: Number(draftSrc?.commissionPercent ?? 21),
+        vatPercent: Number(draftSrc?.vatPercent ?? 20),
+        shippingCost: Number(draftSrc?.shippingCost ?? 0),
+        desi: Number(draftSrc?.desi ?? 1),
+        marketplaceMarkupPercent: Number(draftSrc?.marketplaceMarkupPercent ?? 25),
+        campaignBufferPercent: Number(draftSrc?.campaignBufferPercent ?? 10),
+        items,
+        pots,
+      }, false, 'OWNER').catch((error) => this.storeLogger.warn(`Boy serisi reçetesi kaydedilemedi (${row.modelCode}): ${error instanceof Error ? error.message : error}`));
+    }
 
     void revalidateSite();
     return { source: sourceSummary, items: created };
@@ -1783,7 +2571,7 @@ Sadece 3 satır ürün adı yaz, başka hiçbir şey yazma.`;
   // Kaynak ürünü model kodu / stok kodu / barkod ile (büyük-küçük harf duyarsız) bulur.
   // Önce tam eşleşme, sonra "içerir" araması. Aktif ve ürün kartına bağlı kayıt tercih edilir.
   private async findSizeSeriesSource(code: string) {
-    const include = { product: { include: { mediaFiles: true } }, productCostDraft: true } as const;
+    const include = { product: { include: { mediaFiles: true } }, productCostDraft: { include: { items: true, pots: true } } } as const;
     const exact = (value: string) => ({ equals: value, mode: 'insensitive' as const });
     const contains = (value: string) => ({ contains: value, mode: 'insensitive' as const });
     const pick = <T extends { status: string; productId: number | null }>(rows: T[]) =>

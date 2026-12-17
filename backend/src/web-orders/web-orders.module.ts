@@ -10,5 +10,6 @@ import { ProductsModule } from '../products/products.module'
   imports: [PrismaModule, AuthModule, PublicCatalogModule, ProductsModule],
   controllers: [PublicOrdersController, WebOrdersController],
   providers: [WebOrdersService],
+  exports: [WebOrdersService],
 })
 export class WebOrdersModule {}

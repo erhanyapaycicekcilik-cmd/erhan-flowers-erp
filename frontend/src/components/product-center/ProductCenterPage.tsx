@@ -518,7 +518,7 @@ export default function ProductCenterPage({ storeMode = 'ERHAN' }: { storeMode?:
 
   async function load() {
     const [entryData, categoryData, shopCategoryData, familyData, mediaData, stockCardData, defaultExpenseData, userData, imageStatusData] = await Promise.all([
-      api<Entry[]>('/product-center/entries').catch(() => []),
+      api<Entry[]>(storeMode === 'FLORA' ? '/product-center/entries?store=FLORA' : '/product-center/entries').catch(() => []),
       api<Category[]>('/categories').catch(() => []),
       api<any[]>('/shop-categories').catch(() => []),
       api<Family[]>('/production-costs/families').catch(() => []),

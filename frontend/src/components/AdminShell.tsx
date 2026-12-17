@@ -65,6 +65,8 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/products/toplu-zam', label: 'Toplu Zam / İndirim', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/ortak-stok', label: 'Ortak Stok (Erhan + Flora)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/products/kombinasyon', label: 'Bambu Paravan / Kombinasyon İlan', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/products/bambu-serisi', label: "Bambu Paket Serisi (5'li + 10'lu, 50–250)", icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/excel-export', label: 'Excel İndir / Aktar', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/katalog', label: 'PDF Katalog', icon: Boxes, roles: OWNER_MANAGER },
       { href: '/urun-karti', label: 'Ürün Fiyat Kartı', icon: Boxes, roles: OWNER_MANAGER },
@@ -97,6 +99,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/staff/photo-archive', label: 'Fotoğraf Arşivi', icon: ShoppingCart, roles: ALL },
       { href: '/iade-takip', label: 'İadeler (video)', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/iade-takip', label: 'İadeler (tüm platformlar)', icon: ShoppingCart, roles: ['OWNER', 'MANAGER'] },
+      { href: '/paylas', label: 'Video Paylaş (WhatsApp → sipariş)', icon: ShoppingCart, roles: ALL },
       { href: '/sales', label: 'Satış Merkezi', icon: ShoppingCart, roles: OWNER_MANAGER, enabled: process.env.NEXT_PUBLIC_ENABLE_SALES_CENTER === 'true' },
       { href: '/crm', label: 'CRM', icon: Users, roles: OWNER_MANAGER },
       { href: '/musteri-sorulari', label: 'Müşteri Soruları', icon: MessageSquare, roles: OWNER_MANAGER },
@@ -108,6 +111,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
     icon: Flower2,
     items: [
       { href: '/flora/urunler', label: 'Flora Ürün Yükleme', icon: Flower2, roles: OWNER_MANAGER },
+      { href: '/flora/saksisiz-kopya', label: 'Erhan Çok Satanları → Saksısız', icon: Flower2, roles: OWNER_ONLY },
       { href: '/orders?magaza=FLORA', label: 'Flora Siparişleri', icon: ShoppingCart, roles: OWNER_MANAGER },
     ],
   },
@@ -168,9 +172,9 @@ const roleAllowedPaths: Record<UserRole, string[]> = {
     '/hesap-makinesi', '/orders', '/staff/orders', '/sales', '/crm',
     '/integrations', '/market-analizi', '/reports', '/staff/tasks',
     '/urun-duzenle', '/kategori-atama', '/kategoriler', '/referanslar', '/eft-yonetim', '/musteri-sorulari', '/adres-ciktisi', '/sabah-ciktisi',
-    '/web-siparisler', '/iade-takip', '/staff/photo-archive', '/flora',
+    '/web-siparisler', '/kargo', '/iade-takip', '/staff/photo-archive', '/flora', '/paylas',
   ],
-  STAFF: ['/staff/orders', '/staff/photo-archive', '/products', '/adres-ciktisi', '/sabah-ciktisi', '/iade-takip'],
+  STAFF: ['/staff/orders', '/staff/photo-archive', '/products', '/adres-ciktisi', '/sabah-ciktisi', '/iade-takip', '/paylas'],
 };
 
 const roleLabel: Record<UserRole, string> = {

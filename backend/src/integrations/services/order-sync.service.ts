@@ -82,6 +82,12 @@ export class OrderSyncService {
     try { await this.runFloraTrendyolSync(); } catch (err) {
       this.logger.error('FLORA Trendyol sync hatasi', err instanceof Error ? err.message : String(err));
     }
+    // Flora Trendyol siparişlerini retail_sales'e de aktar (personel ekranında görünsün)
+    if (owner) {
+      try { await this.integrations.syncOrders('TRENDYOL', owner.id, 'FLORA'); } catch (err) {
+        this.logger.warn('FLORA Trendyol retail_sales sync hatasi: ' + String(err));
+      }
+    }
     try { await this.runFloraN11Sync(); } catch (err) {
       this.logger.error('FLORA N11 sync hatasi', err instanceof Error ? err.message : String(err));
     }
@@ -407,6 +413,37 @@ export class OrderSyncService {
       if (page === 0) totalPages = Math.min(Number(data.totalPages ?? 1), 10);
       if (Array.isArray(data.content)) allOrders.push(...data.content);
       page++;
+    }
+
+    // Tarih filtresinden bağımsız: Created/Picking/Invoiced statüsündeki TÜM açık siparişleri ayrıca çek.
+    // Böylece sayfa limiti (10×50=500) veya tarih aralığı dışında kalan eski açık siparişler kaçırılmaz.
+    const seenIds = new Set(allOrders.map((o) => String(o.id ?? o.shipmentPackageId ?? '')));
+    for (const status of ['Created', 'Picking', 'Invoiced']) {
+      let statusPage = 0;
+      let statusTotalPages = 1;
+      while (statusPage < statusTotalPages && statusPage < 10) {
+        const url = new URL(`${apiBase}/order/sellers/${supplierId}/v2/orders`);
+        url.searchParams.set('status', status);
+        url.searchParams.set('orderByField', 'PackageLastModifiedDate');
+        url.searchParams.set('orderByDirection', 'DESC');
+        url.searchParams.set('page', String(statusPage));
+        url.searchParams.set('size', '50');
+
+        const response = await fetch(url.toString(), { method: 'GET', headers });
+        if (!response.ok) break;
+        const data = (await response.json()) as { content?: TrendyolOrder[]; totalPages?: number };
+        if (statusPage === 0) statusTotalPages = Math.min(Number(data.totalPages ?? 1), 10);
+        if (Array.isArray(data.content)) {
+          for (const order of data.content) {
+            const oid = String(order.id ?? order.shipmentPackageId ?? '');
+            if (oid && !seenIds.has(oid)) {
+              seenIds.add(oid);
+              allOrders.push(order);
+            }
+          }
+        }
+        statusPage++;
+      }
     }
 
     return allOrders;

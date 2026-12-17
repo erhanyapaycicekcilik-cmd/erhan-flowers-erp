@@ -15,6 +15,6 @@ import { BulkPriceService } from './bulk-price.service';
   imports: [AuthModule, IntegrationsModule, PublicCatalogModule],
   controllers: [ProductsController, ModelCodesController, DriveSyncController],
   providers: [ProductsService, ModelCodesService, GeminiContentService, BulkPriceService, SharedStockService],
-  exports: [ProductsService, ModelCodesService],
+  exports: [ProductsService, ModelCodesService, BulkPriceService],
 })
 export class ProductsModule {}

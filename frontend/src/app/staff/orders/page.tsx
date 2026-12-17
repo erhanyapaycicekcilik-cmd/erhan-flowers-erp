@@ -892,31 +892,41 @@ function OrderCard({ order, onStatusChange, readySection, shippedSection, catego
   }
 
   function handlePrint() {
-    const win = window.open('', '_blank', 'width=420,height=600');
-    if (!win) return;
+    const win = window.open('', '_blank', 'width=480,height=720');
+    if (!win) { alert('Açılır pencere engellendi, tarayıcıda izin verin.'); return; }
+    const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+    const logo = `${window.location.origin}/logo-erhan-flowers.png`;
     const itemsHtml = order.items.map(item => `
-      <div style="margin-bottom:6px">
-        <b>${item.productName ?? ''}</b>
-        ${item.color ? `<span style="color:#666"> · ${item.color}</span>` : ''}
-        ${item.variationText ? `<span style="color:#666"> · ${item.variationText}</span>` : ''}
-        ${Number(item.quantity) > 1 ? `<b> ×${item.quantity}</b>` : ''}
-      </div>`).join('');
-    win.document.write(`<html><head><title>${order.saleNumber}</title>
-      <style>body{font-family:sans-serif;padding:24px;font-size:14px}h2{margin:0 0 8px}hr{margin:12px 0}p{margin:4px 0}</style>
-      </head><body>
-      <h2>${order.saleNumber}</h2>
-      <p><b>Müşteri:</b> ${order.customerName}</p>
-      ${order.phone ? `<p><b>Tel:</b> ${order.phone}</p>` : ''}
-      ${order.fullAddress ? `<p><b>Adres:</b> ${order.fullAddress}</p>` : ''}
-      ${[order.city, order.district].filter(Boolean).length ? `<p>${[order.city, order.district].filter(Boolean).join(' / ')}</p>` : ''}
-      <hr/>
-      <p><b>Ürünler:</b></p>
-      ${itemsHtml}
-      <hr/>
-      <p><b>Sipariş:</b> ${order.orderDate ? new Date(order.orderDate).toLocaleDateString('tr-TR') : '-'}</p>
-      ${order.deliveryDueAt ? `<p><b>Son çıkış:</b> ${new Date(order.deliveryDueAt).toLocaleDateString('tr-TR')}</p>` : ''}
-      ${order.cargoProvider ? `<p><b>Kargo:</b> ${order.cargoProvider}</p>` : ''}
-      <script>window.onload=()=>window.print()</script>
+      <li><b>${esc(item.productName)}</b>${item.color ? ` · ${esc(item.color)}` : ''}${item.variationText ? ` · ${esc(item.variationText)}` : ''}
+      <b> × ${esc(item.quantity ?? 1)}</b></li>`).join('');
+    const place = [order.district, order.city].filter(Boolean).join(' / ');
+    const fmt = (d?: string | null) => (d ? new Date(d).toLocaleDateString('tr-TR') : '-');
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(order.saleNumber)}</title>
+      <style>
+        @page{size:100mm 150mm;margin:5mm}
+        *{box-sizing:border-box}body{font-family:Arial,sans-serif;font-size:12.5px;margin:0;color:#111}
+        .head{display:flex;align-items:center;gap:10px;border-bottom:2px solid #1f5d3f;padding-bottom:6px;margin-bottom:8px}
+        .head img{width:70px;height:70px;object-fit:contain}
+        .firm{font-size:11px;line-height:1.35}.firm b{font-size:14px;color:#1f5d3f}
+        .box{border:2px solid #000;border-radius:4px;padding:7px 8px;margin-bottom:7px}
+        .lbl{font-size:9.5px;color:#555;text-transform:uppercase;letter-spacing:.5px;margin-bottom:2px}
+        .big{font-size:16px;font-weight:bold}.no{font-size:15px;font-weight:bold;letter-spacing:.5px}
+        ul{margin:4px 0 0 16px;padding:0}li{margin-bottom:3px}
+        .foot{text-align:center;font-size:10.5px;color:#333;margin-top:6px}
+      </style></head><body>
+      <div class="head"><img src="${logo}" alt="Erhan Flowers"/>
+        <div class="firm"><b>Erhan Flowers</b><br/>Yapay Ağaç &amp; Çiçek<br/>Sarılar Mah. Cumhuriyet Cad. 2038 Sk. No:52/1/2<br/>Manavgat / Antalya · 0544 654 62 20</div></div>
+      <div class="box"><div class="lbl">Alıcı</div>
+        <div class="big">${esc(order.customerName)}</div>
+        ${order.phone ? `<div>${esc(order.phone)}</div>` : ''}
+        ${order.fullAddress ? `<div style="margin-top:4px">${esc(order.fullAddress)}</div>` : ''}
+        ${place ? `<div class="big" style="margin-top:2px">${esc(place)}</div>` : ''}</div>
+      <div class="box"><div class="lbl">Sipariş</div>
+        <div class="no">${esc(order.saleNumber)}</div>
+        <div>Tarih: ${fmt(order.orderDate)}${order.deliveryDueAt ? ` · Son çıkış: ${fmt(order.deliveryDueAt)}` : ''}${order.cargoProvider ? ` · Kargo: ${esc(order.cargoProvider)}` : ''}</div>
+        <ul>${itemsHtml}</ul></div>
+      <div class="foot">Bizi tercih ettiğiniz için teşekkür ederiz 🌿<br/><b>www.erhanflowers.com</b> · Instagram @erhanflowers</div>
+      <script>var i=document.querySelector('img');function p(){window.print()}window.onload=function(){if(i&&!i.complete){i.onload=p;i.onerror=p}else p()}</script>
       </body></html>`);
     win.document.close();
   }

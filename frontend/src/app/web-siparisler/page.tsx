@@ -5,6 +5,8 @@ import Link from 'next/link'
 import { AdminShell } from '@/components/AdminShell'
 import { OrdersTabs } from '@/components/OrdersTabs'
 import { api, apiFileUrl } from '@/lib/api'
+import { SHIPMENT_STATUS } from '@/lib/cargo'
+import { SuratShipmentPanel } from '@/components/SuratShipmentPanel'
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000'
 
@@ -95,6 +97,14 @@ export default function WebSiparislerPage() {
   const [selected, setSelected] = useState<any>(null)
   const [filterStatus, setFilterStatus] = useState('')
   const [channel, setChannel] = useState<'all' | 'web' | 'phone'>('all')
+  const [shipments, setShipments] = useState<Record<string, any>>({})
+
+  async function loadShipments(list: any[]) {
+    const keys = list.map((o) => o.key).join(',')
+    if (!keys) { setShipments({}); return }
+    const r = await api<Record<string, any>>(`/cargo/shipments/by-keys?keys=${encodeURIComponent(keys)}`).catch(() => ({}))
+    setShipments(r ?? {})
+  }
 
   async function load() {
     setLoading(true)
@@ -113,6 +123,7 @@ export default function WebSiparislerPage() {
         .map(fromRetail)
       const all = [...web, ...phone].sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
       setOrders(all)
+      loadShipments(all)
       setTotal((webData.total ?? 0) + phone.length)
     } finally {
       setLoading(false)
@@ -225,6 +236,12 @@ export default function WebSiparislerPage() {
                           <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">{CHANNEL_LABEL[order.channel] ?? order.channel}</span>
                           <span className="font-mono text-sm font-bold text-gray-800">{order.orderNumber}</span>
                           <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${s.color}`}>{s.label}</span>
+                          {shipments[order.key] && shipments[order.key].status !== 'CANCELLED' && (
+                            <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${(SHIPMENT_STATUS[shipments[order.key].status] ?? { color: 'bg-gray-100' }).color}`}>
+                              🚚 Sürat · {(SHIPMENT_STATUS[shipments[order.key].status] ?? { label: shipments[order.key].status }).label}
+                              {shipments[order.key].trackingNumber ? ` · ${shipments[order.key].trackingNumber}` : ''}
+                            </span>
+                          )}
                           {order.paymentMethod === 'EFT' && (
                             <span className="text-xs px-2 py-0.5 rounded-full bg-green-100 text-green-700 font-semibold">EFT</span>
                           )}
@@ -297,6 +314,8 @@ export default function WebSiparislerPage() {
                       </button>
                     </div>
                   </div>
+
+                  <SuratShipmentPanel order={selected} shipment={shipments[selected.key]} onChanged={load} />
 
                   {/* Ürünler */}
                   <div className="space-y-3 mb-4 pb-4 border-b border-gray-100">

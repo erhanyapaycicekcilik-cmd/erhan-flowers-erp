@@ -45,6 +45,7 @@ import { MailModule } from './mail/mail.module'
 import { WebCustomersModule } from './web-customers/web-customers.module';
 import { EInvoicesModule } from './e-invoices/e-invoices.module';
 import { PersonnelModule } from './personnel/personnel.module';
+import { CargoModule } from './cargo/cargo.module';
 
 @Module({
   imports: [
@@ -100,6 +101,7 @@ import { PersonnelModule } from './personnel/personnel.module';
     WebCustomersModule,
     EInvoicesModule,
     PersonnelModule,
+    CargoModule,
   ],
   controllers: [AppController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

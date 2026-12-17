@@ -1,6 +1,7 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { BaseIntegrationAdapter } from './base-adapter';
 import { AdapterConnectionResult, ExternalOrder, ExternalOrderSummary, IntegrationPlatform } from './integration-adapter.interface';
+import { dynamicTrendyolAttributes, trendyolBrandId } from './trendyol-catalog';
 
 // "Yapay & Kuru Çiçek" (2995) kategorisinin zorunlu öznitelikleri. Trendyol'un
 // GET /product/product-categories/2995/attributes cevabından alınmıştır.
@@ -110,7 +111,7 @@ const TRENDYOL_POT_HEIGHT_BUCKETS: SizeBucket[] = [
 @Injectable()
 export class TrendyolAdapter extends BaseIntegrationAdapter {
   platform: IntegrationPlatform = 'TRENDYOL';
-  private readonly defaultLookbackDays = 3;
+  private readonly defaultLookbackDays = 10;
   private readonly summaryRetryDelayMs = 800;
   private readonly defaultBrandId = 1354823;
 
@@ -145,6 +146,13 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     for (let page = 1; page < totalPages; page += 1) {
       const data = await this.fetchOrderPage(page, size);
       content.push(...(data.content ?? []));
+    }
+
+    // Tarih filtresinden bağımsız olarak tüm açık siparişleri çek (Created/Picking/Invoiced)
+    // Böylece 10 günden eski ama hâlâ işlemde olan siparişler de yakalanır
+    for (const status of ['Created', 'Picking', 'Invoiced']) {
+      const statusContent = await this.fetchOrdersByStatus(status);
+      content.push(...statusContent);
     }
 
     const orders = content.map((order) => this.mapOrder(order));
@@ -253,14 +261,14 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
   // gerçekten işlenip işlenmediğini ve varsa hata sebebini sorgular.
   async fetchCategories(): Promise<Array<{ id: number; name: string; parentId: number | null; leaf: boolean }>> {
     const supplierId = this.env('SUPPLIER_ID');
-    const url = `${this.productApiBase()}/product-categories`;
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
-        'User-Agent': `${supplierId} - SelfIntegration`,
-        Accept: 'application/json',
-      },
-    });
+    const headers = {
+      Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+      'User-Agent': `${supplierId} - SelfIntegration`,
+      Accept: 'application/json',
+    };
+    // Güncel yol /integration/product/product-categories; eski yol yedek
+    let response = await fetch(`${this.productApiBase()}/product/product-categories`, { headers });
+    if (!response.ok) response = await fetch(`${this.productApiBase()}/product-categories`, { headers });
     if (!response.ok) return [];
     const body = (await response.json().catch(() => ({}))) as { categories?: Array<Record<string, unknown>> };
     const flat: Array<{ id: number; name: string; parentId: number | null; leaf: boolean }> = [];
@@ -513,6 +521,40 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     return response.json().catch(() => ({})) as Promise<{ content?: Array<Record<string, any>>; totalPages?: number }>;
   }
 
+  private async fetchOrdersByStatus(status: string): Promise<Array<Record<string, any>>> {
+    const size = 50;
+    const content: Array<Record<string, any>> = [];
+    for (let page = 0; page < 10; page += 1) {
+      const response = await this.requestOrdersByStatus({ size, page, status });
+      if (!response.ok) break;
+      const data = await response.json().catch(() => ({}) as { content?: Array<Record<string, any>>; totalPages?: number });
+      content.push(...((data as { content?: Array<Record<string, any>> }).content ?? []));
+      if (page + 1 >= Number((data as { totalPages?: number }).totalPages ?? 1)) break;
+    }
+    return content;
+  }
+
+  private requestOrdersByStatus(options: { size: number; page: number; status: string }) {
+    const supplierId = this.env('SUPPLIER_ID');
+    const apiBaseUrl = this.env('API_URL').replace(/\/+$/, '');
+    const url = new URL(`${apiBaseUrl}/order/sellers/${supplierId}/v2/orders`);
+    url.searchParams.set('orderByField', 'PackageLastModifiedDate');
+    url.searchParams.set('orderByDirection', 'DESC');
+    url.searchParams.set('sortDirection', 'DESC');
+    url.searchParams.set('page', String(options.page));
+    url.searchParams.set('size', String(options.size));
+    url.searchParams.set('status', options.status);
+
+    return fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+        'User-Agent': `${supplierId} - SelfIntegration`,
+        Accept: 'application/json',
+      },
+    });
+  }
+
   private async fetchOrderCount(status?: string, attempt = 1): Promise<number> {
     const response = await this.requestOrderCount(status);
     if (response.status === 429 && attempt < 4) {
@@ -613,6 +655,41 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     return all;
   }
 
+  /**
+   * Kargo faturası kalemleri (gönderi başı kargo kesintisi): otherfinancials/DeductionInvoices'taki kargo faturasının
+   * id'si (faturanın seri numarası) ile `finance/che/sellers/{id}/cargo-invoice/{seri}/items`. Alanlar: orderNumber, desi, amount, shipmentPackageType.
+   */
+  async fetchCargoInvoiceItems(invoiceSerialNumber: string): Promise<Array<Record<string, any>>> {
+    const supplierId = this.env('SUPPLIER_ID');
+    const apiBaseUrl = this.env('API_URL').replace(/\/+$/, '');
+    const all: Array<Record<string, any>> = [];
+    for (let page = 0; page < 50; page += 1) {
+      const url = new URL(`${apiBaseUrl}/finance/che/sellers/${supplierId}/cargo-invoice/${encodeURIComponent(invoiceSerialNumber)}/items`);
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('size', '500');
+      let response: Response | null = null;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        response = await fetch(url, {
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+            'User-Agent': `${supplierId} - SelfIntegration`,
+            Accept: 'application/json',
+          },
+        });
+        if (response.status !== 429) break;
+        await this.delay(1500 * attempt);
+      }
+      if (!response || !response.ok) {
+        throw new Error(`Trendyol kargo faturası (${invoiceSerialNumber}) alınamadı. HTTP ${response?.status}: ${response ? await this.safeErrorText(response) : ''}`);
+      }
+      const data = (await response.json().catch(() => ({}))) as { content?: Array<Record<string, any>>; totalPages?: number };
+      const content = Array.isArray(data.content) ? data.content : [];
+      all.push(...content);
+      if (content.length === 0 || page + 1 >= Number(data.totalPages ?? 1)) break;
+    }
+    return all;
+  }
+
   private async requestOrdersRange(start: number, end: number, page: number, size: number, attempt = 1): Promise<{ content?: Array<Record<string, any>>; totalPages?: number }> {
     const supplierId = this.env('SUPPLIER_ID');
     const apiBaseUrl = this.env('API_URL').replace(/\/+$/, '');
@@ -678,6 +755,71 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     return Array.from(new Map(all.map((c) => [String(c.id ?? c.claimId ?? Math.random()), c])).values());
   }
 
+  private claimHeaders() {
+    const missing = this.missingKeys();
+    if (missing.length) throw new Error(`Trendyol API bilgileri eksik: ${missing.join(', ')}`);
+    const supplierId = this.env('SUPPLIER_ID');
+    return {
+      supplierId,
+      base: this.env('API_URL').replace(/\/+$/, ''),
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${this.env('API_KEY')}:${this.env('API_SECRET')}`).toString('base64')}`,
+        'User-Agent': `${supplierId} - SelfIntegration`,
+        Accept: 'application/json',
+      } as Record<string, string>,
+    };
+  }
+
+  /** İade red sebepleri (claimIssueReasonId listesi) */
+  async fetchClaimIssueReasons(): Promise<Array<{ id: number; name: string }>> {
+    const { supplierId, base, headers } = this.claimHeaders();
+    const urls = [`${base}/order/claim-issue-reasons`, `${base}/order/sellers/${supplierId}/claims/issue-reasons`];
+    let lastError = '';
+    for (const url of urls) {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
+      if (res.ok) {
+        const json = await res.json().catch(() => []) as unknown;
+        const list = (Array.isArray(json) ? json : Array.isArray((json as any)?.content) ? (json as any).content : []) as Array<Record<string, any>>;
+        return list.map((r) => ({ id: Number(r.id), name: String(r.name ?? r.description ?? r.id) })).filter((r) => r.id);
+      }
+      lastError = `HTTP ${res.status}: ${await this.safeErrorText(res)}`;
+    }
+    throw new Error(`Trendyol red sebepleri alınamadı. ${lastError}`);
+  }
+
+  /**
+   * İade red talebi (createClaimIssue): sadece "Aksiyon Bekleyen" (WaitingInAction) iadelerde.
+   * Sebep/kalem/açıklama sorgu parametresi, dosyalar form-data "files".
+   */
+  async createClaimIssue(claimId: string, input: { reasonId: number; claimItemIds: string[]; description: string; files: Array<{ data: Buffer; name: string; mime: string }> }) {
+    const { supplierId, base, headers } = this.claimHeaders();
+    const url = new URL(`${base}/order/sellers/${supplierId}/claims/${encodeURIComponent(claimId)}/issue`);
+    url.searchParams.set('claimIssueReasonId', String(input.reasonId));
+    url.searchParams.set('claimItemIdList', input.claimItemIds.join(','));
+    url.searchParams.set('description', input.description.slice(0, 500));
+    const form = new FormData();
+    for (const f of input.files) form.append('files', new Blob([new Uint8Array(f.data)], { type: f.mime }), f.name);
+    const res = await fetch(url, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(120000) });
+    const text = await res.text().catch(() => '');
+    if (!res.ok) throw new Error(`Trendyol red talebi oluşturulamadı. HTTP ${res.status}: ${text.slice(0, 400)}`);
+    return { ok: true, response: text.slice(0, 400) };
+  }
+
+  /** İadeyi onayla (approveClaimLineItems) */
+  async approveClaimItems(claimId: string, claimItemIds: string[]) {
+    const { supplierId, base, headers } = this.claimHeaders();
+    const url = `${base}/order/sellers/${supplierId}/claims/${encodeURIComponent(claimId)}/items/approve`;
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claimLineItemIdList: claimItemIds, params: {} }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const text = await res.text().catch(() => '');
+    if (!res.ok) throw new Error(`Trendyol iade onayı yapılamadı. HTTP ${res.status}: ${text.slice(0, 400)}`);
+    return { ok: true };
+  }
+
   private requestOrders(options: { size: number; page: number; lookbackDays: number }) {
     const supplierId = this.env('SUPPLIER_ID');
     const now = Date.now();
@@ -702,24 +844,48 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
     });
   }
 
-  private requestProductUpsert(payload: unknown) {
+  private async requestProductUpsert(payload: unknown) {
     const supplierId = this.env('SUPPLIER_ID');
     const url = `${this.productApiBase()}/product/sellers/${supplierId}/v2/products`;
+    const item = this.productPayload(payload);
+    const data = this.record(payload);
+    // Marka: ürünün marka adı bu hesabın Trendyol marka listesinde aranır (Flora ürünü Erhan markasıyla gitmesin)
+    if (!Number(data.brandId)) {
+      const brand = this.text(data.brand);
+      const id = brand && !/^erhan flowers$/i.test(brand) ? await trendyolBrandId(this.productApiBase(), brand, this.productHeaders(supplierId)) : null;
+      if (id) item.brandId = id;
+    }
+    item.attributes = await this.attributesFor(data, item.categoryId);
     return fetch(url, {
       method: 'POST',
       headers: this.productHeaders(supplierId),
-      body: JSON.stringify({ items: [this.productPayload(payload)] }),
+      body: JSON.stringify({ items: [item] }),
     });
+  }
+
+  // 2995 / 2615 dışındaki kategorilerde (paravan vb.) zorunlu öznitelikler kategori listesinden doldurulur
+  private async attributesFor(data: Record<string, any>, categoryId: number) {
+    const fixed = this.buildAttributes(data);
+    if (categoryId === 2995 || categoryId === TRENDYOL_POT_CATEGORY_ID) return fixed;
+    const dynamic = await dynamicTrendyolAttributes({
+      base: this.productApiBase(),
+      categoryId,
+      headers: this.productHeaders(this.env('SUPPLIER_ID')),
+      text: `${this.text(data.productName)} ${this.text(data.categoryName)}`,
+      color: this.text(data.color) || 'Çok Renkli',
+    });
+    return dynamic ? dynamic.attributes : fixed;
   }
 
   // Trendyol'da zaten onaylı/canlı bir ürünü (barkod/kategori/marka değişmeden)
   // başlık, açıklama, görsel ve özniteliklerini günceller. "Yeni ürün oluştur"
   // uç noktasından farklıdır; onaylı ürünlerde o uç nokta "aynı barkodlu ürün
   // var" hatasıyla reddediyor.
-  private requestContentUpdate(payload: unknown, contentId: string) {
+  private async requestContentUpdate(payload: unknown, contentId: string) {
     const supplierId = this.env('SUPPLIER_ID');
     const url = `${this.productApiBase()}/product/sellers/${supplierId}/v2/products/content-bulk-update`;
     const data = this.record(payload);
+    const attributes = await this.attributesFor(data, Number(data.categoryId ?? 0) || 2995);
     return fetch(url, {
       method: 'POST',
       headers: this.productHeaders(supplierId),
@@ -733,7 +899,7 @@ export class TrendyolAdapter extends BaseIntegrationAdapter {
           // Trendyol, onaylı bir üründe varyant tanımlayan özniteliği ("Renk")
           // değiştirmeye izin vermiyor ve HTTP 400 ile reddediyor. Bu yüzden
           // içerik güncellemesinde renk alanlarını hiç göndermiyoruz.
-          attributes: this.buildAttributes(data).filter(
+          attributes: attributes.filter(
             (attribute) => attribute.attributeId !== TRENDYOL_COLOR_ATTRIBUTE_ID && attribute.attributeId !== TRENDYOL_WEB_COLOR_ATTRIBUTE_ID,
           ),
         }],

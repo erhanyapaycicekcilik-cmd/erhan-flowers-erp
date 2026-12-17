@@ -19,7 +19,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates openssl ffmpeg \
+    && apt-get install -y --no-install-recommends curl ca-certificates openssl ffmpeg fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 COPY package*.json ./

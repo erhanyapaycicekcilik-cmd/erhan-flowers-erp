@@ -15,6 +15,8 @@ import { OrderSyncService } from './services/order-sync.service';
 import { GmailOrderService } from './services/gmail-order.service';
 import { DriveSyncService } from './services/drive-sync.service';
 import { DriveController } from './drive.controller';
+import { YoutubeService } from './services/youtube.service';
+import { YoutubeController } from './youtube.controller';
 import { HepsiburadaSyncService } from './services/hepsiburada-sync.service';
 import { FloraSyncService } from './services/flora-sync.service';
 import { GmailController } from './gmail.controller';
@@ -22,8 +24,8 @@ import { HepsiburadaWebhookController } from './hepsiburada-webhook.controller';
 
 @Module({
   imports: [PrismaModule, AuthModule, StaffTasksModule],
-  controllers: [IntegrationsController, GmailController, DriveController, HepsiburadaWebhookController],
-  providers: [IntegrationsService, IntegrationCenterService, CredentialVaultService, OrderSyncService, GmailOrderService, DriveSyncService, HepsiburadaSyncService, FloraSyncService, TrendyolAdapter, HepsiburadaAdapter, N11Adapter, TicimaxAdapter, MockMarketplaceAdapter],
+  controllers: [IntegrationsController, GmailController, DriveController, YoutubeController, HepsiburadaWebhookController],
+  providers: [IntegrationsService, IntegrationCenterService, CredentialVaultService, OrderSyncService, GmailOrderService, DriveSyncService, YoutubeService, HepsiburadaSyncService, FloraSyncService, TrendyolAdapter, HepsiburadaAdapter, N11Adapter, TicimaxAdapter, MockMarketplaceAdapter],
   exports: [IntegrationsService, IntegrationCenterService, TrendyolAdapter, HepsiburadaAdapter, N11Adapter, TicimaxAdapter, OrderSyncService, GmailOrderService, HepsiburadaSyncService, FloraSyncService],
 })
 export class IntegrationsModule {}

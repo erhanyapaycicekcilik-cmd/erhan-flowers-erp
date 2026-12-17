@@ -32,6 +32,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   if (!product) return { title: 'Ürün Bulunamadı' }
 
   const imageUrl = getImageUrl(product.mainImage)
+  // WhatsApp / Instagram link önizlemesi: resim + ad + fiyat görünsün
+  const priceText = !product.priceOnRequest && product.sitePrice > 0
+    ? `${formatPrice(product.sitePrice)}${product.originalPrice && product.originalPrice > product.sitePrice ? ` (Trendyol'da ${formatPrice(product.originalPrice)})` : ''}`
+    : ''
+  const shareTitle = priceText ? `${product.name} — ${formatPrice(product.sitePrice)}` : product.name
+  const shareDescription = priceText
+    ? `Fiyat: ${priceText} · Hızlı kargo, kapıda teslim · Erhan Flowers`
+    : product.description?.slice(0, 200) || `${product.name} — Erhan Flowers`
 
   return {
     title: product.name,
@@ -41,11 +49,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     alternates: { canonical: `/urun/${params.slug}` },
     openGraph: {
       url: `/urun/${params.slug}`,
-      title: product.name,
-      description: product.description?.slice(0, 200) || `${product.name} — Erhan Flowers`,
+      title: shareTitle,
+      description: shareDescription,
+      siteName: 'Erhan Flowers',
+      locale: 'tr_TR',
       images: [{ url: imageUrl, width: 800, height: 800, alt: product.name }],
       type: 'website',
     },
+    twitter: { card: 'summary_large_image', title: shareTitle, description: shareDescription, images: [imageUrl] },
   }
 }
 

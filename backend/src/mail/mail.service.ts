@@ -17,6 +17,20 @@ export class MailService {
     })
   }
 
+  /** Ekli genel e-posta (iade tutanağı vb.). Alıcı boşsa NOTIFY_EMAIL. */
+  async sendWithAttachments(input: { to: string[]; subject: string; html: string; attachments: Array<{ filename: string; path: string; contentType?: string }> }): Promise<{ ok: boolean; message: string }> {
+    const smtpUser = process.env.SMTP_USER ?? ''
+    const to = input.to.length ? input.to : [process.env.NOTIFY_EMAIL ?? ''].filter(Boolean)
+    if (!smtpUser) return { ok: false, message: 'Sunucuda e-posta (SMTP) ayarı yok' }
+    if (!to.length) return { ok: false, message: 'E-posta adresi girilmemiş' }
+    try {
+      await this.transporter().sendMail({ from: `"Erhan Flowers ERP" <${smtpUser}>`, to: to.join(', '), subject: input.subject, html: input.html, attachments: input.attachments })
+      return { ok: true, message: `E-posta gönderildi (${to.join(', ')})` }
+    } catch (err) {
+      return { ok: false, message: `E-posta gönderilemedi: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) }
+    }
+  }
+
   /** İşletme sahibine (NOTIFY_EMAIL) genel bildirim e-postası. Gönderilirse true. */
   async sendOwnerEmail(subject: string, html: string): Promise<boolean> {
     const smtpUser = process.env.SMTP_USER ?? ''

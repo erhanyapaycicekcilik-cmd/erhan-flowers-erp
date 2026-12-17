@@ -110,6 +110,12 @@ export class IntegrationsController {
     return this.integrations.diagnoseTrendyolStore(company);
   }
 
+  @Get('platform-categories/search')
+  @UseGuards(OwnerGuard)
+  searchPlatformCategories(@Query('platform') platform: string, @Query('q') q: string) {
+    return this.integrations.searchPlatformCategories(platform, q);
+  }
+
   @Get('products/:platform/batch-status/:batchRequestId')
   @UseGuards(OwnerGuard)
   checkBatchStatus(@Param('platform') platform: string, @Param('batchRequestId') batchRequestId: string, @Query('company') company?: string) {
