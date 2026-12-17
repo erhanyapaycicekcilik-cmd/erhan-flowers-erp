@@ -177,6 +177,9 @@ export class WebOrdersService implements OnApplicationBootstrap {
     const order = await this.prisma.webOrder.create({
       data: {
         orderNumber,
+        // WhatsApp ve EFT siparişleri direkt CONFIRMED başlar (ödeme beklenmez)
+        // Kart ödemesi PENDING kalır, Tami callback'i CONFIRMED'e çeker
+        status: dto.paymentMethod !== 'ONLINE' ? 'CONFIRMED' : 'PENDING',
         paymentMethod: dto.paymentMethod,
         customerName: dto.customerName,
         customerPhone: dto.customerPhone,

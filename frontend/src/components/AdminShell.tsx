@@ -96,7 +96,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       // Personel menüsünde: sipariş sekmelerinden görebildikleri
       { href: '/sabah-ciktisi', label: 'Çıktı Merkezi (A5)', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/adres-ciktisi', label: 'Telefon Siparişi Gir · Adres', icon: ShoppingCart, roles: ['STAFF'] },
-      { href: '/staff/photo-archive', label: 'Fotoğraf Arşivi', icon: ShoppingCart, roles: ['STAFF'] },
+      { href: '/staff/photo-archive', label: 'Fotoğraf Arşivi', icon: ShoppingCart, roles: ALL },
       { href: '/iade-takip', label: 'İadeler (video)', icon: ShoppingCart, roles: ['STAFF'] },
       { href: '/iade-takip', label: 'İadeler (tüm platformlar)', icon: ShoppingCart, roles: ['OWNER', 'MANAGER'] },
       { href: '/paylas', label: 'Video Paylaş (WhatsApp → sipariş)', icon: ShoppingCart, roles: ALL },

@@ -120,7 +120,7 @@ export const SOCIAL_LINKS: SocialLink[] = [
     label: 'Instagram',
     href: 'https://www.instagram.com/erhanflowers',
     color: 'bg-gradient-to-br from-purple-600 to-pink-500',
-    discountCode: 'FLORA10',
+    discountCode: 'TAKIPET10',
     icon: igIcon,
   },
   {
@@ -128,7 +128,7 @@ export const SOCIAL_LINKS: SocialLink[] = [
     label: 'YouTube',
     href: 'https://youtube.com/@erhanflowers',
     color: 'bg-red-600',
-    discountCode: 'FLORA10',
+    discountCode: 'TAKIPET10',
     icon: ytIcon,
   },
   {
@@ -136,7 +136,7 @@ export const SOCIAL_LINKS: SocialLink[] = [
     label: 'TikTok',
     href: 'https://www.tiktok.com/@erhanflowers',
     color: 'bg-gray-900',
-    discountCode: 'FLORA10',
+    discountCode: 'TAKIPET10',
     icon: ttIcon,
   },
 ]
