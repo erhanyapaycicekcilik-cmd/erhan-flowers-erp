@@ -76,6 +76,13 @@ type Row = {
   changePercent: number | null;
 };
 
+/** 17.12.2026 piyasa araştırması: Trendyol fiyatı (site = %25 altı, Instagram = site −%20, kargo bizden). Sadece Erhan. */
+const CAMPAIGN_PRICES_2026_12: Record<string, number> = {
+  '10-50': 589, '10-60': 734, '10-70': 794, '10-80': 859, '10-90': 934, '10-100': 994, '10-110': 1059, '10-120': 1124,
+  '10-130': 1229, '10-140': 1379, '10-150': 1529, '10-160': 1569, '10-170': 1609, '10-180': 1649, '10-190': 1699, '10-200': 1749,
+  '5-100': 599, '5-200': 1049,
+};
+
 type Pack = { count: number; boxWidthCm: number; boxHeightCm: number; packLabor: number; packOverhead: number; packExpense: number };
 
 type Settings = {
@@ -231,7 +238,8 @@ async function apiRetry<T>(path: string, init: Parameters<typeof api>[1], onWait
 }
 
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
-function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+function ApplyPanel({ store, missing, priceUpdates, manualCount, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; manualCount: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+  const [onlyManual, setOnlyManual] = useState(true);
   const platforms = SEND_PLATFORMS[store];
   const [opened, setOpened] = useState<OpenedItem[]>([]);
   const [busy, setBusy] = useState('');
@@ -467,11 +475,12 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   }
 
   async function applyPrices() {
-    if (!window.confirm(`${priceUpdates} var olan ilanın fiyatı tablodaki "yeni fiyat"a çekilecek ve pazaryerlerine gönderilecek. Toplu Zam ekranından geri alınabilir. Devam edilsin mi?`)) return;
+    const scope = onlyManual && manualCount > 0 ? `Sadece elle fiyat yazılan ${manualCount} satırın ilanları` : `${priceUpdates} var olan ilanın tamamı`;
+    if (!window.confirm(`${scope} tablodaki "yeni fiyat"a çekilecek ve pazaryerlerine gönderilecek. Toplu Zam ekranından geri alınabilir. Devam edilsin mi?`)) return;
     setBusy('price'); setErrors([]); setNote('Fiyatlar güncelleniyor…');
     try {
       await saveSettings();
-      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store } });
+      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store, onlyManual: onlyManual && manualCount > 0 } });
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await api<BulkStatus>('/products/bulk-price/status');
@@ -520,6 +529,9 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         <div className={step}>
           <div className="font-semibold">E) Var olanların fiyatını düzelt</div>
           <div className="my-1 text-xs text-slate-500">{priceUpdates} aktif ilan yeni fiyata çekilir ve gönderilir (geri alınabilir).</div>
+          {manualCount > 0 && (
+            <label className="mb-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> Sadece elle fiyat yazılan {manualCount} satır (diğer boy/paketlere dokunma)</label>
+          )}
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || priceUpdates === 0} onClick={() => void applyPrices()}>{busy === 'price' ? (bulk ? `${bulk.done} / ${bulk.total}` : 'Başlıyor…') : `${priceUpdates} fiyatı güncelle`}</button>
         </div>
       </div>
@@ -1002,7 +1014,14 @@ export default function BambooSeriesPage() {
 
       {message && <div className="mt-3 rounded-md border border-line bg-slate-50 p-3 text-sm">{message}</div>}
 
-      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
+      {store === 'ERHAN' && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+          <span><b>Aralık 2026 kampanya fiyatları</b> (piyasa araştırması, 50–200 cm 10&apos;lu + 5&apos;li 100/200): Trendyol fiyatı → site %25 altı → Instagram site −%20.</span>
+          <button type="button" className="btn !py-1 text-sm" onClick={() => { setPrices((m) => ({ ...m, ...Object.fromEntries(Object.entries(CAMPAIGN_PRICES_2026_12).map(([k, v]) => [k, String(v)])) })); setMessage('Kampanya fiyatları tabloya yazıldı. Kontrol et, sonra E) adımında "Sadece elle fiyat yazılan satırlar" işaretliyken fiyatları güncelle.'); }}>Fiyatları tabloya doldur</button>
+        </div>
+      )}
+
+      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} manualCount={Object.values(prices).filter((v) => Number(v) > 0).length} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
 
       {s && (
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-5">

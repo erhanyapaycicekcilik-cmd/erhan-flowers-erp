@@ -859,7 +859,10 @@ export class BambooSeriesService {
     const only = Array.isArray(input.variantIds) ? new Set(input.variantIds.map(Number)) : null;
     const store = storeOf(input);
     const plan = await this.preview({ days: input.days, store });
+    // onlyManual: sadece elle fiyat yazılan satırlar (diğer boy/paketlere dokunulmaz)
+    const onlyManual = input.onlyManual === true;
     const items = plan.rows
+      .filter((r) => !onlyManual || r.source === 'MANUAL')
       .flatMap((r) => r.priceUpdates)
       .filter((u) => u.next > 0 && u.status === 'ACTIVE' && Math.abs(u.next - u.current) >= 1 && (!only || only.has(u.variantId)))
       .map((u) => ({ variantId: u.variantId, price: u.next }));
