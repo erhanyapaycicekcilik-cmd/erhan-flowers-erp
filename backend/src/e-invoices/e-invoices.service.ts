@@ -345,9 +345,19 @@ export class EInvoicesService {
 
   // ─── Kesilen faturalar ──────────────────────────────────────────────────
 
-  async listInvoices(query: { status?: string; limit?: string }) {
+  async listInvoices(query: { status?: string; limit?: string; group?: string }) {
     const limit = Math.min(Math.max(Number(query.limit) || 100, 1), 500);
     const where: Prisma.EInvoiceWhereInput = query.status ? { status: query.status } : {};
+    // Platform sekmesi: OWN = dükkan/telefon/WhatsApp/Instagram, WEB = web sitesi, diğerleri pazaryeri adı
+    const group = String(query.group ?? '').trim().toUpperCase();
+    if (group === 'OWN') {
+      where.sourceType = 'RETAIL_SALE';
+    } else if (group === 'WEB') {
+      where.sourceType = 'WEB_ORDER';
+    } else if (group) {
+      where.sourceType = 'MARKETPLACE_ORDER';
+      where.channel = group;
+    }
     const [rows, total] = await Promise.all([
       this.prisma.eInvoice.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit }),
       this.prisma.eInvoice.count({ where }),
