@@ -25,6 +25,89 @@ export type PendingInvoiceRow = {
   notDelivered?: boolean;
 };
 
+const num = (v: unknown) => {
+  const n = typeof v === 'string' ? Number(v.replace(',', '.')) : Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const formatTl = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Pazaryerinin faturaya yazılmasını istediği zorunlu açıklamalar */
+const PAYMENT_AGENT_NOTES: Record<string, string> = {
+  N11: 'İşbu fatura tutarı n11 Elektronik Ticaret ve Bilişim Hizmetleri A.Ş. hesabına devredilmiştir.',
+};
+
+type DraftLine = { name: string; quantity: number; unitPriceInclVat: number; vatRate: number; totalInclVat: number };
+
+/** Adres + mahalle (pazaryeri adresinde mahalle ayrı alanda gelebilir) */
+function withNeighborhood(addr: Record<string, unknown> | null): string | null {
+  if (!addr) return null;
+  const text = String(addr.fullAddress ?? addr.address ?? '').trim();
+  const hood = String(addr.neighborhood ?? addr.neighbourhood ?? addr.district2 ?? '').trim();
+  if (!text) return hood || null;
+  if (hood && !text.toLocaleLowerCase('tr').includes(hood.toLocaleLowerCase('tr'))) return `${hood} ${text}`;
+  return text;
+}
+
+/** N11 satırındaki satıcı (mağaza) indirimi toplamı; n11'in kendi karşıladığı indirim (mall/puan) düşülmez */
+function n11SellerDiscount(raw: Record<string, unknown> | null): number | null {
+  const rawLines = (Array.isArray(raw?.lines) ? raw!.lines : Array.isArray(raw?.orderItems) ? raw!.orderItems : null) as Array<Record<string, unknown>> | null;
+  if (!rawLines || !rawLines.length) return null;
+  let total = 0;
+  let found = false;
+  for (const l of rawLines) {
+    const qty = num(l.quantity) || 1;
+    const gross = num(l.price ?? l.unitPrice) * qty;
+    const explicit = num(l.totalSellerDiscountPrice);
+    const parts = num(l.sellerDiscount) + num(l.sellerCouponDiscount);
+    if (explicit > 0) { total += explicit; found = true; continue; }
+    const invoiceAmount = num(l.sellerInvoiceAmount);
+    if (invoiceAmount > 0 && gross > 0) {
+      // Satır toplamı mı birim mi? Birim fiyattan büyükse satır toplamıdır
+      const lineInvoice = qty > 1 && invoiceAmount <= gross / qty + 0.01 ? invoiceAmount * qty : invoiceAmount;
+      if (lineInvoice < gross) total += gross - lineInvoice;
+      found = true;
+      continue;
+    }
+    if (parts > 0) { total += parts; found = true; }
+  }
+  return found ? total : null;
+}
+
+/**
+ * Pazaryeri faturası müşterinin ödediği tutardan kesilir: ürün satırları indirimsiz fiyatla
+ * geliyorsa indirim satırlara oransal dağıtılır.
+ */
+export function applyMarketplaceDiscount(
+  platform: string,
+  raw: Record<string, unknown> | null,
+  lines: DraftLine[],
+  orderTotal: number,
+  cargo: number,
+): { lines: DraftLine[]; discount: number } {
+  const itemsSum = lines.reduce((a, l) => a + l.totalInclVat, 0);
+  let discount = 0;
+  if (platform.toUpperCase() === 'N11') {
+    const seller = n11SellerDiscount(raw);
+    if (seller !== null) discount = seller;
+    else if (orderTotal > 0 && orderTotal < itemsSum - 0.01) discount = itemsSum - orderTotal;
+  } else if (orderTotal > 0) {
+    // Sipariş tutarı kargo dahil olabilir; ürün toplamı + kargodan azsa aradaki fark indirimdir
+    const withCargo = itemsSum + (cargo > 0 ? cargo : 0);
+    const base = cargo > 0 && Math.abs(orderTotal - itemsSum) < 0.01 ? itemsSum : withCargo;
+    if (orderTotal < base - 0.01) discount = base - orderTotal;
+  }
+  discount = Math.round(discount * 100) / 100;
+  if (discount <= 0.009 || itemsSum <= 0 || discount >= itemsSum) return { lines, discount: 0 };
+  const factor = (itemsSum - discount) / itemsSum;
+  let remaining = Math.round((itemsSum - discount) * 100) / 100;
+  const out = lines.map((l, i) => {
+    const total = i === lines.length - 1 ? remaining : Math.round(l.totalInclVat * factor * 100) / 100;
+    remaining = Math.round((remaining - total) * 100) / 100;
+    return { ...l, totalInclVat: total, unitPriceInclVat: Math.round((total / (l.quantity || 1)) * 100) / 100 };
+  });
+  return { lines: out, discount };
+}
+
 const SETTINGS_KEY = 'einvoice_settings';
 /** Test ortamında kesilen faturalar ayrı etiketlenir; gerçek satışı "faturalandı" yapmaz */
 const providerTag = (s: EInvoiceSettings) => (s.environment === 'PROD' ? 'TRENDYOL_EFATURAM' : 'TRENDYOL_EFATURAM_TEST');
@@ -344,10 +427,17 @@ export class EInvoicesService {
       const lines = rawLines.length > 0
         ? rawLines
         : [{ name: `${order.platform} Siparişi #${order.orderNumber}`, quantity: 1, unitPriceInclVat: round(Number(order.totalAmount)), vatRate: vat, totalInclVat: Number(order.totalAmount) }];
-      if (Number(order.cargoAmount) > 0) {
-        lines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: Number(order.cargoAmount), vatRate: vat, totalInclVat: Number(order.cargoAmount) });
-      }
       const raw = order.rawPayload as Record<string, unknown> | null;
+      // Fatura = müşterinin ödediği tutar: satıcı (mağaza) indirimi ürün satırlarından düşülür
+      const discounted = applyMarketplaceDiscount(order.platform, raw, lines, Number(order.totalAmount), Number(order.cargoAmount));
+      const finalLines = discounted.lines;
+      if (Number(order.cargoAmount) > 0) {
+        finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: Number(order.cargoAmount), vatRate: vat, totalInclVat: Number(order.cargoAmount) });
+      }
+      const notes: string[] = [];
+      if (discounted.discount > 0.009) notes.push(`Mağaza indirimi ${formatTl(discounted.discount)} TL satır tutarlarından düşülmüştür.`);
+      const agent = PAYMENT_AGENT_NOTES[order.platform.toUpperCase()];
+      if (agent) notes.push(agent);
       const rawAddr = (raw?.deliveryAddress ?? raw?.shippingAddress ?? null) as Record<string, unknown> | null;
       return {
         sourceType: 'MARKETPLACE_ORDER',
@@ -364,7 +454,7 @@ export class EInvoicesService {
           taxOffice: null,
           email: order.customerEmail,
           phone: null,
-          address: ((rawAddr?.fullAddress as string | null) ?? (rawAddr?.address as string | null)) ?? (s.defaultAddress || null),
+          address: withNeighborhood(rawAddr) ?? (s.defaultAddress || null),
           city: ((rawAddr?.city as string | null) ?? s.defaultCity) || null,
           district: ((rawAddr?.district as string | null) ?? s.defaultDistrict) || null,
           postalCode: (rawAddr?.postalCode as string | null) ?? null,
@@ -375,8 +465,9 @@ export class EInvoicesService {
           shippedAt: order.updatedAt,
           paymentAgent: order.platform, // IDEFIX, TRENDYOL, N11 vb. — API zorunlu
         },
-        lines,
-        totalInclVat: Number(order.totalAmount),
+        lines: finalLines,
+        totalInclVat: round(finalLines.reduce((a, l) => a + l.totalInclVat, 0)),
+        notes,
       };
     }
 
@@ -569,7 +660,7 @@ export class EInvoicesService {
       if (ref.sourceType === 'MARKETPLACE_ORDER' && result.invoiceNumber && this.n11Adapter) {
         const order = await this.prisma.marketplaceOrder.findUnique({
           where: { id: ref.sourceId },
-          select: { platform: true, externalOrderId: true, totalAmount: true, orderDate: true },
+          select: { platform: true, externalOrderId: true, orderDate: true },
         });
         if (order?.platform === 'N11' && order.externalOrderId) {
           const invoiceDate = (order.orderDate ?? new Date()).toISOString().slice(0, 10);
@@ -577,7 +668,7 @@ export class EInvoicesService {
             packageId: order.externalOrderId,
             invoiceNumber: result.invoiceNumber,
             invoiceDate,
-            totalAmount: Number(order.totalAmount),
+            totalAmount: draft.totalInclVat, // kesilen fatura tutarı (indirim düşülmüş)
           });
           if (!uploadResult.ok) {
             this.logger.warn(`N11 fatura yükleme başarısız (sipariş ${order.externalOrderId}): ${uploadResult.message}`);
