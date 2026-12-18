@@ -40,8 +40,8 @@ export class EInvoicesController {
   }
 
   @Get()
-  list(@Query('status') status?: string, @Query('limit') limit?: string) {
-    return this.service.listInvoices({ status, limit });
+  list(@Query('status') status?: string, @Query('limit') limit?: string, @Query('group') group?: string) {
+    return this.service.listInvoices({ status, limit, group });
   }
 
   @Get(':id/pdf')

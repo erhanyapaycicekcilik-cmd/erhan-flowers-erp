@@ -90,6 +90,12 @@ const money = (n: number) => `${n.toLocaleString('tr-TR', { minimumFractionDigit
 const date = (s: string | null) => (s ? new Date(s).toLocaleDateString('tr-TR') : '-');
 const typeLabel = (t: string) => (t === 'E_FATURA' ? 'e-Fatura' : 'e-Arşiv');
 
+/** Fatura sekmeleri: her pazaryeri ayrı, kendi kanallarımız (dükkan/telefon) ve web sitesi ayrı */
+const GROUP_ORDER = ['N11', 'IDEFIX', 'HEPSIBURADA', 'TRENDYOL', 'PAZARAMA', 'AMAZON', 'TICIMAX', 'OWN', 'WEB'];
+const GROUP_LABEL: Record<string, string> = { ...CHANNEL_LABEL, OWN: 'Dükkan & Telefon', WEB: 'Web Sitesi' };
+const groupOf = (sourceType: string, channel: string | null) =>
+  sourceType === 'RETAIL_SALE' ? 'OWN' : sourceType === 'WEB_ORDER' ? 'WEB' : String(channel ?? 'DIGER').toUpperCase();
+
 function StatusBadge({ row }: { row: InvoiceRow }) {
   if (row.status === 'ISSUED') return <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Kesildi</span>;
   if (row.status === 'SKIPPED') return <span className="rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">Faturalanmayacak</span>;
@@ -107,6 +113,7 @@ export default function EDonusumPage() {
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [invoiceTotal, setInvoiceTotal] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
+  const [tab, setTab] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [editingAmountId, setEditingAmountId] = useState<number | null>(null);
   const [editingAmountVal, setEditingAmountVal] = useState('');
@@ -121,10 +128,11 @@ export default function EDonusumPage() {
     setPending(res.rows);
   }, [days]);
   const loadInvoices = useCallback(async () => {
-    const res = await api<{ total: number; rows: InvoiceRow[] }>('/e-invoices?limit=200');
+    if (!tab) return;
+    const res = await api<{ total: number; rows: InvoiceRow[] }>(`/e-invoices?limit=300&group=${encodeURIComponent(tab)}`);
     setInvoices(res.rows);
     setInvoiceTotal(res.total);
-  }, []);
+  }, [tab]);
 
   useEffect(() => { loadSettings().catch((e) => setMsg({ type: 'err', text: e.message })); }, [loadSettings]);
   useEffect(() => { loadPending().catch((e) => setMsg({ type: 'err', text: e.message })); }, [loadPending]);
@@ -157,6 +165,20 @@ export default function EDonusumPage() {
   const canIssue = ready && !!s?.active;
   const configured = !!(s?.email && s?.password);
   const isProd = s?.environment === 'PROD';
+
+  const pendingCount = (g: string) => pending.filter((p) => groupOf(p.sourceType, p.channel) === g).length;
+  const groups = GROUP_ORDER.filter((g) => g === 'OWN' || g === 'WEB' || (s?.marketplacePlatforms ?? []).includes(g) || pendingCount(g) > 0);
+  for (const p of pending) {
+    const g = groupOf(p.sourceType, p.channel);
+    if (!groups.includes(g)) groups.push(g);
+  }
+  const activeTab = tab && groups.includes(tab) ? tab : null;
+  const tabPending = activeTab ? pending.filter((p) => groupOf(p.sourceType, p.channel) === activeTab) : [];
+  const tabLabel = activeTab ? GROUP_LABEL[activeTab] ?? activeTab : '';
+  const defaultTab = groups.find((g) => pendingCount(g) > 0) ?? groups[0] ?? 'OWN';
+  useEffect(() => {
+    if (!tab && data) setTab(defaultTab);
+  }, [tab, data, defaultTab]);
 
   return (
     <AdminShell title="e-Dönüşüm">
@@ -343,12 +365,30 @@ export default function EDonusumPage() {
           </section>
         )}
 
+        {/* ── Platform sekmeleri ─────────────────────────── */}
+        <div className="flex flex-wrap gap-2 rounded-xl border bg-white p-2">
+          {groups.map((g) => {
+            const n = pendingCount(g);
+            const on = activeTab === g;
+            return (
+              <button
+                key={g}
+                onClick={() => setTab(g)}
+                className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold ${on ? 'bg-gray-900 text-white' : 'bg-gray-50 text-gray-700 hover:bg-gray-100'}`}
+              >
+                {GROUP_LABEL[g] ?? g}
+                {n > 0 && <span className={`rounded-full px-2 text-xs ${on ? 'bg-white text-gray-900' : 'bg-amber-100 text-amber-800'}`}>{n}</span>}
+              </button>
+            );
+          })}
+        </div>
+
         {/* ── Faturasız satışlar ─────────────────────────── */}
         <section className="rounded-xl border bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 font-semibold">
-              <AlertTriangle className="h-4 w-4 text-amber-500" /> Faturasız tamamlanmış satışlar
-              <span className="rounded-full bg-gray-100 px-2 text-xs">{pending.length}</span>
+              <AlertTriangle className="h-4 w-4 text-amber-500" /> {tabLabel} — faturası kesilmemiş siparişler
+              <span className="rounded-full bg-gray-100 px-2 text-xs">{tabPending.length}</span>
             </h2>
             <div className="flex flex-wrap gap-2">
               <select className="rounded-md border px-2 py-1.5 text-sm" value={days} onChange={(e) => setDays(Number(e.target.value))}>
@@ -361,17 +401,22 @@ export default function EDonusumPage() {
                 <RefreshCw className="h-4 w-4" /> Yenile
               </button>
               <button
-                disabled={!canIssue || !isProd || !pending.length || busy !== null}
+                disabled={!canIssue || !isProd || !tabPending.length || busy !== null}
                 title={!canIssue ? 'Entegrasyon aktif değil' : !isProd ? 'Test ortamında tek tek deneyin' : undefined}
                 onClick={() => run('all', async () => {
-                  const ready = pending.filter((p) => !p.notDelivered).length;
-                  if (!confirm(`${ready} satış için fatura kesilsin mi?${ready < pending.length ? ` (Teslim edilmemiş ${pending.length - ready} satış hariç)` : ''}`)) return;
-                  const r = await api<{ issued: number; failed: number }>('/e-invoices/issue', { method: 'POST', json: { all: true, days } });
+                  const readyRows = tabPending.filter((p) => !p.notDelivered);
+                  const ready = readyRows.length;
+                  if (!ready) return 'Teslim edilmiş bekleyen sipariş yok.';
+                  if (!confirm(`${tabLabel}: ${ready} sipariş için fatura kesilsin mi?${ready < tabPending.length ? ` (Teslim edilmemiş ${tabPending.length - ready} sipariş hariç)` : ''}`)) return;
+                  const r = await api<{ issued: number; failed: number }>('/e-invoices/issue', {
+                    method: 'POST',
+                    json: { items: readyRows.map((p) => ({ sourceType: p.sourceType, sourceId: p.sourceId })) },
+                  });
                   await Promise.all([loadPending(), loadInvoices()]);
                   return issueResult(r);
                 })}
                 className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-sm text-white disabled:opacity-40"
-              ><Send className="h-4 w-4" /> Hepsini Faturala ({pending.length})</button>
+              ><Send className="h-4 w-4" /> {tabLabel} Hepsini Faturala ({tabPending.length})</button>
             </div>
           </div>
           <p className="mt-2 text-sm text-gray-500">
@@ -379,8 +424,8 @@ export default function EDonusumPage() {
             Trendyol kendi faturasını kesiyor; burada seçmeyin.
           </p>
 
-          {pending.length === 0 ? (
-            <p className="mt-3 text-sm text-gray-600">Bekleyen satış yok — her şey faturalanmış. 🎉</p>
+          {tabPending.length === 0 ? (
+            <p className="mt-3 text-sm text-gray-600">{tabLabel} için bekleyen sipariş yok — her şey faturalanmış.</p>
           ) : (
             <div className="mt-3 overflow-x-auto">
               <table className="w-full min-w-[820px] text-sm">
@@ -391,7 +436,7 @@ export default function EDonusumPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {pending.map((r) => (
+                  {tabPending.map((r) => (
                     <tr key={`${r.sourceType}-${r.sourceId}`} className="border-t align-top">
                       <td className="px-3 py-2 font-medium">{r.sourceNumber}</td>
                       <td className="px-3 py-2"><ChannelBadge channel={r.channel} /></td>
@@ -503,7 +548,7 @@ export default function EDonusumPage() {
         <section className="rounded-xl border bg-white p-5">
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-2 font-semibold">
-              <FileText className="h-4 w-4 text-red-500" /> Kesilen Faturalar <span className="text-xs text-gray-500">({invoiceTotal})</span>
+              <FileText className="h-4 w-4 text-red-500" /> {tabLabel} — Kesilen Faturalar <span className="text-xs text-gray-500">({invoiceTotal})</span>
             </h2>
             <button onClick={() => run('invoices', async () => { await loadInvoices(); })} className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm">
               <RefreshCw className="h-4 w-4" /> Yenile
@@ -511,7 +556,7 @@ export default function EDonusumPage() {
           </div>
 
           {invoices.length === 0 ? (
-            <p className="mt-3 text-sm text-gray-600">Henüz kesilen fatura yok.</p>
+            <p className="mt-3 text-sm text-gray-600">{tabLabel} için kesilen fatura yok.</p>
           ) : (
             <div className="mt-3 overflow-x-auto">
               <table className="w-full min-w-[900px] text-sm">
