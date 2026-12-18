@@ -396,8 +396,9 @@ export class BambooSeriesService {
     if (!templateImages.length && !flora) throw new BadRequestException('Görsel şablonu bulunamadı; önce bir şablon ilan seçin.');
 
     // İçerik kaynağı: aynı paketteki, ürün kartı olan, en çok satan seri ilanı (yoksa herhangi bir seri ilanı)
-    const seriesListings = plan.rows.flatMap((r) => r.listings);
-    const ids = seriesListings.map((l) => l.variantId);
+    // Seri ilanlarının yanında diğer bambu ilanları (tekli/seri dışı) da kaynak olabilir — Trendyol'dan gelen ilanların çoğunda ERP ürün kartı yok
+    const seriesListings = [...plan.rows.flatMap((r) => r.listings), ...plan.others, ...plan.templates];
+    const ids = [...new Set(seriesListings.map((l) => l.variantId))];
     const full = ids.length
       ? await this.prisma.trendyolProductVariant.findMany({ where: { id: { in: ids }, storeCode: store }, include: { product: true } })
       : [];
@@ -415,10 +416,20 @@ export class BambooSeriesService {
     const pool0 = [...seriesListings, ...fallback];
     const contentFor = (pack: number) => {
       const pool = pool0
-        .filter((l) => byId.get(l.variantId)?.product)
-        .sort((a, b) => Number(b.pack === pack) - Number(a.pack === pack) || Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || b.sold - a.sold);
+        .filter((l) => byId.get(l.variantId))
+        .sort((a, b) => Number(!!byId.get(b.variantId)?.product) - Number(!!byId.get(a.variantId)?.product)
+          || Number(b.pack === pack) - Number(a.pack === pack) || Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || b.sold - a.sold);
       return pool[0] ? byId.get(pool[0].variantId)! : null;
     };
+    // Kaynak ilanın ürün kartı yoksa: ERP kategorisi bambu ürün kartlarından / "bambu" adlı kategoriden (platform kategori ID'leri buradan)
+    // Paravan / seperatör / saksılı ürün kategorisi bambu çubuğuna uymaz → hariç
+    const notStick = ['paravan', 'separat', 'seperat', 'saks', 'duvar', 'set'].map((w) => ({ productName: { contains: w, mode: 'insensitive' as const } }));
+    const fallbackProduct = await this.prisma.product.findFirst({
+      where: { storeCode: store, productName: { contains: 'bambu', mode: 'insensitive' }, NOT: notStick },
+      orderBy: { id: 'desc' },
+    });
+    const bambooCategory = (await this.prisma.category.findFirst({ where: { name: { contains: 'bambu', mode: 'insensitive' }, trendyolCategoryId: { not: null } } }))
+      ?? (await this.prisma.category.findFirst({ where: { name: { contains: 'bambu', mode: 'insensitive' } } }));
     const brand = STORE_DEFAULT_BRAND[store];
 
     const seriesMap = (await this.readSetting<Record<string, number>>(mapKey(store))) ?? {};
@@ -426,7 +437,9 @@ export class BambooSeriesService {
     const errors: string[] = [];
     for (const row of rows) {
       const content = contentFor(row.pack);
-      if (!content?.product) { errors.push(`${row.key}: içerik alınacak seri ilanı (ürün kartı olan) bulunamadı`); continue; }
+      const srcProduct = content?.product ?? fallbackProduct;
+      const categoryId = content?.product?.categoryId ?? bambooCategory?.id ?? fallbackProduct?.categoryId;
+      if (!content || !categoryId) { errors.push(`${row.key}: içerik alınacak bambu ilanı / bambu kategorisi bulunamadı`); continue; }
       const code = row.plannedModelCode as string;
       // Flora: Erhan ilanıyla aynı ad/açıklama olmasın (iki mağaza bağımsız görünmeli)
       const packWord = `${row.pack}'${row.pack === 10 ? 'lu' : 'li'}`;
@@ -458,12 +471,12 @@ export class BambooSeriesService {
             || await tx.trendyolProductVariant.findFirst({ where: { OR: [{ currentModelCode: { equals: code, mode: 'insensitive' } }, { proposedModelCode: { equals: code, mode: 'insensitive' } }] }, select: { id: true } });
           if (taken) throw new Error(`model kodu ${code} zaten var`);
           const barcode = await this.productCenter.nextEan13Barcode(tx, store);
-          const src = content.product!;
+          const src = srcProduct;
           const product = await tx.product.create({
             data: {
               productName: name,
               modelCode: code,
-              categoryId: src.categoryId,
+              categoryId,
               barcode,
               stockQuantity: stock,
               costPrice: row.cost,
@@ -474,16 +487,16 @@ export class BambooSeriesService {
               marketPrice: price,
               listPrice: Math.ceil(price * 1.1),
               imageUrls: templateImages as Prisma.InputJsonValue,
-              brand: flora ? brand : src.brand,
-              vatRate: src.vatRate,
-              origin: src.origin,
-              colorVariant: src.colorVariant,
-              material: src.material,
+              brand: flora ? brand : src?.brand ?? content.brand ?? brand,
+              vatRate: src?.vatRate ?? 20,
+              origin: src?.origin ?? 'Türkiye',
+              colorVariant: src?.colorVariant ?? content.productColor ?? 'Yeşil',
+              material: src?.material ?? null,
               productHeight: `${row.size} cm`,
               stemCount: row.pack,
               leafCount: row.leaves * row.pack,
-              catalogCategory: src.catalogCategory,
-              catalogSubCategory: src.catalogSubCategory,
+              catalogCategory: src?.catalogCategory ?? content.catalogCategory ?? (flora ? null : 'Bambu'),
+              catalogSubCategory: src?.catalogSubCategory ?? content.catalogSubCategory ?? null,
               storeCode: store,
               status: 'ACTIVE',
               description,
