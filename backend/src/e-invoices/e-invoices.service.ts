@@ -678,6 +678,7 @@ export class EInvoicesService {
           providerRef: result.providerRef ?? documentUuid,
           pdfUrl: result.pdfUrl ?? null,
           issuedAt: new Date(),
+          errorMessage: null,
         },
       });
       if (ref.sourceType === 'RETAIL_SALE' && settings.environment === 'PROD') {
@@ -705,6 +706,11 @@ export class EInvoicesService {
           });
           if (!uploadResult.ok) {
             this.logger.warn(`N11 fatura yükleme başarısız (sipariş ${order.externalOrderId}): ${uploadResult.message}`);
+            // Fatura kesildi ama N11'e gitmedi: ekranda görünsün (N11 panelinden elle yüklenmeli)
+            await this.prisma.eInvoice.update({
+              where: { id: record.id },
+              data: { errorMessage: `N11'e otomatik yüklenemedi — N11 panelinden elle yükleyin. ${uploadResult.message}`.slice(0, 1000) },
+            }).catch(() => undefined);
           } else {
             this.logger.log(`N11 fatura yüklendi: sipariş ${order.externalOrderId}, fatura ${result.invoiceNumber}`);
           }

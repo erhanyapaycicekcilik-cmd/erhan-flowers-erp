@@ -580,6 +580,7 @@ export default function EDonusumPage() {
                         <StatusBadge row={r} />
                         {r.provider.endsWith('_TEST') && <span className="ml-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">TEST</span>}
                         {r.status === 'ERROR' && r.errorMessage && <div className="mt-1 max-w-sm text-xs text-red-600">{r.errorMessage}</div>}
+                        {r.status === 'ISSUED' && r.errorMessage && <div className="mt-1 max-w-sm text-xs font-semibold text-orange-700">{r.errorMessage}</div>}
                       </td>
                       <td className="px-3 py-2">{date(r.issuedAt ?? r.createdAt)}</td>
                       <td className="px-3 py-2 text-right">
