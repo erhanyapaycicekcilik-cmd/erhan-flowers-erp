@@ -69,6 +69,8 @@ export type EInvoiceDraft = {
   } | null;
   lines: EInvoiceDraftLine[];
   totalInclVat: number;
+  /** Faturanın açıklama bölümüne eklenecek satırlar (indirim, pazaryeri zorunlu açıklaması) */
+  notes?: string[];
   /** Dükkan satışı kanalı: STORE, PHONE, WHATSAPP, INSTAGRAM vb. */
   retailChannel?: string | null;
 };

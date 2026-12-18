@@ -386,7 +386,7 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
       userId: session.userId,
       source: 'WEB',
       localReferenceId: `${d.sourceType}-${d.sourceId}`.slice(0, 127),
-      notes: [`Sipariş/Satış No: ${d.sourceNumber}`],
+      notes: [`Sipariş/Satış No: ${d.sourceNumber}`, ...(d.notes ?? [])],
       recipientInfo,
       currencyInfo: { currency: d.currency || 'TRY' },
       invoiceInfo: { invoiceType: 'EARSIVFATURA', invoiceTypeCode: 'SATIS', invoiceUuid: documentUuid },
