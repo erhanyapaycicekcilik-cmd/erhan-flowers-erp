@@ -97,6 +97,26 @@ export function platformInvoiceAmount(platform: string, raw: Record<string, unkn
   return null;
 }
 
+/**
+ * Pazaryeri ilanındaki KDV oranı: önce siparişin kendi satırındaki oran, yoksa ERP'nin o pazaryerine
+ * ilanı açarken gönderdiği oran. Fatura KDV'si pazaryerinin gösterdiği KDV ile aynı olmalı.
+ */
+const PLATFORM_LISTING_VAT: Record<string, number> = {
+  // n11.adapter.ts ürün açma ve fiyat/stok güncellemesinde vatRate: 10 gönderir
+  N11: 10,
+};
+const VAT_FIELDS = ['vatRate', 'vat', 'vatPercentage', 'vatPercent', 'taxRate', 'kdvRate', 'kdv'];
+export function platformLineVat(platform: string, rawLine: Record<string, unknown> | null | undefined): number | null {
+  for (const k of VAT_FIELDS) {
+    if (rawLine && has(rawLine, k)) {
+      const v = num(rawLine[k]);
+      const rate = v > 0 && v < 1 ? Math.round(v * 100) : Math.round(v);
+      if ([0, 1, 8, 10, 18, 20].includes(rate)) return rate;
+    }
+  }
+  return PLATFORM_LISTING_VAT[platform.toUpperCase()] ?? null;
+}
+
 /** Ürün satırlarını platformun bildirdiği fatura tutarına oturtur (indirim oransal dağıtılır, toplam kuruşu kuruşuna aynı) */
 export function fitLinesToTotal(lines: DraftLine[], target: number): DraftLine[] {
   const sum = lines.reduce((a, l) => a + l.totalInclVat, 0);
@@ -464,7 +484,13 @@ export class EInvoicesService {
           `${order.platform} fatura tutarı (${formatTl(invoiceTotal)} TL) ürünlerin liste fiyatının (${formatTl(itemsGross)} TL) yarısından az; tutar doğrulanamadı, fatura kesilmedi. Pazaryeri panelindeki mağaza fatura tutarını kontrol edin.`,
         );
       }
-      const finalLines = fitLinesToTotal(lines, goodsTotal);
+      // KDV oranı pazaryeri ilanındaki orandan (N11 ilanları %10); bulunamazsa ayardaki oran
+      const rawOrderLines = rawLinesOf(raw);
+      const vatFitted = lines.map((l, i) => {
+        const rate = platformLineVat(order.platform, rawOrderLines && rawOrderLines.length === lines.length ? rawOrderLines[i] : rawOrderLines?.[0]);
+        return rate === null ? l : { ...l, vatRate: rate };
+      });
+      const finalLines = fitLinesToTotal(vatFitted, goodsTotal);
       if (cargoInside) finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: cargo, vatRate: vat, totalInclVat: cargo });
       const discount = round(itemsGross - goodsTotal);
       const notes: string[] = [];
