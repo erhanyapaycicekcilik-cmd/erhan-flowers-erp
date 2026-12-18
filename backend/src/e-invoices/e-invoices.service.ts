@@ -48,64 +48,66 @@ function withNeighborhood(addr: Record<string, unknown> | null): string | null {
   return text;
 }
 
-/** N11 satırındaki satıcı (mağaza) indirimi toplamı; n11'in kendi karşıladığı indirim (mall/puan) düşülmez */
-function n11SellerDiscount(raw: Record<string, unknown> | null): number | null {
-  const rawLines = (Array.isArray(raw?.lines) ? raw!.lines : Array.isArray(raw?.orderItems) ? raw!.orderItems : null) as Array<Record<string, unknown>> | null;
-  if (!rawLines || !rawLines.length) return null;
-  let total = 0;
-  let found = false;
-  for (const l of rawLines) {
-    const qty = num(l.quantity) || 1;
-    const gross = num(l.price ?? l.unitPrice) * qty;
-    const explicit = num(l.totalSellerDiscountPrice);
-    const parts = num(l.sellerDiscount) + num(l.sellerCouponDiscount);
-    if (explicit > 0) { total += explicit; found = true; continue; }
-    const invoiceAmount = num(l.sellerInvoiceAmount);
-    if (invoiceAmount > 0 && gross > 0) {
-      // Satır toplamı mı birim mi? Birim fiyattan büyükse satır toplamıdır
-      const lineInvoice = qty > 1 && invoiceAmount <= gross / qty + 0.01 ? invoiceAmount * qty : invoiceAmount;
-      if (lineInvoice < gross) total += gross - lineInvoice;
-      found = true;
-      continue;
-    }
-    if (parts > 0) { total += parts; found = true; }
+const rawLinesOf = (raw: Record<string, unknown> | null): Array<Record<string, unknown>> | null => {
+  if (!raw) return null;
+  for (const k of ['lines', 'orderItems', 'items', 'orderLines']) {
+    const v = raw[k];
+    if (Array.isArray(v) && v.length) return v as Array<Record<string, unknown>>;
   }
-  return found ? total : null;
-}
+  return null;
+};
+const has = (o: Record<string, unknown> | null | undefined, k: string) =>
+  !!o && o[k] !== undefined && o[k] !== null && o[k] !== '' && Number.isFinite(num(o[k]));
 
 /**
- * Pazaryeri faturası müşterinin ödediği tutardan kesilir: ürün satırları indirimsiz fiyatla
- * geliyorsa indirim satırlara oransal dağıtılır.
+ * Pazaryerinin bildirdiği "satıcının keseceği fatura tutarı" (müşterinin ödediği, mağaza indirimi düşülmüş).
+ * Tahmin YOK: platform bu tutarı vermiyorsa null döner ve fatura kesilmez.
  */
-export function applyMarketplaceDiscount(
-  platform: string,
-  raw: Record<string, unknown> | null,
-  lines: DraftLine[],
-  orderTotal: number,
-  cargo: number,
-): { lines: DraftLine[]; discount: number } {
-  const itemsSum = lines.reduce((a, l) => a + l.totalInclVat, 0);
-  let discount = 0;
-  if (platform.toUpperCase() === 'N11') {
-    const seller = n11SellerDiscount(raw);
-    if (seller !== null) discount = seller;
-    else if (orderTotal > 0 && orderTotal < itemsSum - 0.01) discount = itemsSum - orderTotal;
-  } else if (orderTotal > 0) {
-    // Sipariş tutarı kargo dahil olabilir; ürün toplamı + kargodan azsa aradaki fark indirimdir
-    const withCargo = itemsSum + (cargo > 0 ? cargo : 0);
-    const base = cargo > 0 && Math.abs(orderTotal - itemsSum) < 0.01 ? itemsSum : withCargo;
-    if (orderTotal < base - 0.01) discount = base - orderTotal;
+export function platformInvoiceAmount(platform: string, raw: Record<string, unknown> | null): { amount: number; field: string } | null {
+  const p = platform.toUpperCase();
+  const lines = rawLinesOf(raw);
+  if (p === 'N11') {
+    // n11: satır başına "Mağaza Fatura Tutarı" (sellerInvoiceAmount, satır toplamı)
+    if (lines && lines.every((l) => has(l, 'sellerInvoiceAmount'))) {
+      return { amount: lines.reduce((a, l) => a + num(l.sellerInvoiceAmount), 0), field: 'lines[].sellerInvoiceAmount' };
+    }
+    return null;
   }
-  discount = Math.round(discount * 100) / 100;
-  if (discount <= 0.009 || itemsSum <= 0 || discount >= itemsSum) return { lines, discount: 0 };
-  const factor = (itemsSum - discount) / itemsSum;
-  let remaining = Math.round((itemsSum - discount) * 100) / 100;
-  const out = lines.map((l, i) => {
+  if (p === 'IDEFIX') {
+    if (has(raw, 'discountedTotalPrice')) return { amount: num(raw!.discountedTotalPrice), field: 'discountedTotalPrice' };
+    if (lines && lines.every((l) => has(l, 'discountedPrice'))) {
+      return {
+        amount: lines.reduce((a, l) => a + num(l.discountedPrice) * (num(l.totalQuantity ?? l.quantity) || 1), 0),
+        field: 'items[].discountedPrice',
+      };
+    }
+    return null;
+  }
+  if (p === 'TRENDYOL') {
+    // Trendyol paket: totalPrice = satıcı indirimleri düşülmüş paket tutarı
+    if (has(raw, 'totalPrice')) return { amount: num(raw!.totalPrice), field: 'totalPrice' };
+    return null;
+  }
+  if (p === 'HEPSIBURADA') {
+    if (lines && lines.every((l) => has(l, 'totalPrice') && typeof l.totalPrice !== 'object')) {
+      return { amount: lines.reduce((a, l) => a + num(l.totalPrice), 0), field: 'items[].totalPrice' };
+    }
+    return null;
+  }
+  return null;
+}
+
+/** Ürün satırlarını platformun bildirdiği fatura tutarına oturtur (indirim oransal dağıtılır, toplam kuruşu kuruşuna aynı) */
+export function fitLinesToTotal(lines: DraftLine[], target: number): DraftLine[] {
+  const sum = lines.reduce((a, l) => a + l.totalInclVat, 0);
+  if (sum <= 0) return lines;
+  const factor = target / sum;
+  let remaining = Math.round(target * 100) / 100;
+  return lines.map((l, i) => {
     const total = i === lines.length - 1 ? remaining : Math.round(l.totalInclVat * factor * 100) / 100;
     remaining = Math.round((remaining - total) * 100) / 100;
     return { ...l, totalInclVat: total, unitPriceInclVat: Math.round((total / (l.quantity || 1)) * 100) / 100 };
   });
-  return { lines: out, discount };
 }
 
 const SETTINGS_KEY = 'einvoice_settings';
@@ -428,14 +430,35 @@ export class EInvoicesService {
         ? rawLines
         : [{ name: `${order.platform} Siparişi #${order.orderNumber}`, quantity: 1, unitPriceInclVat: round(Number(order.totalAmount)), vatRate: vat, totalInclVat: Number(order.totalAmount) }];
       const raw = order.rawPayload as Record<string, unknown> | null;
-      // Fatura = müşterinin ödediği tutar: satıcı (mağaza) indirimi ürün satırlarından düşülür
-      const discounted = applyMarketplaceDiscount(order.platform, raw, lines, Number(order.totalAmount), Number(order.cargoAmount));
-      const finalLines = discounted.lines;
-      if (Number(order.cargoAmount) > 0) {
-        finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: Number(order.cargoAmount), vatRate: vat, totalInclVat: Number(order.cargoAmount) });
+      // Fatura tutarı HESAPLANMAZ: pazaryerinin bildirdiği satıcı fatura tutarı kullanılır. Yoksa fatura kesilmez.
+      const reported = platformInvoiceAmount(order.platform, raw);
+      if (!reported || !(reported.amount > 0)) {
+        const keys = [...Object.keys(raw ?? {}), ...Object.keys(rawLinesOf(raw)?.[0] ?? {}).map((k) => `satır.${k}`)].slice(0, 60).join(', ');
+        throw new BadRequestException(
+          `${order.platform} bu sipariş için satıcı fatura tutarını bildirmedi; tahminle fatura kesilmez. Faturayı pazaryeri panelindeki "mağaza fatura tutarı" ile portaldan kesin. (Gelen alanlar: ${keys || 'yok'})`,
+        );
       }
+      const invoiceTotal = round(reported.amount);
+      const itemsGross = round(lines.reduce((a, l) => a + l.totalInclVat, 0));
+      const cargo = Number(order.cargoAmount) > 0 ? Number(order.cargoAmount) : 0;
+      // Kargo müşteriden alındıysa ve bildirilen tutarın içindeyse ayrı satır; değilse sadece ürünler
+      const cargoInside = cargo > 0 && invoiceTotal >= itemsGross + cargo - 0.01;
+      const goodsTotal = round(invoiceTotal - (cargoInside ? cargo : 0));
+      if (goodsTotal > itemsGross + 1) {
+        throw new BadRequestException(
+          `${order.platform} fatura tutarı (${formatTl(invoiceTotal)} TL) ürünlerin liste fiyatından (${formatTl(itemsGross)} TL) yüksek; tutarsız veri, fatura kesilmedi.`,
+        );
+      }
+      if (goodsTotal < itemsGross * 0.5) {
+        throw new BadRequestException(
+          `${order.platform} fatura tutarı (${formatTl(invoiceTotal)} TL) ürünlerin liste fiyatının (${formatTl(itemsGross)} TL) yarısından az; tutar doğrulanamadı, fatura kesilmedi. Pazaryeri panelindeki mağaza fatura tutarını kontrol edin.`,
+        );
+      }
+      const finalLines = fitLinesToTotal(lines, goodsTotal);
+      if (cargoInside) finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: cargo, vatRate: vat, totalInclVat: cargo });
+      const discount = round(itemsGross - goodsTotal);
       const notes: string[] = [];
-      if (discounted.discount > 0.009) notes.push(`Mağaza indirimi ${formatTl(discounted.discount)} TL satır tutarlarından düşülmüştür.`);
+      if (discount > 0.009) notes.push(`Mağaza indirimi ${formatTl(discount)} TL satır tutarlarından düşülmüştür.`);
       const agent = PAYMENT_AGENT_NOTES[order.platform.toUpperCase()];
       if (agent) notes.push(agent);
       const rawAddr = (raw?.deliveryAddress ?? raw?.shippingAddress ?? null) as Record<string, unknown> | null;
@@ -466,7 +489,7 @@ export class EInvoicesService {
           paymentAgent: order.platform, // IDEFIX, TRENDYOL, N11 vb. — API zorunlu
         },
         lines: finalLines,
-        totalInclVat: round(finalLines.reduce((a, l) => a + l.totalInclVat, 0)),
+        totalInclVat: invoiceTotal,
         notes,
       };
     }
