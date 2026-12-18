@@ -434,6 +434,16 @@ export class EInvoicesService {
       if (Number(order.cargoAmount) > 0) {
         finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: Number(order.cargoAmount), vatRate: vat, totalInclVat: Number(order.cargoAmount) });
       }
+      // Koruma: fatura, pazaryerinin bildirdiği sipariş tutarından (müşterinin ödediği) fazla olamaz
+      const invoiceTotal = round(finalLines.reduce((a, l) => a + l.totalInclVat, 0));
+      const orderTotal = Number(order.totalAmount);
+      const itemsGross = lines.reduce((a, l) => a + l.totalInclVat, 0);
+      const cargoOutside = Number(order.cargoAmount) > 0 && Math.abs(itemsGross - orderTotal) < 0.01 ? Number(order.cargoAmount) : 0;
+      if (orderTotal > 0 && invoiceTotal > orderTotal + cargoOutside + 1) {
+        throw new BadRequestException(
+          `Fatura tutarı (${formatTl(invoiceTotal)} TL) siparişte müşterinin ödediği tutardan (${formatTl(orderTotal + cargoOutside)} TL) fazla; fazla fatura kesilmesin diye durduruldu. Pazaryeri panelinde mağaza fatura tutarını kontrol edin.`,
+        );
+      }
       const notes: string[] = [];
       if (discounted.discount > 0.009) notes.push(`Mağaza indirimi ${formatTl(discounted.discount)} TL satır tutarlarından düşülmüştür.`);
       const agent = PAYMENT_AGENT_NOTES[order.platform.toUpperCase()];
@@ -466,7 +476,7 @@ export class EInvoicesService {
           paymentAgent: order.platform, // IDEFIX, TRENDYOL, N11 vb. — API zorunlu
         },
         lines: finalLines,
-        totalInclVat: round(finalLines.reduce((a, l) => a + l.totalInclVat, 0)),
+        totalInclVat: invoiceTotal,
         notes,
       };
     }
