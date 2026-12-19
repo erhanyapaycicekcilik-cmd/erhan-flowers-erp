@@ -48,6 +48,22 @@ function withNeighborhood(addr: Record<string, unknown> | null): string | null {
   return text;
 }
 
+/** Hata mesajı için ham siparişteki tutar alanları (ad=değer); kimlik/telefon/barkod gibi alanlar hariç */
+function amountFields(obj: Record<string, unknown> | null, prefix: string): string[] {
+  if (!obj) return [];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (/(^id$|Id$|_id$)/.test(k) || /(number|code|phone|barcode|sku|gsm|tckn|taxno|taxnumber|taxoffice|zip|postal|date|status|^count$|quantity)/i.test(k)) continue;
+    let val: unknown = v;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const o = v as Record<string, unknown>;
+      val = o.value ?? o.amount ?? o.price;
+    }
+    if (typeof val === 'number' || (typeof val === 'string' && /^-?\d+([.,]\d+)?$/.test(val.trim()))) out.push(`${prefix}${k}=${val}`);
+  }
+  return out;
+}
+
 const rawLinesOf = (raw: Record<string, unknown> | null): Array<Record<string, unknown>> | null => {
   if (!raw) return null;
   for (const k of ['lines', 'orderItems', 'items', 'orderLines']) {
@@ -463,9 +479,9 @@ export class EInvoicesService {
       // Fatura tutarı HESAPLANMAZ: pazaryerinin bildirdiği satıcı fatura tutarı kullanılır. Yoksa fatura kesilmez.
       const reported = platformInvoiceAmount(order.platform, raw);
       if (!reported || !(reported.amount > 0)) {
-        const keys = [...Object.keys(raw ?? {}), ...Object.keys(rawLinesOf(raw)?.[0] ?? {}).map((k) => `satır.${k}`)].slice(0, 60).join(', ');
+        const amounts = [...amountFields(raw, ''), ...amountFields(rawLinesOf(raw)?.[0] ?? null, 'satır.')].slice(0, 40).join(', ');
         throw new BadRequestException(
-          `${order.platform} bu sipariş için satıcı fatura tutarını bildirmedi; tahminle fatura kesilmez. Faturayı pazaryeri panelindeki "mağaza fatura tutarı" ile portaldan kesin. (Gelen alanlar: ${keys || 'yok'})`,
+          `${order.platform} bu sipariş için satıcı fatura tutarı tanımlı değil; tahminle fatura kesilmez. Faturayı pazaryeri panelindeki fatura tutarıyla portaldan kesin. (Gelen tutarlar: ${amounts || 'yok'})`,
         );
       }
       const invoiceTotal = round(reported.amount);
