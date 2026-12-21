@@ -1786,11 +1786,50 @@ export class OrderSyncService {
       }
     }
 
+    // Pazarama sipariş listesi resmi olarak POST + tarih aralığı ile çalışır; GET boş/hatalı dönerse bu yol denenir
+    if (allOrders.length === 0) {
+      const fmt = (d: Date) => d.toISOString().slice(0, 10);
+      let lastErr = '';
+      for (let end = Date.now(); end > lookback; end -= 14 * 24 * 60 * 60 * 1000) {
+        const start = Math.max(lookback, end - 14 * 24 * 60 * 60 * 1000);
+        for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
+          const res = await fetch(`${PAZARAMA_API}/order/getOrdersForApi`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ pageSize: 100, pageNumber, startDate: fmt(new Date(start)), endDate: fmt(new Date(end + 24 * 60 * 60 * 1000)) }),
+            signal: AbortSignal.timeout(20000),
+          }).catch((e) => { lastErr = e instanceof Error ? e.message : String(e); return null; });
+          if (!res || !res.ok) {
+            if (res) lastErr = `HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`;
+            break;
+          }
+          const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+          const d = data.data as unknown;
+          const items: Array<Record<string, unknown>> = Array.isArray(d) ? d as Array<Record<string, unknown>>
+            : Array.isArray((d as any)?.orderList) ? (d as any).orderList
+            : Array.isArray((d as any)?.items) ? (d as any).items : [];
+          if (items.length === 0) break;
+          allOrders.push(...items);
+          if (items.length < 100) break;
+        }
+      }
+      if (allOrders.length === 0 && lastErr) this.logger.warn(`Pazarama sipariş listesi alınamadı: ${lastErr}`);
+    }
+
     this.logger.log(`Pazarama'dan ${allOrders.length} siparis cekildi.`);
+    // Tutarlar sayı ya da { value } nesnesi olarak gelebilir
+    const amt = (...vals: unknown[]): number => {
+      for (const v of vals) {
+        const x = v && typeof v === 'object' ? ((v as any).value ?? (v as any).amount) : v;
+        const n = Number(typeof x === 'string' ? x.replace(',', '.') : x);
+        if (x != null && x !== '' && Number.isFinite(n)) return n;
+      }
+      return 0;
+    };
     let newOrders = 0;
 
     for (const order of allOrders) {
-      const externalOrderId = String(order.id ?? order.orderId ?? order.orderNumber ?? order.orderCode ?? '');
+      const externalOrderId = String(order.orderId ?? order.id ?? order.orderNumber ?? order.orderCode ?? '');
       if (!externalOrderId) continue;
       const rawDate = order.orderDate ?? order.createdAt;
       const orderDate = rawDate ? new Date(String(rawDate)) : null;
@@ -1803,14 +1842,19 @@ export class OrderSyncService {
       const pazaramaStatusMap: Record<string, string> = {
         '1': 'CONFIRMED', '2': 'PREPARING', '3': 'OUT_FOR_DELIVERY', '4': 'DELIVERED', '5': 'CANCELLED',
       };
-      const rawStatusCode = String(order.status ?? '');
+      const rawStatusCode = String(order.orderStatus ?? order.status ?? '');
       const erpStatus = pazaramaStatusMap[rawStatusCode] ?? 'CONFIRMED';
 
       if (existing) {
         const needsRebuild = Number(existing.totalAmount) === 0 && existing.items.length === 0;
         if (!needsRebuild) {
-          if (erpStatus && existing.status !== erpStatus) {
-            await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data: { status: erpStatus } });
+          const fixedTotal = amt(order.orderAmount, order.totalAmount, order.totalPrice, order.total, order.netTotal);
+          const data: Record<string, unknown> = {};
+          if (erpStatus && existing.status !== erpStatus) data.status = erpStatus;
+          // Eskiden tutarı 0 kaydedilen siparişler (tutar nesne olarak geliyordu) düzeltilir → fatura listesine düşer
+          if (Number(existing.totalAmount) === 0 && fixedTotal > 0) { data.totalAmount = fixedTotal; data.rawPayload = order as object; }
+          if (Object.keys(data).length) {
+            await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data });
           }
           continue;
         }
@@ -1837,8 +1881,8 @@ export class OrderSyncService {
           orderNumber: String(order.orderNumber ?? order.orderCode ?? externalOrderId),
           status: erpStatus,
           customerName,
-          totalAmount: Number(order.totalAmount ?? order.totalPrice ?? order.total ?? order.netTotal ?? 0),
-          cargoAmount: Number(order.shippingAmount ?? order.cargoAmount ?? 0),
+          totalAmount: amt(order.orderAmount, order.totalAmount, order.totalPrice, order.total, order.netTotal),
+          cargoAmount: amt(order.shippingAmount, order.cargoAmount),
           currency: 'TRY',
           orderDate,
           rawPayload: order as object,
@@ -1850,7 +1894,7 @@ export class OrderSyncService {
         const sku = line.sku ?? line.productCode ?? line.barcode ?? null;
         const barcode = line.barcode ?? line.productCode ?? null;
         const qty = Number(line.quantity ?? line.count ?? 1);
-        const unitPrice = Number(line.price ?? line.salePrice ?? line.unitPrice ?? 0);
+        const unitPrice = amt(line.salePrice, line.price, line.unitPrice, line.listPrice);
 
         let stockCard: { id: number; imagePath: string | null } | null = null;
         if (barcode) stockCard = await this.prisma.stockCard.findFirst({ where: { barcode: String(barcode), status: 'ACTIVE' }, select: { id: true, imagePath: true } });
@@ -1859,7 +1903,7 @@ export class OrderSyncService {
         await this.prisma.marketplaceOrderItem.create({
           data: {
             orderId: savedPazaramaOrder.id,
-            productName: String(line.productName ?? line.name ?? line.title ?? 'Bilinmeyen Ürün'),
+            productName: String(line.productName ?? line.name ?? line.title ?? (line.product as any)?.name ?? 'Bilinmeyen Ürün'),
             sku: sku ? String(sku) : null,
             barcode: barcode ? String(barcode) : null,
             quantity: qty,
