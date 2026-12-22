@@ -79,9 +79,63 @@ const has = (o: Record<string, unknown> | null | undefined, k: string) =>
  * Pazaryerinin bildirdiği "satıcının keseceği fatura tutarı" (müşterinin ödediği, mağaza indirimi düşülmüş).
  * Tahmin YOK: platform bu tutarı vermiyorsa null döner ve fatura kesilmez.
  */
-export function platformInvoiceAmount(platform: string, raw: Record<string, unknown> | null): { amount: number; field: string } | null {
+/** Pazarama tutarları sayı veya {value} nesnesi olabilir */
+const pzAmt = (v: unknown): number | null => {
+  if (v === undefined || v === null || v === '') return null;
+  const x = v && typeof v === 'object' ? ((v as Record<string, unknown>).value ?? (v as Record<string, unknown>).amount) : v;
+  if (x === undefined || x === null || x === '') return null;
+  const n = num(x);
+  return Number.isFinite(n) ? n : null;
+};
+const VALID_VAT = [1, 8, 10, 18, 20];
+
+export function platformInvoiceAmount(
+  platform: string,
+  raw: Record<string, unknown> | null,
+): { amount: number; field: string; vatRate?: number } | null {
   const p = platform.toUpperCase();
   const lines = rawLinesOf(raw);
+  if (p === 'PAZARAMA') {
+    // Pazarama panelinde "Ara Toplam" (orderAmount) satıcının fatura tutarıdır; "Pazarama İndirimi" Pazarama'nın
+    // karşıladığı indirimdir, faturadan düşülmez. Doğrulama: panelde KDV = Ara Toplam üzerinden (ör. 526427188:
+    // ara toplam 1.307,64, Pazarama indirimi −26,15 −75,00, KDV 217,94 = 1.307,64 × 20/120, müşteri ödedi 1.206,49).
+    if (!raw) return null;
+    // Satıcının (mağazanın) karşıladığı bir indirim varsa tutar belirsiz → kesilmez
+    for (const [k, v] of Object.entries(raw)) {
+      if (/(seller|merchant|store|shop|satici|magaza).*discount|discount.*(seller|merchant|store|shop|satici|magaza)/i.test(k) && (pzAmt(v) ?? 0) > 0) {
+        return null;
+      }
+    }
+    let field = '';
+    let amount: number | null = null;
+    for (const k of ['orderAmount', 'totalAmount', 'subTotal', 'subtotal']) {
+      const a = pzAmt(raw[k]);
+      if (a !== null && a > 0) { amount = a; field = k; break; }
+    }
+    if (amount === null && lines?.length) {
+      const sums = lines.map((l) => pzAmt(l.totalPrice) ?? (pzAmt(l.salePrice) ?? NaN) * (num(l.quantity) || 1));
+      if (sums.every((x) => Number.isFinite(x) && x > 0)) { amount = sums.reduce((a, b) => a + b, 0); field = 'items[].totalPrice'; }
+    }
+    if (amount === null) return null;
+    // Platformun KDV tutarı varsa tutarla tutarlı olmalı; oran da buradan
+    let tax: number | null = null;
+    for (const k of ['taxAmount', 'vatAmount', 'totalTaxAmount', 'totalVatAmount', 'kdvAmount', 'totalTax', 'totalVat']) {
+      const t = pzAmt(raw[k]);
+      if (t !== null && t > 0) { tax = t; break; }
+    }
+    if (tax === null && lines?.length) {
+      for (const k of ['taxAmount', 'vatAmount', 'kdvAmount']) {
+        const ts = lines.map((l) => pzAmt(l[k]));
+        if (ts.every((t) => t !== null)) { const sum = (ts as number[]).reduce((a, b) => a + b, 0); if (sum > 0) { tax = sum; break; } }
+      }
+    }
+    if (tax !== null) {
+      const rate = VALID_VAT.find((r) => Math.abs((amount as number) * r / (100 + r) - (tax as number)) <= 0.05 + (lines?.length ?? 1) * 0.01);
+      if (rate === undefined) return null; // tutar ile KDV tutmuyor → doğrulanamadı
+      return { amount, field, vatRate: rate };
+    }
+    return { amount, field };
+  }
   if (p === 'N11') {
     // n11: satır başına "Mağaza Fatura Tutarı" (sellerInvoiceAmount, satır toplamı)
     if (lines && lines.every((l) => has(l, 'sellerInvoiceAmount'))) {
@@ -504,7 +558,7 @@ export class EInvoicesService {
       // KDV oranı pazaryeri ilanındaki orandan (N11 ilanları %10); bulunamazsa ayardaki oran
       const rawOrderLines = rawLinesOf(raw);
       const vatFitted = lines.map((l, i) => {
-        const rate = platformLineVat(order.platform, rawOrderLines && rawOrderLines.length === lines.length ? rawOrderLines[i] : rawOrderLines?.[0]);
+        const rate = reported.vatRate ?? platformLineVat(order.platform, rawOrderLines && rawOrderLines.length === lines.length ? rawOrderLines[i] : rawOrderLines?.[0]);
         return rate === null ? l : { ...l, vatRate: rate };
       });
       const finalLines = fitLinesToTotal(vatFitted, goodsTotal);
