@@ -45,6 +45,8 @@ interface TrendyolOrder {
 @Injectable()
 export class OrderSyncService {
   private readonly logger = new Logger(OrderSyncService.name);
+  /** Son Pazarama senkronunun adım adım sonucu (e-Dönüşüm'deki "Pazarama tanı" için) */
+  private pazaramaDiag: Record<string, unknown> = {};
   private readonly platform = 'TRENDYOL';
   private readonly lookbackDays = 30;
 
@@ -1703,6 +1705,8 @@ export class OrderSyncService {
   }
 
   async runPazaramaSync(): Promise<{ processed: number; newOrders: number }> {
+    const diag: Record<string, unknown> = { at: new Date().toISOString(), get: [] as string[], post: [] as string[] };
+    this.pazaramaDiag = diag;
     let apiKey = process.env.PAZARAMA_API_KEY ?? '';
     let apiSecret = process.env.PAZARAMA_API_SECRET ?? '';
 
@@ -1727,6 +1731,7 @@ export class OrderSyncService {
 
     if (!apiKey || !apiSecret) {
       this.logger.warn('Pazarama credentials bulunamadi, sync atlanıyor.');
+      diag.error = 'Pazarama API anahtarı/şifresi bulunamadı (Entegrasyon Merkezi → Pazarama)';
       return { processed: 0, newOrders: 0 };
     }
 
@@ -1761,6 +1766,7 @@ export class OrderSyncService {
 
     if (!token) {
       this.logger.warn('Pazarama token alınamadı, sync atlanıyor.');
+      diag.error = 'Pazarama giriş (token) alınamadı — API anahtarı/şifresi hatalı olabilir';
       return { processed: 0, newOrders: 0 };
     }
 
@@ -1773,9 +1779,11 @@ export class OrderSyncService {
       let page = 0;
       while (page < 10) {
         const url = `${PAZARAMA_API}/order/getOrdersForApi?status=${statusCode}&pageSize=50&pageIndex=${page}`;
-        const res = await fetch(url, { headers }).catch(() => null);
-        if (!res || !res.ok) break;
-        const data = await res.json() as { data?: { orderList?: Array<Record<string, unknown>> } | Array<Record<string, unknown>> };
+        const res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) }).catch((e) => { (diag.get as string[]).push(`durum ${statusCode}: ${e instanceof Error ? e.message : e}`); return null; });
+        if (!res) break;
+        if (!res.ok) { (diag.get as string[]).push(`durum ${statusCode}: HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 150)}`); break; }
+        const data = await res.json().catch(() => ({})) as { data?: { orderList?: Array<Record<string, unknown>> } | Array<Record<string, unknown>> };
+        if (page === 0) (diag.get as string[]).push(`durum ${statusCode}: HTTP 200, ${Array.isArray(data.data) ? data.data.length : ((data.data as any)?.orderList?.length ?? 'liste yok: ' + JSON.stringify(data).slice(0, 120))}`);
         const items: Array<Record<string, unknown>> = Array.isArray(data.data)
           ? data.data
           : (data.data as any)?.orderList ?? [];
@@ -1801,9 +1809,11 @@ export class OrderSyncService {
           }).catch((e) => { lastErr = e instanceof Error ? e.message : String(e); return null; });
           if (!res || !res.ok) {
             if (res) lastErr = `HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`;
+            (diag.post as string[]).push(`${fmt(new Date(start))}: ${lastErr}`);
             break;
           }
           const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+          if (pageNumber === 1) (diag.post as string[]).push(`${fmt(new Date(start))}: HTTP 200, ${JSON.stringify(data).slice(0, 120)}`);
           const d = data.data as unknown;
           const items: Array<Record<string, unknown>> = Array.isArray(d) ? d as Array<Record<string, unknown>>
             : Array.isArray((d as any)?.orderList) ? (d as any).orderList
@@ -1817,6 +1827,8 @@ export class OrderSyncService {
     }
 
     this.logger.log(`Pazarama'dan ${allOrders.length} siparis cekildi.`);
+    diag.fetched = allOrders.length;
+    if (allOrders[0]) diag.sampleKeys = Object.keys(allOrders[0]).slice(0, 40);
     // Tutarlar sayı ya da { value } nesnesi olarak gelebilir
     const amt = (...vals: unknown[]): number => {
       for (const v of vals) {
@@ -2069,6 +2081,25 @@ export class OrderSyncService {
       where: { platform: 'IDEFIX' },
       select: { externalOrderId: true, totalAmount: true, rawPayload: true },
     });
+  }
+
+  /** Pazarama siparişleri neden gelmiyor: senkronu çalıştırır, adımları + veritabanındaki durumu döndürür */
+  async diagnosePazarama(): Promise<Record<string, unknown>> {
+    let result: unknown = null;
+    try { result = await this.runPazaramaSync(); } catch (err) { this.pazaramaDiag.error = err instanceof Error ? err.message : String(err); }
+    const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    const [total, zeroAmount, noDate, recent, byStatus] = await Promise.all([
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA' } }),
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA', totalAmount: { lte: 0 } } }),
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA', orderDate: null } }),
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA', OR: [{ orderDate: { gte: since } }, { orderDate: null, createdAt: { gte: since } }] } }),
+      this.prisma.marketplaceOrder.groupBy({ by: ['status'], where: { platform: 'PAZARAMA' }, _count: { _all: true } }),
+    ]);
+    return {
+      sync: result,
+      steps: this.pazaramaDiag,
+      database: { total, zeroAmount, noDate, last90Days: recent, byStatus: byStatus.map((b) => `${b.status}: ${b._count._all}`) },
+    };
   }
 
   async getPazaramaDebugRaw(): Promise<unknown> {

@@ -302,7 +302,8 @@ export class EInvoicesService {
               platform: { in: platforms },
               status: { notIn: ['Cancelled', 'CANCELLED', 'Returned', 'RETURNED', 'New', 'NEW', 'Waiting', 'WAITING', 'Processing', 'PROCESSING'] },
               totalAmount: { gt: 0 },
-              orderDate: { gte: since },
+              // Tarihi gelmeyen siparişler (ör. Pazarama) kayıt tarihine göre
+              OR: [{ orderDate: { gte: since } }, { orderDate: null, createdAt: { gte: since } }],
             },
             select: { id: true, orderNumber: true, platform: true, totalAmount: true, orderDate: true, createdAt: true, customerName: true },
             orderBy: { orderDate: 'desc' },
