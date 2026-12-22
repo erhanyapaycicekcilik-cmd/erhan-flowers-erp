@@ -1743,34 +1743,46 @@ export class OrderSyncService {
     const PAZARAMA_API = 'https://isortagimapi.pazarama.com';
     let token: string | null = null;
     const tokenTries: string[] = [];
-    for (const src of sources) {
-      // Anahtarın kendisi gösterilmez: uzunluk + ilk/son 2 karakter (kopyalarken eksik/fazla karakter var mı görmek için)
-      const mask = (v: string) => `${v.length} karakter, ${v.slice(0, 2)}…${v.slice(-2)}`;
-      try {
-        const tokenRes = await fetch(PAZARAMA_AUTH_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            Authorization: `Basic ${Buffer.from(`${src.key}:${src.secret}`).toString('base64')}`,
-          },
+    const mask = (v: string) => `${v.length} karakter, ${v.slice(0, 2)}…${v.slice(-2)}`;
+    // Pazarama'nın resmi yöntemi Basic Auth; bazı hesaplarda bilgiler form gövdesinde istenebiliyor → ikisi de denenir
+    const methods: Array<{ name: string; build: (k: string, sec: string) => { headers: Record<string, string>; body: string } }> = [
+      {
+        name: 'Basic',
+        build: (k, sec) => ({
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${Buffer.from(`${k}:${sec}`).toString('base64')}` },
           body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'merchantgatewayapi.fullaccess' }).toString(),
-          signal: AbortSignal.timeout(15000),
-        });
-        const text = await tokenRes.text().catch(() => '');
-        if (tokenRes.ok) {
-          let tokenData: Record<string, unknown> = {};
-          try { tokenData = JSON.parse(text) as Record<string, unknown>; } catch { /* boş */ }
-          const inner = (tokenData?.data ?? tokenData) as Record<string, unknown>;
-          token = String(inner?.accessToken ?? inner?.access_token ?? tokenData?.access_token ?? tokenData?.token ?? '') || null;
-          tokenTries.push(`${src.name} (anahtar ${mask(src.key)}, şifre ${mask(src.secret)}): HTTP 200${token ? ', giriş başarılı' : `, cevapta token yok: ${text.slice(0, 200)}`}`);
-        } else {
-          tokenTries.push(`${src.name} (anahtar ${mask(src.key)}, şifre ${mask(src.secret)}): HTTP ${tokenRes.status} ${text.slice(0, 200)}`);
-          this.logger.warn(`Pazarama token HTTP ${tokenRes.status}: ${text.slice(0, 200)}`);
+        }),
+      },
+      {
+        name: 'form',
+        build: (k, sec) => ({
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'merchantgatewayapi.fullaccess', client_id: k, client_secret: sec }).toString(),
+        }),
+      },
+    ];
+    outer: for (const src of sources) {
+      for (const m of methods) {
+        const label = `${src.name} / ${m.name} (anahtar ${mask(src.key)}, şifre ${mask(src.secret)})`;
+        try {
+          const req = m.build(src.key, src.secret);
+          const tokenRes = await fetch(PAZARAMA_AUTH_URL, { method: 'POST', headers: { Accept: 'application/json', ...req.headers }, body: req.body, signal: AbortSignal.timeout(15000) });
+          const text = await tokenRes.text().catch(() => '');
+          if (tokenRes.ok) {
+            let tokenData: Record<string, unknown> = {};
+            try { tokenData = JSON.parse(text) as Record<string, unknown>; } catch { /* boş */ }
+            const inner = (tokenData?.data ?? tokenData) as Record<string, unknown>;
+            token = String(inner?.accessToken ?? inner?.access_token ?? tokenData?.access_token ?? tokenData?.token ?? '') || null;
+            tokenTries.push(`${label}: HTTP 200${token ? ', giriş başarılı' : `, cevapta token yok: ${text.slice(0, 200)}`}`);
+          } else {
+            tokenTries.push(`${label}: HTTP ${tokenRes.status} ${text.slice(0, 200)}`);
+            this.logger.warn(`Pazarama token HTTP ${tokenRes.status}: ${text.slice(0, 200)}`);
+          }
+        } catch (err) {
+          tokenTries.push(`${label}: bağlantı hatası ${err instanceof Error ? err.message : String(err)}`);
         }
-      } catch (err) {
-        tokenTries.push(`${src.name}: bağlantı hatası ${err instanceof Error ? err.message : String(err)}`);
+        if (token) break outer;
       }
-      if (token) break;
     }
     diag.token = tokenTries;
 
