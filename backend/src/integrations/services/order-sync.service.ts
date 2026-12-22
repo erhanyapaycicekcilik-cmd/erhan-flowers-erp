@@ -1707,66 +1707,76 @@ export class OrderSyncService {
   async runPazaramaSync(): Promise<{ processed: number; newOrders: number }> {
     const diag: Record<string, unknown> = { at: new Date().toISOString(), get: [] as string[], post: [] as string[] };
     this.pazaramaDiag = diag;
-    let apiKey = process.env.PAZARAMA_API_KEY ?? '';
-    let apiSecret = process.env.PAZARAMA_API_SECRET ?? '';
-
-    if (!apiKey || !apiSecret) {
-      try {
-        const rows = await this.prisma.$queryRaw<Array<{ credentialType: string; encryptedValue: string }>>`
-          SELECT cc.credential_type AS "credentialType", cc.encrypted_value AS "encryptedValue"
-          FROM channel_credentials cc
-          JOIN channel_accounts ca ON cc.channel_account_id = ca.id
-          JOIN sales_channels sc ON ca.sales_channel_id = sc.id
-          JOIN companies co ON ca.company_id = co.id
-          WHERE sc.code = 'PAZARAMA' AND co.code = 'ERHAN' AND ca.is_active = true AND cc.is_active = true
-        `;
-        const vals: Record<string, string> = {};
-        for (const row of rows) {
-          try { vals[row.credentialType] = this.credentialVault.decrypt(row.encryptedValue); } catch { /* skip */ }
-        }
-        apiKey = vals['API_KEY'] || apiKey;
-        apiSecret = vals['API_SECRET'] || apiSecret;
-      } catch { /* skip */ }
+    // Bilgiler: önce Entegrasyon Merkezi (veritabanı), sonra .env — ikisi farklıysa ikisi de denenir
+    const sources: Array<{ name: string; key: string; secret: string }> = [];
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ credentialType: string; encryptedValue: string }>>`
+        SELECT cc.credential_type AS "credentialType", cc.encrypted_value AS "encryptedValue"
+        FROM channel_credentials cc
+        JOIN channel_accounts ca ON cc.channel_account_id = ca.id
+        JOIN sales_channels sc ON ca.sales_channel_id = sc.id
+        JOIN companies co ON ca.company_id = co.id
+        WHERE sc.code = 'PAZARAMA' AND co.code = 'ERHAN' AND ca.is_active = true AND cc.is_active = true
+      `;
+      const vals: Record<string, string> = {};
+      for (const row of rows) {
+        try { vals[row.credentialType] = this.credentialVault.decrypt(row.encryptedValue).trim(); } catch { /* skip */ }
+      }
+      diag.dbFields = Object.keys(vals);
+      const k = vals['API_KEY'] || vals['PAZARAMA_API_KEY'] || vals['CLIENT_ID'] || '';
+      const sec = vals['API_SECRET'] || vals['PAZARAMA_API_SECRET'] || vals['CLIENT_SECRET'] || '';
+      if (k && sec) sources.push({ name: 'Entegrasyon Merkezi', key: k, secret: sec });
+    } catch (err) { diag.dbError = err instanceof Error ? err.message : String(err); }
+    const envKey = (process.env.PAZARAMA_API_KEY ?? '').trim();
+    const envSecret = (process.env.PAZARAMA_API_SECRET ?? '').trim();
+    if (envKey && envSecret && !sources.some((x) => x.key === envKey && x.secret === envSecret)) {
+      sources.push({ name: '.env', key: envKey, secret: envSecret });
     }
 
-    if (!apiKey || !apiSecret) {
+    if (!sources.length) {
       this.logger.warn('Pazarama credentials bulunamadi, sync atlanıyor.');
-      diag.error = 'Pazarama API anahtarı/şifresi bulunamadı (Entegrasyon Merkezi → Pazarama)';
+      diag.error = 'Pazarama API anahtarı/şifresi bulunamadı (Entegrasyon Merkezi → Pazarama: API_KEY + API_SECRET)';
       return { processed: 0, newOrders: 0 };
     }
 
-    // Get Bearer token (OAuth2 Basic Auth — adapter ile aynı yöntem)
     const PAZARAMA_AUTH_URL = 'https://isortagimgiris.pazarama.com/connect/token';
     const PAZARAMA_API = 'https://isortagimapi.pazarama.com';
     let token: string | null = null;
-    try {
-      const tokenBody = new URLSearchParams({
-        grant_type: 'client_credentials',
-        scope: 'merchantgatewayapi.fullaccess',
-      });
-      const basicAuth = Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
-      const tokenRes = await fetch(PAZARAMA_AUTH_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Authorization': `Basic ${basicAuth}`,
-        },
-        body: tokenBody.toString(),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (tokenRes.ok) {
-        const tokenData = await tokenRes.json() as Record<string, unknown>;
-        const inner = (tokenData?.data ?? tokenData) as Record<string, unknown>;
-        token = String(inner?.accessToken ?? inner?.access_token ?? tokenData?.access_token ?? tokenData?.token ?? '') || null;
-      } else {
-        const errText = await tokenRes.text().catch(() => '');
-        this.logger.warn(`Pazarama token HTTP ${tokenRes.status}: ${errText.slice(0, 200)}`);
+    const tokenTries: string[] = [];
+    for (const src of sources) {
+      // Anahtarın kendisi gösterilmez: uzunluk + ilk/son 2 karakter (kopyalarken eksik/fazla karakter var mı görmek için)
+      const mask = (v: string) => `${v.length} karakter, ${v.slice(0, 2)}…${v.slice(-2)}`;
+      try {
+        const tokenRes = await fetch(PAZARAMA_AUTH_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Authorization: `Basic ${Buffer.from(`${src.key}:${src.secret}`).toString('base64')}`,
+          },
+          body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'merchantgatewayapi.fullaccess' }).toString(),
+          signal: AbortSignal.timeout(15000),
+        });
+        const text = await tokenRes.text().catch(() => '');
+        if (tokenRes.ok) {
+          let tokenData: Record<string, unknown> = {};
+          try { tokenData = JSON.parse(text) as Record<string, unknown>; } catch { /* boş */ }
+          const inner = (tokenData?.data ?? tokenData) as Record<string, unknown>;
+          token = String(inner?.accessToken ?? inner?.access_token ?? tokenData?.access_token ?? tokenData?.token ?? '') || null;
+          tokenTries.push(`${src.name} (anahtar ${mask(src.key)}, şifre ${mask(src.secret)}): HTTP 200${token ? ', giriş başarılı' : `, cevapta token yok: ${text.slice(0, 200)}`}`);
+        } else {
+          tokenTries.push(`${src.name} (anahtar ${mask(src.key)}, şifre ${mask(src.secret)}): HTTP ${tokenRes.status} ${text.slice(0, 200)}`);
+          this.logger.warn(`Pazarama token HTTP ${tokenRes.status}: ${text.slice(0, 200)}`);
+        }
+      } catch (err) {
+        tokenTries.push(`${src.name}: bağlantı hatası ${err instanceof Error ? err.message : String(err)}`);
       }
-    } catch (err) { this.logger.warn(`Pazarama token hatası: ${err instanceof Error ? err.message : String(err)}`); }
+      if (token) break;
+    }
+    diag.token = tokenTries;
 
     if (!token) {
       this.logger.warn('Pazarama token alınamadı, sync atlanıyor.');
-      diag.error = 'Pazarama giriş (token) alınamadı — API anahtarı/şifresi hatalı olabilir';
+      diag.error = 'Pazarama giriş (token) alınamadı — ayrıntı "token" satırlarında';
       return { processed: 0, newOrders: 0 };
     }
 
