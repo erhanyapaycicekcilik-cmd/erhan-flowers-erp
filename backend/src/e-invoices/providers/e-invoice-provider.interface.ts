@@ -79,6 +79,8 @@ export type EInvoiceIssueResult = {
   invoiceNumber: string;
   providerRef?: string | null;
   pdfUrl?: string | null;
+  /** Sağlayıcının gerçekte kestiği tür (alıcı mükellef çıkarsa e-Arşiv taslağı e-Fatura olarak gider) */
+  invoiceType?: 'E_ARSIV' | 'E_FATURA';
 };
 
 export interface EInvoiceProvider {
