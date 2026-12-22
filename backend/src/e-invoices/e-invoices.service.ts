@@ -717,6 +717,7 @@ export class EInvoicesService {
         where: { id: record.id },
         data: {
           status: 'ISSUED',
+          ...(result.invoiceType ? { invoiceType: result.invoiceType } : {}),
           invoiceNumber: result.invoiceNumber,
           providerRef: result.providerRef ?? documentUuid,
           pdfUrl: result.pdfUrl ?? null,
@@ -728,8 +729,8 @@ export class EInvoicesService {
         await this.prisma.retailSale.update({
           where: { id: ref.sourceId },
           data: {
-            invoiceStatus: draft.invoiceType === 'E_FATURA' ? 'E_INVOICE' : 'E_ARCHIVE',
-            invoiceNote: `${draft.invoiceType === 'E_FATURA' ? 'e-Fatura' : 'e-Arşiv'} ${result.invoiceNumber}`,
+            invoiceStatus: (result.invoiceType ?? draft.invoiceType) === 'E_FATURA' ? 'E_INVOICE' : 'E_ARCHIVE',
+            invoiceNote: `${(result.invoiceType ?? draft.invoiceType) === 'E_FATURA' ? 'e-Fatura' : 'e-Arşiv'} ${result.invoiceNumber}`,
           },
         });
       }
