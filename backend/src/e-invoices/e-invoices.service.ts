@@ -763,6 +763,41 @@ export class EInvoicesService {
     return { issued, failed };
   }
 
+  /** Bu siparişe daha önce canlıda verilmiş ETTN'ler (mevcut kayıt + silinen kayıtlar günlüğü) */
+  private async priorLiveUuids(ref: SourceRef, existingRef: string | null) {
+    const out: Array<{ uuid: string; type: 'E_ARSIV' | 'E_FATURA' | null }> = [];
+    if (existingRef) out.push({ uuid: existingRef, type: null });
+    try {
+      const row = await this.prisma.appSetting.findUnique({ where: { key: 'einvoice_deleted_log' } });
+      const log = row?.value ? (JSON.parse(row.value) as Array<Record<string, unknown>>) : [];
+      for (const e of Array.isArray(log) ? log : []) {
+        if (e.sourceType === ref.sourceType && Number(e.sourceId) === ref.sourceId && e.provider === 'TRENDYOL_EFATURAM' && typeof e.providerRef === 'string') {
+          out.push({ uuid: e.providerRef, type: null });
+        }
+      }
+    } catch { /* günlük okunamazsa sadece mevcut kayıt */ }
+    // Aynı ETTN tekrar gönderilecekse de önce portala sorulur (önceki deneme aslında kesilmiş olabilir)
+    const seen = new Set<string>();
+    return out.filter((x) => {
+      if (!x.uuid || seen.has(x.uuid)) return false;
+      seen.add(x.uuid);
+      return true;
+    });
+  }
+
+  /** e-Faturam'da bu ETTN geçerli bir fatura mı (iptal 305 / hatalı 29-405 / yok değil) */
+  private async portalState(settings: EInvoiceSettings, uuid: string, hint: 'E_ARSIV' | 'E_FATURA' | null): Promise<{ valid: boolean; type: 'E_ARSIV' | 'E_FATURA' }> {
+    const order: Array<'E_ARSIV' | 'E_FATURA'> = hint === 'E_FATURA' ? ['E_FATURA', 'E_ARSIV'] : ['E_ARSIV', 'E_FATURA'];
+    for (const t of order) {
+      try {
+        const st = await this.provider.documentStatus(settings, uuid, t);
+        if (st === 'NOT_FOUND') continue;
+        return { valid: ![305, 29, 405].includes(st), type: t };
+      } catch { /* sorgu başarısız: aynı ETTN ile gönderim zaten 409 korumalı */ }
+    }
+    return { valid: false, type: hint ?? 'E_ARSIV' };
+  }
+
   private async issueOne(ref: SourceRef, settings: EInvoiceSettings): Promise<boolean> {
     const key = { sourceType_sourceId: { sourceType: ref.sourceType, sourceId: ref.sourceId } };
     const existing = await this.prisma.eInvoice.findUnique({ where: key });
@@ -828,6 +863,26 @@ export class EInvoicesService {
         return false;
       }
       record = { id: existing.id };
+    }
+
+    // e-Faturam'dan gelen bilgiyle karar: bu siparişin daha önce gönderilmiş bir faturası portalda GEÇERLİ ise
+    // yeni fatura gönderilmez, o fatura bu siparişin faturası olarak kaydedilir (tekrar kesim = çift KDV olmasın)
+    if (tag === 'TRENDYOL_EFATURAM') {
+      const prior = await this.priorLiveUuids(ref, existing?.providerRef ?? null);
+      for (const p of prior) {
+        const state = await this.portalState(settings, p.uuid, p.type);
+        if (state.valid) {
+          await this.prisma.eInvoice.update({
+            where: { id: record.id },
+            data: {
+              status: 'ISSUED', providerRef: p.uuid, invoiceType: state.type, invoiceNumber: `ETTN ${p.uuid}`,
+              issuedAt: new Date(), errorMessage: 'Bu siparişin faturası e-Faturam\'da zaten var; yeni fatura kesilmedi, mevcut fatura bağlandı.',
+            },
+          });
+          this.logger.warn(`${ref.sourceType}#${ref.sourceId} e-Faturam'da geçerli fatura bulundu (${p.uuid}); tekrar kesilmedi.`);
+          return true;
+        }
+      }
     }
 
     try {
@@ -905,47 +960,74 @@ export class EInvoicesService {
 
   // ─── İade → otomatik fatura iptali (her 30 dk) ─────────────────────────
 
-  /** İade/iptal olan pazaryeri siparişlerinin ISSUED faturalarını otomatik iptal eder */
+  /** İade/iptal olan siparişin (pazaryeri, dükkan/telefon, web) canlı faturası: e-Arşiv → e-Faturam'da iptal; e-Fatura → iade faturası uyarısı */
   @Cron('*/30 * * * *')
   async cancelReturnedInvoices() {
     const settings = await this.loadSettings();
-    if (!settings.active || settings.environment !== 'PROD') return;
-    const platforms = settings.marketplacePlatforms ?? [];
-    if (!platforms.length) return;
-
-    const RETURN_STATUSES = ['Returned', 'RETURNED', 'Return', 'RETURN', 'Cancelled', 'CANCELLED'];
-
-    // ISSUED faturası olan iade/iptal siparişleri bul
-    const issuedInvoices = await this.prisma.eInvoice.findMany({
-      where: { sourceType: 'MARKETPLACE_ORDER', status: 'ISSUED', provider: providerTag(settings) },
-      select: { id: true, sourceId: true, providerRef: true, sourceNumber: true },
+    if (!settings.active || settings.environment !== 'PROD' || !this.provider.ready) return;
+    const issued = await this.prisma.eInvoice.findMany({
+      where: { status: 'ISSUED', provider: 'TRENDYOL_EFATURAM' },
+      select: { id: true, sourceType: true, sourceId: true, providerRef: true, sourceNumber: true, invoiceType: true, errorMessage: true },
     });
-    if (!issuedInvoices.length) return;
-
-    const orderIds = issuedInvoices.map((i) => i.sourceId);
-    const returnedOrders = await this.prisma.marketplaceOrder.findMany({
-      where: { id: { in: orderIds }, platform: { in: platforms }, status: { in: RETURN_STATUSES } },
-      select: { id: true, orderNumber: true, platform: true },
-    });
-    if (!returnedOrders.length) return;
-
-    const returnedIds = new Set(returnedOrders.map((o) => o.id));
-    for (const inv of issuedInvoices) {
-      if (!returnedIds.has(inv.sourceId)) continue;
-      if (!inv.providerRef) {
-        await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { status: 'CANCELLED', errorMessage: 'İade nedeniyle iptal (providerRef yok)' } });
-        continue;
-      }
-      const result = await this.provider.cancel(settings, inv.providerRef);
-      await this.prisma.eInvoice.update({
-        where: { id: inv.id },
-        data: {
-          status: 'CANCELLED',
-          errorMessage: result.ok ? null : `İptal yanıtı: ${result.message}`,
-        },
-      });
-      this.logger.log(`Fatura iptal edildi: ${inv.sourceNumber} (${result.ok ? 'başarılı' : 'portal yanıtı: ' + result.message})`);
+    if (!issued.length) return;
+    const ids = (t: string) => issued.filter((i) => i.sourceType === t).map((i) => i.sourceId);
+    const RETURN_RE = /cancel|iptal|return|iade|refund|undeliver/i;
+    const [mp, retail, web] = await Promise.all([
+      this.prisma.marketplaceOrder.findMany({ where: { id: { in: ids('MARKETPLACE_ORDER') } }, select: { id: true, status: true } }),
+      this.prisma.retailSale.findMany({ where: { id: { in: ids('RETAIL_SALE') }, status: 'CANCELLED' }, select: { id: true } }),
+      this.prisma.webOrder.findMany({ where: { id: { in: ids('WEB_ORDER') }, status: 'CANCELLED' }, select: { id: true } }),
+    ]);
+    const returned = new Set<string>([
+      ...mp.filter((o) => RETURN_RE.test(String(o.status ?? ''))).map((o) => `MARKETPLACE_ORDER:${o.id}`),
+      ...retail.map((o) => `RETAIL_SALE:${o.id}`),
+      ...web.map((o) => `WEB_ORDER:${o.id}`),
+    ]);
+    for (const inv of issued) {
+      if (!returned.has(`${inv.sourceType}:${inv.sourceId}`)) continue;
+      await this.voidIssued(inv, settings, 'otomatik').catch((e) => this.logger.warn(`İade faturası iptali ${inv.sourceNumber}: ${(e as Error).message}`));
     }
+  }
+
+  /** Elle: iade gelen siparişin faturasını e-Faturam'da iptal et (ekrandaki "e-Faturam'da İptal Et") */
+  async voidInvoice(id: number) {
+    const inv = await this.prisma.eInvoice.findUnique({ where: { id } });
+    if (!inv) throw new NotFoundException('Fatura kaydı bulunamadı.');
+    if (inv.status !== 'ISSUED') throw new BadRequestException('Sadece kesilmiş fatura iptal edilebilir.');
+    if (inv.provider !== 'TRENDYOL_EFATURAM') {
+      await this.prisma.eInvoice.update({ where: { id }, data: { status: 'CANCELLED', errorMessage: 'Test faturası iptal edildi (gerçek değil).' } });
+      return { ok: true, message: 'Test faturası iptal edildi.' };
+    }
+    const settings = await this.loadSettings();
+    return this.voidIssued(inv, settings, 'elle');
+  }
+
+  private async voidIssued(
+    inv: { id: number; providerRef: string | null; sourceNumber: string | null; invoiceType: string | null; errorMessage?: string | null },
+    settings: EInvoiceSettings,
+    by: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    if (!inv.providerRef) {
+      const message = 'ETTN yok; faturayı e-Faturam portalından iptal edin.';
+      await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { errorMessage: `İade/iptal: ${message}` } });
+      return { ok: false, message };
+    }
+    const state = await this.portalState(settings, inv.providerRef, inv.invoiceType === 'E_FATURA' ? 'E_FATURA' : null);
+    if (state.type === 'E_FATURA' && state.valid) {
+      const message = 'e-Fatura iptal edilemez: alıcıya İADE FATURASI kesilmeli (alıcı kendi sisteminden iade faturası keser ya da reddeder).';
+      if (inv.errorMessage !== `İade/iptal: ${message}`) {
+        await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { errorMessage: `İade/iptal: ${message}` } });
+      }
+      return { ok: false, message };
+    }
+    const result = state.valid ? await this.provider.cancel(settings, inv.providerRef) : { ok: true, message: 'Fatura portalda zaten geçersiz/iptal.' };
+    await this.prisma.eInvoice.update({
+      where: { id: inv.id },
+      data: result.ok
+        ? { status: 'CANCELLED', errorMessage: `İade/iptal nedeniyle iptal (${by}): ${result.message}` }
+        : { errorMessage: `İade/iptal var ama e-Faturam'da iptal edilemedi — portaldan iptal edin. ${result.message}`.slice(0, 1000) },
+    });
+    this.logger.log(`Fatura iptali ${inv.sourceNumber}: ${result.ok ? 'başarılı' : result.message}`);
+    return result;
   }
 
   // ─── Otomatik kesim (15 dk) ─────────────────────────────────────────────
