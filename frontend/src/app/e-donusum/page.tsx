@@ -114,6 +114,7 @@ export default function EDonusumPage() {
   const [invoiceTotal, setInvoiceTotal] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [tab, setTab] = useState<string | null>(null);
+  const [pzDiag, setPzDiag] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [editingAmountId, setEditingAmountId] = useState<number | null>(null);
   const [editingAmountVal, setEditingAmountVal] = useState('');
@@ -425,7 +426,30 @@ export default function EDonusumPage() {
           </p>
 
           {tabPending.length === 0 ? (
-            <p className="mt-3 text-sm text-gray-600">{tabLabel} için bekleyen sipariş yok — her şey faturalanmış.</p>
+            <div className="mt-3 text-sm text-gray-600">
+              <p>{tabLabel} için bekleyen sipariş yok.</p>
+              {tab === 'PAZARAMA' && (
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    disabled={busy === 'pz-diag'}
+                    onClick={async () => {
+                      setBusy('pz-diag'); setPzDiag(null);
+                      try {
+                        const r = await api<Record<string, unknown>>('/integrations/pazarama/diagnose', { method: 'POST' });
+                        setPzDiag(JSON.stringify(r, null, 2));
+                        await loadPending();
+                      } catch (e) { setPzDiag(e instanceof Error ? e.message : String(e)); }
+                      finally { setBusy(null); }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+                  ><RefreshCw className={`h-4 w-4 ${busy === 'pz-diag' ? 'animate-spin' : ''}`} /> Pazarama siparişlerini şimdi çek + neden gelmiyor?</button>
+                  {pzDiag && (
+                    <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-gray-900 p-3 text-xs text-gray-100">{pzDiag}</pre>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
             <div className="mt-3 overflow-x-auto">
               <table className="w-full min-w-[820px] text-sm">
