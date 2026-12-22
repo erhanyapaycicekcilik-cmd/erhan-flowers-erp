@@ -306,6 +306,23 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
     return { invoiceNumber: j.invoiceId || `ETTN ${j.invoiceUuid ?? documentUuid}`, providerRef: j.invoiceUuid ?? documentUuid, invoiceType: 'E_FATURA' };
   }
 
+  /**
+   * Portalda faturanın durum kodu (305 = iptal edildi, 29/405 = hatalı, diğerleri geçerli/işleniyor).
+   * 'NOT_FOUND' = bu ETTN ile belge yok. Sorgu başarısızsa hata fırlatır.
+   */
+  async documentStatus(s: EInvoiceSettings, documentUuid: string, invoiceType: 'E_ARSIV' | 'E_FATURA'): Promise<number | 'NOT_FOUND'> {
+    const path = invoiceType === 'E_FATURA'
+      ? `/api/invoice/documents/outgoing-einvoice/status/${encodeURIComponent(documentUuid)}`
+      : `/api/invoice/documents/earchive/status/${encodeURIComponent(documentUuid)}`;
+    const res = await this.call(s, 'GET', path);
+    if (res.status === 404) return 'NOT_FOUND';
+    if (res.status < 200 || res.status >= 300) throw new EFaturamError(`Fatura durumu sorgulanamadı: ${this.errorText(res)}`, res.status);
+    const j = JSON.parse(res.body) as { status?: number | string };
+    const n = Number(j.status);
+    if (!Number.isFinite(n)) throw new EFaturamError('Fatura durumu sorgulanamadı: cevapta durum kodu yok.');
+    return n;
+  }
+
   async cancel(s: EInvoiceSettings, documentUuid: string): Promise<{ ok: boolean; message: string }> {
     try {
       const res = await this.call(s, 'PUT', `/api/invoice/documents/earchive/${encodeURIComponent(documentUuid)}/cancel`, {

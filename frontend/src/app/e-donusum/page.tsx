@@ -622,7 +622,7 @@ export default function EDonusumPage() {
                               disabled={busy !== null}
                               title="Platformda iptal edilen faturayı ERP'den sil — sipariş bekleyenler listesine düşer"
                               onClick={() => run(`cancel-inv-${r.id}`, async () => {
-                                if (!confirm(`${r.sourceNumber} fatura kaydı silinsin mi?\n\nSipariş bekleyenler listesine düşer, yeni fatura kesilebilir.\n\nBu işlem sadece platformda zaten iptal edilmiş faturalar için kullanılmalıdır.`)) return;
+                                if (!confirm(`${r.sourceNumber} fatura kaydı silinsin mi?\n\nSipariş bekleyenler listesine düşer, yeni fatura kesilebilir.\n\nSadece e-Faturam portalında İPTAL edilmiş faturalar silinebilir; ERP portala sorar, fatura hâlâ geçerliyse silmez (mükerrer fatura / çift KDV koruması).`)) return;
                                 await api(`/e-invoices/${r.id}/cancel`, { method: 'DELETE' });
                                 await Promise.all([loadPending(), loadInvoices()]);
                                 return `${r.sourceNumber} fatura kaydı silindi, sipariş bekleyenler listesine alındı.`;
