@@ -92,7 +92,7 @@ export class DashboardService {
   }
 
   async dailySales() {
-    const now = new Date();
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const yesterdayStart = new Date(todayStart.getTime() - 86400000);
     const weekStart = new Date(todayStart.getTime() - 6 * 86400000);
@@ -128,7 +128,7 @@ export class DashboardService {
       where: {
         createdAt: { gte: from, ...(to ? { lt: to } : {}) },
         status: { not: 'CANCELLED' },
-        OR: [{ paidAt: { not: null } }, { status: { in: ['CONFIRMED', 'PREPARING', 'SHIPPED', 'DELIVERED'] } }],
+        OR: [{ paidAt: { not: null } }, { status: { in: ['CONFIRMED', 'PREPARING', 'READY', 'SHIPPED', 'DELIVERED'] } }],
       },
       select: { grandTotal: true, createdAt: true, orderNumber: true, customerName: true },
     });
@@ -246,9 +246,9 @@ export class DashboardService {
     `;
 
     // www.erhanflowers.com — ayrı kanal olarak (retail_sales'e yazılmıyor)
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const nowIst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
+    const monthStart = new Date(nowIst.getFullYear(), nowIst.getMonth(), 1);
+    const todayStart = new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate());
     const web = await this.webSiteOrders(monthStart);
     const webToday = web.filter((o) => o.date >= todayStart);
     rows.push({
