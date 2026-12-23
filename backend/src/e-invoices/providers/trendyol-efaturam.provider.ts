@@ -306,14 +306,53 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
     return { invoiceNumber: j.invoiceId || `ETTN ${j.invoiceUuid ?? documentUuid}`, providerRef: j.invoiceUuid ?? documentUuid, invoiceType: 'E_FATURA' };
   }
 
+  /**
+   * Portalda faturanın durum kodu (305 = iptal edildi, 29/405 = hatalı, diğerleri geçerli/işleniyor).
+   * 'NOT_FOUND' = bu ETTN ile belge yok. Sorgu başarısızsa hata fırlatır.
+   */
+  async documentStatus(s: EInvoiceSettings, documentUuid: string, invoiceType: 'E_ARSIV' | 'E_FATURA'): Promise<number | 'NOT_FOUND'> {
+    const path = invoiceType === 'E_FATURA'
+      ? `/api/invoice/documents/outgoing-einvoice/status/${encodeURIComponent(documentUuid)}`
+      : `/api/invoice/documents/earchive/status/${encodeURIComponent(documentUuid)}`;
+    const res = await this.call(s, 'GET', path);
+    if (res.status === 404) return 'NOT_FOUND';
+    if (res.status < 200 || res.status >= 300) throw new EFaturamError(`Fatura durumu sorgulanamadı: ${this.errorText(res)}`, res.status);
+    const j = JSON.parse(res.body) as { status?: number | string };
+    const n = Number(j.status);
+    if (!Number.isFinite(n)) throw new EFaturamError('Fatura durumu sorgulanamadı: cevapta durum kodu yok.');
+    return n;
+  }
+
+  /**
+   * e-Arşiv faturasını portalda iptal eder ve sonucu portaldan DOĞRULAR (statü 305 = iptal edildi).
+   * Önce POST /api/invoice/documents/earchive/cancel {invoiceUuid, companyId}, olmazsa eski PUT yolu.
+   */
   async cancel(s: EInvoiceSettings, documentUuid: string): Promise<{ ok: boolean; message: string }> {
+    const errors: string[] = [];
     try {
-      const res = await this.call(s, 'PUT', `/api/invoice/documents/earchive/${encodeURIComponent(documentUuid)}/cancel`, {
-        cancelReason: 'İade nedeniyle iptal',
-      });
-      if (res.status >= 200 && res.status < 300) return { ok: true, message: 'Fatura iptal edildi.' };
-      if (res.status === 404) return { ok: false, message: 'Fatura portalda bulunamadı (zaten iptal veya silinmiş olabilir).' };
-      return { ok: false, message: `İptal başarısız: ${this.errorText(res)}` };
+      const before = await this.documentStatus(s, documentUuid, 'E_ARSIV').catch(() => null);
+      if (before === 305) return { ok: true, message: 'Fatura portalda zaten iptal edilmiş.' };
+      if (before === 'NOT_FOUND') return { ok: false, message: 'Fatura e-Faturam\'da e-Arşiv olarak bulunamadı (e-Fatura ise iptal edilemez, iade faturası kesilir).' };
+      const session = await this.login(s);
+      const attempts: Array<[string, string, unknown]> = [
+        ['POST', '/api/invoice/documents/earchive/cancel', { invoiceUuid: documentUuid, companyId: session.companyId }],
+        ['PUT', `/api/invoice/documents/earchive/${encodeURIComponent(documentUuid)}/cancel`, { cancelReason: 'İade nedeniyle iptal' }],
+      ];
+      let accepted = false;
+      for (const [method, path, body] of attempts) {
+        const res = await this.call(s, method, path, body);
+        if (res.status >= 200 && res.status < 300) { accepted = true; break; }
+        errors.push(`${method} ${path}: ${this.errorText(res)}`);
+      }
+      // Portaldan doğrula (iptal işlemi birkaç saniye sürebilir)
+      for (let i = 0; i < 3; i++) {
+        const st = await this.documentStatus(s, documentUuid, 'E_ARSIV').catch(() => null);
+        if (st === 305) return { ok: true, message: 'Fatura e-Faturam\'da iptal edildi.' };
+        if (!accepted) break;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      if (accepted) return { ok: true, message: 'İptal isteği e-Faturam\'a iletildi; portal durumu henüz "iptal" görünmüyor, birazdan tekrar kontrol edilir.' };
+      return { ok: false, message: `İptal başarısız: ${errors.join(' | ')}`.slice(0, 900) };
     } catch (e) {
       return { ok: false, message: (e as Error).message };
     }

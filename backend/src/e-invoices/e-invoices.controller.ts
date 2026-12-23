@@ -64,7 +64,14 @@ export class EInvoicesController {
     return this.service.retry(id);
   }
 
-  /** Faturayı iptal et (DB kaydını sil → bekleyenler listesine düşer) */
+  /** Faturayı e-Faturam'da iptal et (iade gelen sipariş); e-Fatura iptal edilemez → iade faturası uyarısı */
+  @Post(':id/void')
+  @UseGuards(OwnerGuard)
+  voidInvoice(@Param('id', ParseIntPipe) id: number) {
+    return this.service.voidInvoice(id);
+  }
+
+  /** Fatura kaydını sil (DB) → bekleyenler listesine düşer; canlı faturada önce portalda iptal edilmiş olmalı */
   @Delete(':id/cancel')
   @UseGuards(OwnerGuard)
   cancel(@Param('id', ParseIntPipe) id: number) {

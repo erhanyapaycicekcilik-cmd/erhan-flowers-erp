@@ -620,9 +620,20 @@ export default function EDonusumPage() {
                             ><ExternalLink className="h-3.5 w-3.5" /> PDF</button>
                             <button
                               disabled={busy !== null}
+                              title="İade gelen siparişin faturasını e-Faturam'da iptal et (e-Arşiv). e-Fatura iptal edilemez → iade faturası uyarısı verir"
+                              onClick={() => run(`void-${r.id}`, async () => {
+                                if (!confirm(`${r.sourceNumber} faturası e-Faturam'da İPTAL edilsin mi?\n\nİade/iptal olan sipariş için kullanın. İptal edilen fatura tekrar kesilmez (sipariş bekleyenlere dönmez).`)) return;
+                                const res = await api<{ ok: boolean; message: string }>(`/e-invoices/${r.id}/void`, { method: 'POST' });
+                                await Promise.all([loadPending(), loadInvoices()]);
+                                return `${r.sourceNumber}: ${res.message}`;
+                              })}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-xs text-red-700 disabled:opacity-40"
+                            >İade → İptal Et</button>
+                            <button
+                              disabled={busy !== null}
                               title="Platformda iptal edilen faturayı ERP'den sil — sipariş bekleyenler listesine düşer"
                               onClick={() => run(`cancel-inv-${r.id}`, async () => {
-                                if (!confirm(`${r.sourceNumber} fatura kaydı silinsin mi?\n\nSipariş bekleyenler listesine düşer, yeni fatura kesilebilir.\n\nBu işlem sadece platformda zaten iptal edilmiş faturalar için kullanılmalıdır.`)) return;
+                                if (!confirm(`${r.sourceNumber} fatura kaydı silinsin mi?\n\nSipariş bekleyenler listesine düşer, yeni fatura kesilebilir.\n\nSadece e-Faturam portalında İPTAL edilmiş faturalar silinebilir; ERP portala sorar, fatura hâlâ geçerliyse silmez (mükerrer fatura / çift KDV koruması).`)) return;
                                 await api(`/e-invoices/${r.id}/cancel`, { method: 'DELETE' });
                                 await Promise.all([loadPending(), loadInvoices()]);
                                 return `${r.sourceNumber} fatura kaydı silindi, sipariş bekleyenler listesine alındı.`;
