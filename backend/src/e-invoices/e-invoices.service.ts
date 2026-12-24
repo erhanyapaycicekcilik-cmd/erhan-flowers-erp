@@ -96,28 +96,53 @@ export function platformInvoiceAmount(
   const p = platform.toUpperCase();
   const lines = rawLinesOf(raw);
   if (p === 'PAZARAMA') {
-    // Pazarama panelinde "Ara Toplam" (orderAmount) satıcının fatura tutarıdır; "Pazarama İndirimi" Pazarama'nın
-    // karşıladığı indirimdir, faturadan düşülmez. Doğrulama: panelde KDV = Ara Toplam üzerinden (ör. 526427188:
-    // ara toplam 1.307,64, Pazarama indirimi −26,15 −75,00, KDV 217,94 = 1.307,64 × 20/120, müşteri ödedi 1.206,49).
+    // Pazarama faturası = panelin "Sipariş Toplam Tutarı" = Ara Toplam − Pazarama indirimleri (müşterinin ödediği).
+    // Örnek 371786783: ara toplam 136,50 − 2,73 − 9,89 = 123,88 → fatura 123,88. (Kullanıcı kararı 24.12.2026)
+    // Tahmin YOK: tutar ya doğrudan toplam alanından ya da ara toplam − bildirilen indirimden; ikisi varsa tutmalı.
     if (!raw) return null;
-    // Satıcının (mağazanın) karşıladığı bir indirim varsa tutar belirsiz → kesilmez
-    for (const [k, v] of Object.entries(raw)) {
-      if (/(seller|merchant|store|shop|satici|magaza).*discount|discount.*(seller|merchant|store|shop|satici|magaza)/i.test(k) && (pzAmt(v) ?? 0) > 0) {
-        return null;
+    const firstAmt = (o: Record<string, unknown>, keys: string[]) => {
+      for (const k of keys) { const a = pzAmt(o[k]); if (a !== null && a > 0) return { k, a }; }
+      return null;
+    };
+    const sub = firstAmt(raw, ['orderAmount', 'subTotal', 'subtotal', 'totalAmount']);
+    if (!sub) return null;
+    // Bildirilen indirim: sipariş düzeyi, yoksa satırların toplamı
+    let discount: number | null = null;
+    let discountField = '';
+    for (const k of ['discountAmount', 'totalDiscountAmount', 'discount', 'totalDiscount', 'campaignDiscountAmount']) {
+      const d = pzAmt(raw[k]);
+      if (d !== null) { discount = Math.abs(d); discountField = k; break; }
+    }
+    if (discount === null && lines?.length) {
+      for (const k of ['discountAmount', 'totalDiscountAmount', 'discount', 'campaignDiscountAmount']) {
+        const ds = lines.map((l) => pzAmt(l[k]));
+        if (ds.every((d) => d !== null)) {
+          discount = (ds as number[]).reduce((x, d) => x + Math.abs(d), 0); discountField = `items[].${k}`; break;
+        }
       }
     }
-    let field = '';
-    let amount: number | null = null;
-    for (const k of ['orderAmount', 'totalAmount', 'subTotal', 'subtotal']) {
+    // Doğrudan "ödenen toplam" alanı (ara toplamdan küçük ya da eşit olmalı)
+    let paid: { k: string; a: number } | null = null;
+    for (const k of ['totalPrice', 'paidAmount', 'paidPrice', 'netAmount', 'netTotal', 'payableAmount', 'orderTotalAmount', 'grandTotal', 'totalPaidAmount']) {
+      if (k === sub.k) continue;
       const a = pzAmt(raw[k]);
-      if (a !== null && a > 0) { amount = a; field = k; break; }
+      if (a !== null && a > 0 && a <= sub.a + 0.01) { paid = { k, a }; break; }
     }
-    if (amount === null && lines?.length) {
-      const sums = lines.map((l) => pzAmt(l.totalPrice) ?? (pzAmt(l.salePrice) ?? NaN) * (num(l.quantity) || 1));
-      if (sums.every((x) => Number.isFinite(x) && x > 0)) { amount = sums.reduce((a, b) => a + b, 0); field = 'items[].totalPrice'; }
+    const fromDiscount = discount !== null ? Math.round((sub.a - discount) * 100) / 100 : null;
+    let amount: number;
+    let field: string;
+    if (paid && fromDiscount !== null) {
+      if (Math.abs(paid.a - fromDiscount) > 0.02) return null; // iki kaynak tutmuyor → doğrulanamadı
+      amount = paid.a; field = `${paid.k} (= ${sub.k} − ${discountField})`;
+    } else if (paid) {
+      amount = paid.a; field = paid.k;
+    } else if (fromDiscount !== null) {
+      amount = fromDiscount; field = `${sub.k} − ${discountField}`;
+    } else {
+      return null; // indirim bilgisi gelmedi → müşterinin ödediği tutar bilinemez, kesilmez
     }
-    if (amount === null) return null;
-    // Platformun KDV tutarı varsa tutarla tutarlı olmalı; oran da buradan
+    if (!(amount > 0)) return null;
+    // KDV oranı: panel KDV'yi ara toplamdan gösterir → orandan doğrula
     let tax: number | null = null;
     for (const k of ['taxAmount', 'vatAmount', 'totalTaxAmount', 'totalVatAmount', 'kdvAmount', 'totalTax', 'totalVat']) {
       const t = pzAmt(raw[k]);
@@ -126,12 +151,13 @@ export function platformInvoiceAmount(
     if (tax === null && lines?.length) {
       for (const k of ['taxAmount', 'vatAmount', 'kdvAmount']) {
         const ts = lines.map((l) => pzAmt(l[k]));
-        if (ts.every((t) => t !== null)) { const sum = (ts as number[]).reduce((a, b) => a + b, 0); if (sum > 0) { tax = sum; break; } }
+        if (ts.every((t) => t !== null)) { const sum = (ts as number[]).reduce((x, t) => x + t, 0); if (sum > 0) { tax = sum; break; } }
       }
     }
     if (tax !== null) {
-      const rate = VALID_VAT.find((r) => Math.abs((amount as number) * r / (100 + r) - (tax as number)) <= 0.05 + (lines?.length ?? 1) * 0.01);
-      if (rate === undefined) return null; // tutar ile KDV tutmuyor → doğrulanamadı
+      const tol = 0.05 + (lines?.length ?? 1) * 0.01;
+      const rate = VALID_VAT.find((r) => Math.abs(sub.a * r / (100 + r) - (tax as number)) <= tol || Math.abs(amount * r / (100 + r) - (tax as number)) <= tol);
+      if (rate === undefined) return null;
       return { amount, field, vatRate: rate };
     }
     return { amount, field };
@@ -565,7 +591,7 @@ export class EInvoicesService {
       if (cargoInside) finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: cargo, vatRate: vat, totalInclVat: cargo });
       const discount = round(itemsGross - goodsTotal);
       const notes: string[] = [];
-      if (discount > 0.009) notes.push(`Mağaza indirimi ${formatTl(discount)} TL satır tutarlarından düşülmüştür.`);
+      if (discount > 0.009) notes.push(`${order.platform.toUpperCase() === 'PAZARAMA' ? 'Pazarama indirimi' : 'Mağaza indirimi'} ${formatTl(discount)} TL satır tutarlarından düşülmüştür.`);
       const agent = PAYMENT_AGENT_NOTES[order.platform.toUpperCase()];
       if (agent) notes.push(agent);
       const rawAddr = (raw?.deliveryAddress ?? raw?.shippingAddress ?? null) as Record<string, unknown> | null;
@@ -702,7 +728,7 @@ export class EInvoicesService {
     if (!inv) throw new NotFoundException('Fatura kaydı bulunamadı.');
     const live = inv.provider === 'TRENDYOL_EFATURAM';
     let portalStatus: string | null = null;
-    if (live && inv.status === 'ISSUED') {
+    if (live && (inv.status === 'ISSUED' || (inv.status === 'CANCELLED' && inv.providerRef))) {
       if (!inv.providerRef) throw new BadRequestException('Bu faturanın ETTN bilgisi yok; portalda durumu doğrulanamadığı için kayıt silinemez.');
       const settings = await this.loadSettings();
       const primary: 'E_ARSIV' | 'E_FATURA' = inv.invoiceType === 'E_FATURA' ? 'E_FATURA' : 'E_ARSIV';
