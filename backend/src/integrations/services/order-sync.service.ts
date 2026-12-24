@@ -1793,7 +1793,8 @@ export class OrderSyncService {
     }
 
     const headers = { Accept: 'application/json', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-    const lookback = Date.now() - this.lookbackDays * 24 * 60 * 60 * 1000;
+    // Pazarama: fatura için 90 gün geri (30 gün, kasım siparişlerini dışarıda bırakıyordu)
+    const lookback = Date.now() - 90 * 24 * 60 * 60 * 1000;
 
     const allOrders: Array<Record<string, unknown>> = [];
     // Tüm durumları çek: 1=Alındı, 2=Hazırlanıyor, 3=Kargoya Verildi, 4=Teslim Edildi, 5=İptal
@@ -1887,6 +1888,8 @@ export class OrderSyncService {
           if (erpStatus && existing.status !== erpStatus) data.status = erpStatus;
           // Eskiden tutarı 0 kaydedilen siparişler (tutar nesne olarak geliyordu) düzeltilir → fatura listesine düşer
           if (Number(existing.totalAmount) === 0 && fixedTotal > 0) { data.totalAmount = fixedTotal; data.rawPayload = order as object; }
+          // Ham sipariş güncel tutulur (fatura tutarı/indirimler buradan okunur)
+          if (!data.rawPayload && JSON.stringify(existing.rawPayload ?? null) !== JSON.stringify(order)) data.rawPayload = order as object;
           if (Object.keys(data).length) {
             await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data });
           }
