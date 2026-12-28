@@ -30,6 +30,8 @@ services:
       TAMI_SECRET_KEY: ${TAMI_SECRET_KEY:-}
       # Fiyat koruması: hiçbir otomatik akış Trendyol/N11/HB fiyatını aşağı çekemez
       PRICE_NEVER_DROP: "true"
+      # Katalog ürünleri (Bostann, Fiber, Kaktüs vb.) gizli olduğu için yeniden açılmasın
+      SITE_ONLY_CATALOG_SEED: "false"
     volumes:
       - backend_uploads:/app/uploads
       - /data/urun-gorseller:/data/urun-gorseller
