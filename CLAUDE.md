@@ -196,6 +196,13 @@ Sonra tarayıcıda: **http://localhost:3200**
 - **Aralık 2026 kampanya fiyatları + 3 fiyat listesi** (17.12.2026 piyasa araştırması): ekranda "Fiyatları tabloya doldur" (`CAMPAIGN_PRICES_2026_12`, 10'lu 50–200 + 5'li 100/200 Trendyol fiyatı) → E) "Sadece elle fiyat yazılan satırlar" (`apply-prices {onlyManual:true}` → sadece `source=MANUAL` satırlar). Fiyat politikası: **e-ticaret** (TY/HB/N11) → **site** = %25 altı → **bireysel** (Instagram/WhatsApp/telefon) = site −%20, KDV dahil faturalı, kargo bizden; başka fiyat yok. Hedef: 2027'den itibaren tek fiyat politikası
 - Örnek mevcut ilan: ERH-BT3036 "Yapay Çiçek 180 Cm Islak Doku Bambu 10 Adet" 1.037,98 ₺ (12.2026) — 25 desi kargoyla malzeme+komisyon+KDV+kargoyu ancak karşılıyor
 
+## Stok Eritme — Nakit Satış (`/stok-eritme`, sadece OWNER; menü Ürün & Stok)
+
+- Salt okunur: fiyat/stok değiştirmez, pazaryerine göndermez. `GET /stock-melt/products?days=&maxSold=&store=&discount=&minProfit=&q=&includePassive=1`, `GET /stock-melt/cards?days=&q=` (`backend/src/products/stock-melt.*`, fiyat hesabı `common/stock-melt.ts`)
+- Adet: onaylı reçete kapasitesi → ürünün kendi stok kartı → ilan adedi (ekranda "sayın" uyarısı). **Bağlı para toplamı sadece stok kartlarından** (stok × birim maliyet, KDV hariç); ilanlarda aynı malzeme ortak olduğu için toplanmaz
+- Satış: `marketplace_orders` (iptal/iade hariç) + elle girilen `retail_sales` + ödenmiş/onaylı `web_orders`; ortak model kodu eşleşmede kullanılmaz. Süre içinde açılan ilan "satmayan" sayılmaz. WEB- ürünler hariç
+- Nakit fiyat = site fiyatı −%20 (ekrandan değişir), tabanı maliyet × (1+KDV) × (1+en az kâr); 10 ₺'ye yukarı yuvarlanır. Maliyeti olmayan üründe fiyat önerilmez. Seçilen ürünlerden Instagram/WhatsApp metni hazırlanır
+
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
 - Backend `backend/src/products/bulk-price.service.ts`: `POST /products/bulk-price/preview|apply` (`{mode:'PERCENT'|'AMOUNT', value, search?, minPrice?, maxPrice?, roundTo9?, variantIds?}`), `GET /products/bulk-price/status`, `POST /products/bulk-price/undo`
