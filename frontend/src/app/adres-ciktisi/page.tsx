@@ -464,7 +464,7 @@ export default function AddressPrintPage() {
     if (err) { setMsg({ type: 'err', text: err }); return; }
     const total = filledItems.reduce((sum, i) => sum + (Number(i.qty) || 1) * Number(i.price.replace(',', '.')), 0);
     const totalText = total.toLocaleString('tr-TR', { style: 'currency', currency: 'TRY' });
-    if (!confirm(`${name} adına ${totalText} tutarında satış kaydedilecek${isOwner ? ' ve e-Arşiv fatura kesilecek' : ''}. Onaylıyor musunuz?`)) return;
+    if (!confirm(`${name} adına ${totalText} tutarında satış kaydedilecek${isOwner ? ' ve fatura kesilecek' : ''}. Onaylıyor musunuz?`)) return;
     setBusy('invoice');
     setMsg(null);
     try {
@@ -498,14 +498,15 @@ export default function AddressPrintPage() {
         setMsg({ type: 'ok', text: `Satış ${saleNo} kaydedildi. Fatura, e-Dönüşüm listesine düştü (yönetici keser).` });
         return;
       }
-      const res = await api<{ issued: number; failed: number }>('/e-invoices/issue', {
+      const res = await api<{ issued: number; failed: number; errors?: Array<{ message: string }> }>('/e-invoices/issue', {
         method: 'POST',
         json: { items: [{ sourceType: 'RETAIL_SALE', sourceId: sale.id }] },
       });
       if (res.issued > 0) {
-        setMsg({ type: 'ok', text: `✅ Satış ${saleNo} kaydedildi ve e-Arşiv fatura kesildi.`, link: { href: '/e-donusum', label: 'Faturayı gör' } });
+        setMsg({ type: 'ok', text: `✅ Satış ${saleNo} kaydedildi ve fatura kesildi.`, link: { href: '/e-donusum', label: 'Faturayı gör' } });
       } else {
-        setMsg({ type: 'err', text: `Satış ${saleNo} kaydedildi ama fatura kesilemedi. Hata detayı ve tekrar deneme e-Dönüşüm sayfasında.`, link: { href: '/e-donusum', label: 'e-Dönüşüm’e git' } });
+        const reason = res.errors?.[0]?.message;
+        setMsg({ type: 'err', text: `Satış ${saleNo} kaydedildi ama fatura kesilemedi.${reason ? ` Neden: ${reason}` : ''} Düzeltip e-Dönüşüm → Dükkan & Telefon sekmesinden "Tekrar Dene" ile kesin (satışı tekrar kaydetmeyin).`, link: { href: '/e-donusum', label: 'e-Dönüşüm’e git' } });
       }
     } catch (e) {
       setMsg({ type: 'err', text: `İşlem başarısız: ${e instanceof Error ? e.message : 'bilinmeyen hata'}` });
@@ -831,7 +832,7 @@ export default function AddressPrintPage() {
               </>
             )}
             <p className="text-xs text-slate-500">
-              İşaretlemezseniz fatura alıcının adı ve teslimat adresiyle kesilir. Şirket e-Fatura mükellefiyse fatura buradan kesilemez, e-Faturam portalından kesilir.
+              İşaretlemezseniz fatura alıcının adı ve teslimat adresiyle kesilir. Vergi no GİB e-Fatura listesindeyse otomatik e-Fatura, değilse e-Arşiv kesilir.
             </p>
           </Card>
 

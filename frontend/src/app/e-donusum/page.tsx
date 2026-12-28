@@ -159,7 +159,7 @@ export default function EDonusumPage() {
     return okText;
   }
 
-  const issueResult = (r: { issued: number; failed: number }) => `${r.issued} fatura kesildi${r.failed ? `, ${r.failed} hata` : ''}.`;
+  const issueResult = (r: { issued: number; failed: number; errors?: Array<{ message: string }> }) => `${r.issued} fatura kesildi${r.failed ? `, ${r.failed} hata${r.errors?.[0]?.message ? ` — ${r.errors[0].message}` : ''}` : ''}.`;
 
   const s = data?.settings;
   const ready = !!data?.providerReady;
@@ -409,7 +409,7 @@ export default function EDonusumPage() {
                   const ready = readyRows.length;
                   if (!ready) return 'Teslim edilmiş bekleyen sipariş yok.';
                   if (!confirm(`${tabLabel}: ${ready} sipariş için fatura kesilsin mi?${ready < tabPending.length ? ` (Teslim edilmemiş ${tabPending.length - ready} sipariş hariç)` : ''}`)) return;
-                  const r = await api<{ issued: number; failed: number }>('/e-invoices/issue', {
+                  const r = await api<{ issued: number; failed: number; errors?: Array<{ message: string }> }>('/e-invoices/issue', {
                     method: 'POST',
                     json: { items: readyRows.map((p) => ({ sourceType: p.sourceType, sourceId: p.sourceId })) },
                   });
@@ -524,7 +524,7 @@ export default function EDonusumPage() {
                         <button
                           disabled={!canIssue || busy !== null}
                           onClick={() => run(`one-${r.sourceType}-${r.sourceId}`, async () => {
-                            const res = await api<{ issued: number; failed: number }>('/e-invoices/issue', {
+                            const res = await api<{ issued: number; failed: number; errors?: Array<{ message: string }> }>('/e-invoices/issue', {
                               method: 'POST', json: { items: [{ sourceType: r.sourceType, sourceId: r.sourceId }] },
                             });
                             await Promise.all([loadPending(), loadInvoices()]);
@@ -670,7 +670,7 @@ export default function EDonusumPage() {
                           <button
                             disabled={!canIssue || busy !== null}
                             onClick={() => run(`retry-${r.id}`, async () => {
-                              const res = await api<{ issued: number; failed: number }>(`/e-invoices/${r.id}/retry`, { method: 'POST' });
+                              const res = await api<{ issued: number; failed: number; errors?: Array<{ message: string }> }>(`/e-invoices/${r.id}/retry`, { method: 'POST' });
                               await Promise.all([loadPending(), loadInvoices()]);
                               return issueResult(res);
                             })}

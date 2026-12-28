@@ -781,12 +781,21 @@ export class EInvoicesService {
   private async issueMany(refs: SourceRef[], settings: EInvoiceSettings) {
     let issued = 0;
     let failed = 0;
+    const errors: Array<SourceRef & { message: string }> = [];
     for (const ref of refs) {
       const ok = await this.issueOne(ref, settings);
       if (ok) issued++;
-      else failed++;
+      else {
+        failed++;
+        // Ekranda gerçek nedeni göstermek için kaydın hata mesajı
+        const rec = await this.prisma.eInvoice.findUnique({
+          where: { sourceType_sourceId: { sourceType: ref.sourceType, sourceId: ref.sourceId } },
+          select: { errorMessage: true, status: true },
+        }).catch(() => null);
+        errors.push({ ...ref, message: rec?.errorMessage || (rec?.status === 'PENDING' ? 'Aynı satış için başka bir kesim sürüyor; birazdan e-Dönüşüm sayfasına bakın.' : 'Bilinmeyen hata') });
+      }
     }
-    return { issued, failed };
+    return { issued, failed, errors };
   }
 
   /** Bu siparişe daha önce canlıda verilmiş ETTN'ler (mevcut kayıt + silinen kayıtlar günlüğü) */
