@@ -203,6 +203,13 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Satış: `marketplace_orders` (iptal/iade hariç) + elle girilen `retail_sales` + ödenmiş/onaylı `web_orders`; ortak model kodu eşleşmede kullanılmaz. Süre içinde açılan ilan "satmayan" sayılmaz. WEB- ürünler hariç
 - Nakit fiyat = site fiyatı −%20 (ekrandan değişir), tabanı maliyet × (1+KDV) × (1+en az kâr); 10 ₺'ye yukarı yuvarlanır. Maliyeti olmayan üründe fiyat önerilmez. Seçilen ürünlerden Instagram/WhatsApp metni hazırlanır
 
+## Fotoğrafla Ürün — telefonla sayım + satışa açma (`/fotografla-urun`, sadece OWNER; menü Ürün & Stok)
+
+- Fotoğraf çek → Gemini ad/kategori/renk önerir (anahtar yoksa / cevap vermezse elle yazılır) → ERP'de **ada göre** benzer stok kartı ve ilanlar listelenir (görsel karşılaştırma değil, seçimi kullanıcı yapar) → sayım veya yeni ürün. Backend `backend/src/photo-product/`, ortak kurallar `common/photo-product.ts`; fotoğraflar `uploads/photo-products/`
+- `POST /photo-product/recognize` (multipart `file`), `GET /photo-product/search?q=`, `POST /photo-product/count` (`{kind: CARD|LISTING, id, quantity, photoPath?, clientRequestId}`), `POST /photo-product/create`, `GET /photo-product/recent`. `clientRequestId` → `stock_movements.event_key` `PHOTO_COUNT:<id>`: çift dokunma ikinci kayıt açmaz
+- Sayım = stok kartının **toplam** adedi; ilan adedine dokunmaz, pazaryerine göndermez (Ortak Stok ON ise onun turu değişen kartı yayınlar). Stok kartı olmayan ilanda kart açılır; reçeteli ilan bütün olarak sayılmaz (parçaları sayılır). Sayım hareketleri `reference_type='PHOTO_COUNT'`, Stok Eritme bunları satış saymaz
+- Yeni ürün: kod `WEB-FOTO-0001…` (stok kartı sku = ürün model kodu) → **sadece sitede** satılır, pazaryerine gitmez. Site adedi her dakika = kart stoğu − hazırlanmayı bekleyen web siparişleri (PENDING 2 gün yer tutar); bitince siteden kalkar, `WebOrdersService.priceItems` stoktan fazla siparişi reddeder. Satıştan kaldırmak için adedi 0 sayın
+
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 
 - Backend `backend/src/products/bulk-price.service.ts`: `POST /products/bulk-price/preview|apply` (`{mode:'PERCENT'|'AMOUNT', value, search?, minPrice?, maxPrice?, roundTo9?, variantIds?}`), `GET /products/bulk-price/status`, `POST /products/bulk-price/undo`

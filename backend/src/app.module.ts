@@ -25,6 +25,7 @@ import { SalesModule } from './sales/sales.module';
 import { DeliveriesModule } from './deliveries/deliveries.module';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { StaffTasksModule } from './staff-tasks/staff-tasks.module';
+import { PhotoProductModule } from './photo-product/photo-product.module';
 import { ProductCenterModule } from './product-center/product-center.module';
 import { MarketIntelligenceModule } from './market-intelligence/market-intelligence.module';
 import { CatalogStrategyModule } from './catalog-strategy/catalog-strategy.module';
@@ -82,6 +83,7 @@ import { CargoModule } from './cargo/cargo.module';
     ...(process.env.ENV_FILE?.endsWith('.env.dev') ? [StaffTasksModule] : []),
     IntegrationsModule,
     ProductCenterModule,
+    PhotoProductModule,
     MarketIntelligenceModule,
     CatalogStrategyModule,
     PublicCatalogModule,

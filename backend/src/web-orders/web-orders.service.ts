@@ -7,6 +7,7 @@ import { CreateWebOrderDto } from './dto/create-web-order.dto'
 import { PublicCatalogService } from '../public-catalog/public-catalog.service'
 import { ProductGroupsService } from '../public-catalog/product-groups.service'
 import { ProductsService } from '../products/products.service'
+import { isPhotoProductCode } from '../common/photo-product'
 import { deductWebOrderStock, restoreWebOrderStock, WEB_ORDER_STOCK_DEDUCT_STATUSES } from '../common/web-order-stock'
 
 const MAX_LINES = 50
@@ -116,6 +117,12 @@ export class WebOrdersService implements OnApplicationBootstrap {
       if (!p || !(price > 0)) {
         // Fiyatı olmayan ("fiyat için iletişime geçin") veya satıştan kalkmış ürün siteden sipariş edilemez
         throw new BadRequestException(`"${String(i?.productName ?? 'Ürün').slice(0, 80)}" için fiyat bilgisi yok veya ürün satışta değil. Lütfen bizimle iletişime geçin.`)
+      }
+      if (isPhotoProductCode(p.modelCode)) {
+        // Fotoğrafla açılan ürünler dükkandaki gerçek adet kadardır; fazlası sipariş edilemez
+        const row = await this.prisma.product.findUnique({ where: { id }, select: { stockQuantity: true } })
+        const wanted = lines.reduce((sum, l) => sum + (l.productId === rawId ? l.quantity : 0), quantity)
+        if (wanted > (row?.stockQuantity ?? 0)) throw new BadRequestException(`"${p.name.slice(0, 80)}" ürününden en fazla ${row?.stockQuantity ?? 0} adet sipariş verebilirsiniz.`)
       }
       const unitPrice = round2(price)
       lines.push({

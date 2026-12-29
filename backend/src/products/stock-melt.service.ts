@@ -133,7 +133,7 @@ export class StockMeltService {
       // Çıkış miktarı bazı akışlarda eksi, bazılarında artı kaydediliyor
       this.prisma.$queryRaw<Array<{ id: number; used: number; last: Date }>>`
         SELECT stock_card_id AS id, COALESCE(SUM(ABS(quantity)) FILTER (WHERE created_at >= ${since}), 0)::float AS used, MAX(created_at) AS last
-        FROM stock_movements WHERE type = 'OUT' AND stock_card_id IS NOT NULL GROUP BY stock_card_id`,
+        FROM stock_movements WHERE type = 'OUT' AND stock_card_id IS NOT NULL AND reference_type IS DISTINCT FROM 'PHOTO_COUNT' GROUP BY stock_card_id`,
       this.prisma.$queryRaw<Array<{ id: number; last: Date }>>`
         SELECT id, MAX(at) AS last FROM (
           SELECT i.stock_card_id AS id, COALESCE(o.order_date, o.created_at) AS at FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
