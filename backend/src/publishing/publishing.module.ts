@@ -6,14 +6,14 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { IntegrationsModule } from '../integrations/integrations.module';
 import { PublishingController } from './publishing.controller';
 import { PublishingService } from './publishing.service';
-import { HepsiburadaMatchController } from './hepsiburada-match.controller';
-import { HepsiburadaMatchService } from './hepsiburada-match.service';
+import { PlatformMatchController } from './platform-match.controller';
+import { PlatformMatchService } from './platform-match.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, IntegrationsModule],
-  controllers: [HepsiburadaMatchController, PublishingController],
+  controllers: [PlatformMatchController, PublishingController],
   // GeminiContentService: Yayınlama Merkezi'nde ürün açıklaması üretmek için (Ürün Merkezi ile aynı servis)
-  providers: [PublishingService, HepsiburadaMatchService, GeminiContentService, ModelCodesService],
+  providers: [PublishingService, PlatformMatchService, GeminiContentService, ModelCodesService],
   exports: [PublishingService],
 })
 export class PublishingModule {}

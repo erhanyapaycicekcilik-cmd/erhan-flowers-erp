@@ -483,8 +483,8 @@ export class ProductsService {
           else this.logger.log(`${platform} yayın tamam: ${payload.barcode || payload.modelCode} (${salePrice}₺ → ${platformPrice}₺)`);
           return { platform, ok: result.ok };
         }).then(async (result) => {
-          // Hepsiburada ürün yüklemesi var olan ilanın fiyatını değiştirmez → ilan varsa fiyat/stok ayrıca gönderilir
-          if (platform === 'HEPSIBURADA') {
+          // Bu platformlarda ürün yüklemesi var olan ilanın fiyatını değiştirmez → ilan varsa fiyat/stok ayrıca gönderilir
+          if (platform === 'HEPSIBURADA' || platform === 'N11' || platform === 'TRENDRUM') {
             await this.integrations.pushPrice(platform, { barcode, modelCode, salePrice: platformPrice, listPrice: platformListPrice, stockQuantity });
           }
           return result;
