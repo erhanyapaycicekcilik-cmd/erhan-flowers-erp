@@ -81,7 +81,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 | Platform | Durum | Notlar |
 |---|---|---|
 | Trendyol | Aktif | pushPrice: barcode veya modelCode |
-| N11 | Aktif | pushPrice: product-create endpoint'i kullanır |
+| N11 | Aktif | pushPrice: ilan canlı listede stok koduyla bulunur, `price-stock-update` ile fiyat/stok gider; ilan yoksa hata döner |
 | Hepsiburada | Aktif | pushPrice: ilan önce HB'nin canlı ilan listesinde bulunur (merchantSku = model kodu, yoksa barkod), fiyat/stok ilanın gerçek `hepsiburadaSku`'suyla gider; ilan yoksa hata döner |
 | Amazon (TR) | Kod hazır, API bilgisi bekleniyor | SP-API (`adapters/amazon.adapter.ts`), EU endpoint, pazaryeri `A33AVAJ2PDY3EV`. Bilgiler: MERCHANT_ID=Satıcı ID, API_KEY=LWA Client ID, API_SECRET=LWA Client Secret, TOKEN=Refresh Token. pushPrice/pushProduct = Listings PATCH (SKU = barcode, yoksa modelCode; ilan Amazon'da önceden açılmış olmalı). Siparişler 15dk cron `runAmazonSync` → marketplace_orders + retail_sales |
 | Koçtaş (Mirakl) | Kod hazır, API anahtarı bekleniyor | `adapters/koctas.adapter.ts`. API `https://koctas.mirakl.net/api`, başlık `Authorization: <API anahtarı>` (Bearer yok). Bilgiler: API_KEY = Satış Ortağım > Kişisel ayarlar > API anahtarı, SUPPLIER_ID = mağaza (shop) ID, isteğe bağlı. Test A01 `/account`; siparişler OR11 `/orders` → 15dk cron `runKoctasSync` → marketplace_orders (durum = Mirakl `order_state`); fiyat PRI01 `/offers/pricing/imports`, stok STO01 `/offers/stock/imports` (CSV `offer-sku;…`, teklif kodu = barcode ?? modelCode; sadece o alan güncellenir, yeni ilan açmaz). Siparişler Mirakl panelinden **kabul edilmeli** (WAITING_ACCEPTANCE), ERP otomatik kabul etmez |
@@ -203,11 +203,14 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Satış: `marketplace_orders` (iptal/iade hariç) + elle girilen `retail_sales` + ödenmiş/onaylı `web_orders`; ortak model kodu eşleşmede kullanılmaz. Süre içinde açılan ilan "satmayan" sayılmaz. WEB- ürünler hariç
 - Nakit fiyat = site fiyatı −%20 (ekrandan değişir), tabanı maliyet × (1+KDV) × (1+en az kâr); 10 ₺'ye yukarı yuvarlanır. Maliyeti olmayan üründe fiyat önerilmez. Seçilen ürünlerden Instagram/WhatsApp metni hazırlanır
 
-## Hepsiburada = Trendyol (`/hepsiburada-esitle`, sadece OWNER; menü Ürün & Stok) (12.2026)
+## Pazaryerleri = Trendyol (`/pazaryeri-esitle`, sadece OWNER; menü Ürün & Stok) (12.2026)
 
-- Eski hata: HB'ye fiyat `hepsiburadaSku = barkod` ile gidiyordu (HB kodu `HBCV…`, ilan ise model koduyla açılıyor); HB isteği kabul edip uygulamıyor, ERP "güncellendi" yazıyordu. Artık `HepsiburadaAdapter.pushPrice` ilanı `fetchListings` (10 dk önbellek) içinde bulur; `IntegrationsService.hepsiburadaCodes` ürünün tüm kodlarını verir, ortak model kodu kullanılmaz. Uçlar: `price-uploads`, `stock-uploads`. Ürün kaydında (`broadcastPriceStock`) var olan HB ilanına fiyat/stok ayrıca gider
-- Backend `publishing/hepsiburada-match.*` + `common/hepsiburada-match.ts`: `GET /hepsiburada-match/compare?store=`, `POST …/prices|stocks {store, keys}`, `POST …/open {store, variantIds}`, `POST …/undo-prices`, `GET …/status`. Fiyat hedefi `trendyolSalePrice` (Erhan 2 saatte bir senkron), stok hedefi ilan adedi (Trendyol'da kapalıysa 0). HB liste eksik gelirse işlem durur
-- Sonuç, HB ilan listesi yeniden okunarak doğrulanır; değişmeyenler nedeniyle listelenir. Eski HB fiyatları `app_settings.hepsiburada_match_undo`. Otomatik (cron) eşitleme yok
+- Hepsiburada, n11 ve Trendrum'daki canlı ilanları Trendyol fiyatı/stoğuyla karşılaştırır, seçilenleri eşitler, eksikleri açar. Eski adres `/hepsiburada-esitle` yönlenir
+- Eski hatalar: HB'ye fiyat `hepsiburadaSku = barkod` ile gidiyordu; n11'e fiyat `product-create` ile gidiyordu ("mevcuttur" cevabı başarılı sayılıyordu) → ikisinde de fiyat değişmiyor, ERP "güncellendi" yazıyordu. Artık `pushPrice` ilanı canlı listede bulur (`fetchListings`, 10 dk önbellek; `IntegrationsService.listingCodes` ürünün tüm kodlarını verir, ortak model kodu kullanılmaz), ilan yoksa hata döner. Ürün kaydında (`broadcastPriceStock`) HB/N11/Trendrum'a fiyat/stok ayrıca gider
+- Uçlar: HB `price-uploads` / `stock-uploads`; n11 liste `GET /ms/product-query`, güncelleme `POST /ms/product/tasks/price-stock-update` (stockCode; satış + liste fiyatı birlikte), sonuç `task-details/page-query`; Trendrum liste `GET /products` (**doküman yok, gerçek hesapla doğrulanmadı**; alanlar bulunamazsa hata gelen alan adlarını yazar), güncelleme `POST /products/bulk-update` (fiyat + stok birlikte). Ortak arayüz `adapters/platform-listing.ts` (`ListingAdapter`)
+- Backend `publishing/platform-match.*` + `common/platform-match.ts`: `GET /platform-match/compare?platform=&store=`, `POST …/prices|stocks {platform, store, keys}`, `POST …/open {platform, store, variantIds}`, `POST …/undo-prices {platform}`, `GET …/status`. Fiyat hedefi `trendyolSalePrice` (Erhan 2 saatte bir senkron), stok hedefi ilan adedi (Trendyol'da kapalıysa 0). Liste eksik gelirse işlem durur
+- Trendrum: Erhan'da ürün açma kapalı (sadece fiyat/stok), Flora'da açılır. `/publishing/send` Trendrum'a %20 düşük fiyat gönderir; bu ekrandan açılan ürün Trendyol fiyatıyla gider (`trendyolPrice`)
+- Sonuç, ilan listesi yeniden okunarak doğrulanır; değişmeyenler nedeniyle listelenir. Eski fiyatlar `app_settings.<platform>_match_undo`. Otomatik (cron) eşitleme yok
 
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 

@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { HttpMarketplaceOrderAdapter } from './http-marketplace-order.adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
 import { fillMandatoryHbAttributes } from './hepsiburada-attributes';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingKey, listingNumber, ListingReason, money2, PlatformListing } from './platform-listing';
 
 const HB_ORDERS_URL = 'https://oms-external.hepsiburada.com';
 
@@ -38,24 +39,10 @@ export async function fetchHbPackagedIds(apiBase: string, merchantId: string, he
 }
 
 const HB_LISTING_URL = 'https://listing-external.hepsiburada.com';
-
-/** Mağazanın Hepsiburada'daki gerçek ilanı (listing API). merchantSku = bizim satıcı stok kodumuz (ilan model koduyla açılır). */
-export type HbListing = {
-  hepsiburadaSku: string;
-  merchantSku: string;
-  price: number;
-  availableStock: number;
-  salable: boolean;
-  fulfilledByHb: boolean;
-};
-
-export type HbUploadKind = 'price-uploads' | 'stock-uploads';
-export type HbUploadError = { hepsiburadaSku: string; merchantSku: string; message: string };
-
-export const hbKey = (value: unknown) => String(value ?? '').trim().toUpperCase();
+const HB_UPLOAD_PATH: Record<ListingChangeKind, string> = { PRICE: 'price-uploads', STOCK: 'stock-uploads' };
 
 @Injectable()
-export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
+export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter implements ListingAdapter {
   constructor(@Optional() @Inject('HEPSIBURADA_RUNTIME_CREDENTIALS') runtimeCredentials?: Record<string, string>) {
     super({
       platform: 'HEPSIBURADA',
@@ -630,7 +617,7 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
 
   // ── Listing API (canlı ilanlar, fiyat, stok) ──────────────────────
   // Mağaza başına kısa süreli ilan listesi: toplu fiyat işlemlerinde her ürün için ayrı liste çekilmesin
-  private static listingCache = new Map<string, { at: number; promise: Promise<HbListing[]> }>();
+  private static readonly listingCache = new ListingCache();
 
   private async listingRequest(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<unknown> {
     const merchantId = this.env('MERCHANT_ID');
@@ -668,20 +655,12 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
   }
 
   /** Mağazanın tüm ilanları. Liste eksik gelirse hata verir ("listede yok" kararı yanlış verilmesin). */
-  async fetchListings(maxAgeMs = 0): Promise<HbListing[]> {
-    const key = this.env('MERCHANT_ID');
-    const cached = HepsiburadaAdapter.listingCache.get(key);
-    if (cached && Date.now() - cached.at <= maxAgeMs) return cached.promise;
-    const promise = this.loadListings();
-    HepsiburadaAdapter.listingCache.set(key, { at: Date.now(), promise });
-    promise.catch(() => {
-      if (HepsiburadaAdapter.listingCache.get(key)?.promise === promise) HepsiburadaAdapter.listingCache.delete(key);
-    });
-    return promise;
+  async fetchListings(maxAgeMs = 0): Promise<PlatformListing[]> {
+    return HepsiburadaAdapter.listingCache.get(this.env('MERCHANT_ID'), maxAgeMs, () => this.loadListings());
   }
 
-  private async loadListings(): Promise<HbListing[]> {
-    const bySku = new Map<string, HbListing>();
+  private async loadListings(): Promise<PlatformListing[]> {
+    const bySku = new Map<string, PlatformListing>();
     let offset = 0;
     let total: number | null = null;
     for (let page = 0; page < 500; page += 1) {
@@ -695,13 +674,14 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
         const hepsiburadaSku = String(r.hepsiburadaSku ?? '').trim();
         const merchantSku = String(r.merchantSku ?? '').trim();
         if (!hepsiburadaSku && !merchantSku) continue;
-        bySku.set(`${hbKey(hepsiburadaSku)}|${hbKey(merchantSku)}`, {
-          hepsiburadaSku,
-          merchantSku,
-          price: this.listingNumber(r.price),
-          availableStock: this.listingNumber(r.availableStock),
-          salable: Boolean(r.isSalable ?? r.salable),
-          fulfilledByHb: r.isFulfilledByHB === true,
+        bySku.set(`${listingKey(hepsiburadaSku)}|${listingKey(merchantSku)}`, {
+          listingId: hepsiburadaSku,
+          stockCode: merchantSku,
+          barcode: '',
+          price: listingNumber(r.price),
+          listPrice: 0,
+          stock: listingNumber(r.availableStock),
+          stockLocked: r.isFulfilledByHB === true,
         });
       }
       offset += rows.length;
@@ -709,13 +689,6 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
     }
     if (total !== null && bySku.size < total) throw new Error(`Hepsiburada ilan listesi eksik geldi (${bySku.size} / ${total}). Biraz sonra tekrar deneyin.`);
     return Array.from(bySku.values());
-  }
-
-  private listingNumber(value: unknown): number {
-    const raw = value && typeof value === 'object' ? ((value as any).amount ?? (value as any).value) : value;
-    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
-    const text = String(raw ?? '').trim();
-    return Number(text.includes(',') ? text.replace(/\./g, '').replace(',', '.') : text) || 0;
   }
 
   /** HB katalog kayıtları (onay bekleyenler dahil): merchantSku → barkod eşlemesi için. Alınamazsa null. */
@@ -756,30 +729,26 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
   }
 
   /** Toplu fiyat / stok yükler, takip numarasını döndürür (HB asenkron işler: kabul ≠ uygulandı). */
-  async uploadListings(kind: HbUploadKind, items: Array<{ hepsiburadaSku: string; merchantSku: string; value: number }>): Promise<string | null> {
-    const body = items.map(({ hepsiburadaSku, merchantSku, value }) => ({
-      ...(hepsiburadaSku ? { hepsiburadaSku } : {}),
-      ...(merchantSku ? { merchantSku } : {}),
-      ...(kind === 'price-uploads' ? { price: Math.round(value * 100) / 100 } : { availableStock: Math.max(0, Math.trunc(value)) }),
+  async uploadChanges(kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
+    const body = items.map((l) => ({
+      ...(l.listingId ? { hepsiburadaSku: l.listingId } : {}),
+      ...(l.stockCode ? { merchantSku: l.stockCode } : {}),
+      ...(kind === 'PRICE' ? { price: money2(l.price) } : { availableStock: Math.max(0, Math.trunc(l.stock)) }),
     }));
-    const res = (await this.listingRequest(`/${kind}`, { method: 'POST', body })) as Record<string, any> | null;
+    const res = (await this.listingRequest(`/${HB_UPLOAD_PATH[kind]}`, { method: 'POST', body })) as Record<string, any> | null;
     const id = res?.id ?? res?.uploadId ?? res?.data?.id;
     return id ? String(id) : null;
   }
 
   /** Yükleme sonucundaki satır hataları (fiyat alt/üst sınırı, kilitli ilan vb.). */
-  async uploadErrors(kind: HbUploadKind, uploadId: string): Promise<{ status: string; errors: HbUploadError[] }> {
-    const raw = (await this.listingRequest(`/${kind}/id/${encodeURIComponent(uploadId)}`, { method: 'GET' })) as Record<string, any> | null;
+  async uploadReasons(kind: ListingChangeKind, uploadId: string): Promise<ListingReason[]> {
+    const raw = (await this.listingRequest(`/${HB_UPLOAD_PATH[kind]}/id/${encodeURIComponent(uploadId)}`, { method: 'GET' })) as Record<string, any> | null;
     const data = (raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? { ...raw, ...raw.data } : raw ?? {}) as Record<string, any>;
     const rows = [...(Array.isArray(data.errors) ? data.errors : []), ...(Array.isArray(data.priceValidations) ? data.priceValidations : [])] as Array<Record<string, any>>;
-    return {
-      status: String(data.status ?? ''),
-      errors: rows.map((r) => ({
-        hepsiburadaSku: String(r?.hepsiburadaSku ?? ''),
-        merchantSku: String(r?.merchantSku ?? ''),
-        message: String(r?.description ?? r?.message ?? (r?.errors ? JSON.stringify(r.errors) : JSON.stringify(r))).slice(0, 300),
-      })),
-    };
+    return rows.map((r) => ({
+      codes: [r?.hepsiburadaSku, r?.merchantSku].map((c) => String(c ?? '')).filter(Boolean),
+      message: String(r?.description ?? r?.message ?? (r?.errors ? JSON.stringify(r.errors) : JSON.stringify(r))).slice(0, 300),
+    }));
   }
 
   // Tek ürün için fiyat + stok güncelleme. İlan önce mağazanın gerçek ilan listesinde bulunur:
@@ -791,14 +760,14 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
 
     const p = payload as Record<string, unknown>;
     const codes = Array.from(new Set(
-      [...(Array.isArray(p.hbSkuCandidates) ? p.hbSkuCandidates : [p.modelCode, p.barcode, p.sku]), p.hepsiburadaSku].map(hbKey).filter(Boolean),
+      [...(Array.isArray(p.listingCodes) ? p.listingCodes : [p.modelCode, p.barcode, p.sku]), p.hepsiburadaSku].map(listingKey).filter(Boolean),
     ));
     if (!codes.length) return { ok: false, status: 'FAILED', message: 'hepsiburadaSku, barcode veya modelCode zorunludur.' };
 
     try {
-      const find = (list: HbListing[]) => {
+      const find = (list: PlatformListing[]) => {
         for (const code of codes) {
-          const hit = list.find((l) => hbKey(l.merchantSku) === code || hbKey(l.hepsiburadaSku) === code);
+          const hit = list.find((l) => listingKey(l.stockCode) === code || listingKey(l.listingId) === code);
           if (hit) return hit;
         }
         return undefined;
@@ -807,21 +776,20 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
       const listing = find(await this.fetchListings(10 * 60_000)) ?? find(await this.fetchListings(2 * 60_000));
       if (!listing) return { ok: false, status: 'FAILED', message: `Hepsiburada'da bu ürünün ilanı bulunamadı (${codes.slice(0, 3).join(', ')}).` };
 
-      const target = { hepsiburadaSku: listing.hepsiburadaSku, merchantSku: listing.merchantSku };
       const results: string[] = [];
-      if (p.stockQuantity !== undefined && p.stockQuantity !== null && !listing.fulfilledByHb) {
+      if (p.stockQuantity !== undefined && p.stockQuantity !== null && !listing.stockLocked) {
         const stock = Math.max(0, Math.trunc(Number(p.stockQuantity) || 0));
-        await this.uploadListings('stock-uploads', [{ ...target, value: stock }]);
-        listing.availableStock = stock;
+        await this.uploadChanges('STOCK', [{ ...listing, stock }]);
+        listing.stock = stock;
         results.push(`Stok: ${stock}`);
       }
       const price = Number(p.salePrice);
       if (p.salePrice !== undefined && price > 0) {
-        await this.uploadListings('price-uploads', [{ ...target, value: price }]);
+        await this.uploadChanges('PRICE', [{ ...listing, price }]);
         listing.price = price;
         results.push(`Fiyat: ${price} TL`);
       }
-      return { ok: true, status: 'CONNECTED', message: `Hepsiburada'ya gönderildi (${listing.merchantSku}). ${results.join(', ')}` };
+      return { ok: true, status: 'CONNECTED', message: `Hepsiburada'ya gönderildi (${listing.stockCode}). ${results.join(', ')}` };
     } catch (error) {
       return { ok: false, status: 'FAILED', message: error instanceof Error ? error.message : String(error) };
     }

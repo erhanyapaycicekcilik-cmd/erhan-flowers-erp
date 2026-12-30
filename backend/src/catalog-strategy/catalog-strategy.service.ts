@@ -140,8 +140,7 @@ export class CatalogStrategyService {
       return { platform, ok: result.ok, message: result.message, closed: result.ok ? items.length : 0, skipped: 0 };
     }
 
-    // N11/Hepsiburada: yalnızca ERP'de kaydı olan (o platformda yayınlanmış) ürünler kapatılır;
-    // N11'in fiyat uç noktası ürün oluşturabildiği için bilinmeyen barkodlarla çağrı yapılmaz.
+    // N11/Hepsiburada: yalnızca ERP'de kaydı olan (o platformda yayınlanmış) ürünler kapatılır.
     const variants = await this.prisma.trendyolProductVariant.findMany({
       where: { barcode: { in: items.map((item) => this.stripStorePrefix(item.barcode)) } },
       select: { barcode: true, proposedModelCode: true, currentModelCode: true, n11SalePrice: true, hepsiburadaSalePrice: true, trendyolSalePrice: true },

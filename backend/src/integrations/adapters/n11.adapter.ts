@@ -1,9 +1,12 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { AdapterConnectionResult } from './integration-adapter.interface';
 import { HttpMarketplaceOrderAdapter } from './http-marketplace-order.adapter';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingKey, listingNumber, ListingReason, money2, PlatformListing } from './platform-listing';
 
 @Injectable()
-export class N11Adapter extends HttpMarketplaceOrderAdapter {
+export class N11Adapter extends HttpMarketplaceOrderAdapter implements ListingAdapter {
+  private static readonly listingCache = new ListingCache();
+
   constructor(@Optional() @Inject('N11_RUNTIME_CREDENTIALS') runtimeCredentials?: Record<string, string>) {
     super({
       platform: 'N11',
@@ -180,69 +183,122 @@ export class N11Adapter extends HttpMarketplaceOrderAdapter {
     }).filter((url) => /^https?:\/\//i.test(url));
   }
 
-  // N11'de fiyat/stok güncelleme için ayrı endpoint yok.
-  // product-create endpoint'i mevcut ürünü stockCode ile bulup fiyat/stok günceller.
-  // Ürün adı/görseli olmadan sadece fiyat+stok alanlarıyla minimal payload gönderiyoruz.
-  override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
+  // ── Canlı ilanlar + fiyat/stok ────────────────────────────────
+  // Liste GET /ms/product-query, güncelleme POST /ms/product/tasks/price-stock-update (stockCode ile, asenkron task).
+  // Eskiden fiyat "product-create" ile gönderiliyordu; n11 "stok kodu mevcuttur" deyip fiyatı değiştirmiyor,
+  // ERP ise bunu başarılı sayıyordu.
+
+  private async n11Request(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<any> {
     const appKey = this.env('API_KEY') || this.env('USERNAME');
     const appSecret = this.env('API_SECRET') || this.env('PASSWORD');
-    if (!appKey || !appSecret) return this.missing(['N11_API_KEY', 'N11_API_SECRET']);
+    if (!appKey || !appSecret) throw new Error('n11 API bilgileri eksik.');
+    const url = new URL(path, this.env('API_URL') || 'https://api.n11.com');
+    for (let attempt = 0; ; attempt += 1) {
+      const res = await fetch(url, {
+        method: init.method,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', appkey: appKey, appsecret: appSecret, 'User-Agent': 'ErhanFlowersERP-N11' },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (res.status === 429 && attempt < 4) {
+        const seconds = Number(res.headers.get('retry-after'));
+        await new Promise((r) => setTimeout(r, Math.min(60, seconds > 0 ? seconds : 10 * (attempt + 1)) * 1000));
+        continue;
+      }
+      const text = await res.text();
+      if (!res.ok) throw new Error(`n11 HTTP ${res.status}: ${text.slice(0, 300)}`);
+      try { return JSON.parse(text); } catch { throw new Error(`n11 beklenmeyen yanıt verdi: ${text.slice(0, 200)}`); }
+    }
+  }
 
-    const p = payload as Record<string, unknown>;
-    const stockCode = String(p.modelCode ?? p.barcode ?? p.sku ?? '').toUpperCase();
-    if (!stockCode) return { ok: false, status: 'FAILED', message: 'N11 pushPrice: modelCode veya barcode zorunludur.' };
+  async fetchListings(maxAgeMs = 0): Promise<PlatformListing[]> {
+    return N11Adapter.listingCache.get(this.env('API_KEY') || this.env('USERNAME'), maxAgeMs, () => this.loadListings());
+  }
 
-    const salePrice = Number(p.salePrice ?? 0);
-    const stockQuantity = Math.max(0, Number(p.stockQuantity ?? 0));
-    if (!salePrice) return { ok: false, status: 'FAILED', message: 'N11 pushPrice: salePrice zorunludur.' };
-
-    const listPrice = Math.max(Number(p.listPrice ?? salePrice), salePrice);
-    const effectiveListPrice = listPrice > salePrice ? listPrice : Math.ceil(salePrice * 1.1);
-    const n11CategoryId = Number(this.env('CATEGORY_ID') || 1000675);
-    const shipmentTemplate = this.env('DELIVERY_TEMPLATE_NAME') || 'Sürat Kargo';
-    const apiUrl = this.env('API_URL') || 'https://api.n11.com';
-
-    const n11Payload = {
-      payload: {
-        integrator: 'Erhan Flowers ERP',
-        skus: [{
-          categoryId: n11CategoryId,
-          currencyType: 'TL',
-          productMainId: stockCode,
+  private async loadListings(): Promise<PlatformListing[]> {
+    const out = new Map<string, PlatformListing>();
+    let read = 0;
+    let total: number | null = null;
+    for (let page = 0; page < 400; page += 1) {
+      const body = await this.n11Request(`/ms/product-query?page=${page}&size=250`, { method: 'GET' });
+      const rows = body?.content;
+      if (!Array.isArray(rows)) throw new Error('n11 ürün listesi beklenen biçimde gelmedi.');
+      if (Number.isFinite(Number(body.totalElements)) && body.totalElements != null) total = Number(body.totalElements);
+      read += rows.length;
+      for (const r of rows as Array<Record<string, any>>) {
+        const stockCode = String(r.stockCode ?? '').trim();
+        const listingId = String(r.n11ProductId ?? '').trim();
+        if (!stockCode) continue;
+        out.set(`${listingId}|${listingKey(stockCode)}`, {
+          listingId,
           stockCode,
-          preparingDay: Number(this.env('PREPARING_DAY') || 2),
-          shipmentTemplate,
-          quantity: stockQuantity,
-          salePrice,
-          listPrice: effectiveListPrice,
-          vatRate: 10,
-          title: String(p.productName || stockCode).slice(0, 150),
-          description: String(p.productName || stockCode).slice(0, 500),
-          attributes: [],
-          images: [],
-        }],
-      },
-    };
+          barcode: String(r.barcode ?? '').trim(),
+          price: listingNumber(r.salePrice),
+          listPrice: listingNumber(r.listPrice),
+          stock: listingNumber(r.quantity),
+          stockLocked: false,
+        });
+      }
+      if (!rows.length || body.last === true || (total !== null ? read >= total : page + 1 >= Number(body.totalPages ?? 0))) break;
+    }
+    if (total !== null && read < total) throw new Error(`n11 ürün listesi eksik geldi (${read} / ${total}). Biraz sonra tekrar deneyin.`);
+    return Array.from(out.values());
+  }
+
+  private async submitPriceStock(skus: Array<Record<string, unknown>>): Promise<string> {
+    const task = await this.n11Request('/ms/product/tasks/price-stock-update', { method: 'POST', body: { payload: { integrator: 'Erhan Flowers ERP', skus } } });
+    if (task?.status === 'REJECT' || task?.id == null) throw new Error(`n11 işlemi reddetti: ${(task?.reasons ?? []).join(', ') || JSON.stringify(task).slice(0, 200)}`);
+    return String(task.id);
+  }
+
+  // n11 satış ve liste fiyatını birlikte ister, liste fiyatı satıştan düşük olamaz
+  private n11Prices(price: number, listPrice: number) {
+    const salePrice = money2(price);
+    return { salePrice, listPrice: listPrice > salePrice ? money2(listPrice) : Math.ceil(salePrice * 1.1), currencyType: 'TL' };
+  }
+
+  async uploadChanges(kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
+    return this.submitPriceStock(items.map((l) => ({
+      stockCode: l.stockCode,
+      ...(kind === 'PRICE' ? this.n11Prices(l.price, l.listPrice) : { quantity: Math.max(0, Math.trunc(l.stock)) }),
+    })));
+  }
+
+  async uploadReasons(_kind: ListingChangeKind, taskId: string): Promise<ListingReason[]> {
+    const body = await this.n11Request('/ms/product/task-details/page-query', { method: 'POST', body: { taskId: Number(taskId), pageable: { page: 0, size: 1000 } } });
+    return ((body?.skus?.content ?? []) as Array<Record<string, any>>)
+      .filter((r) => r.status === 'FAIL')
+      .map((r) => ({ codes: [String(r.itemCode ?? r.sku?.stockCode ?? '')].filter(Boolean), message: ((r.reasons ?? []) as string[]).join(', ').slice(0, 300) || 'n11 reddetti' }));
+  }
+
+  override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
+    if (!(this.env('API_KEY') || this.env('USERNAME')) || !(this.env('API_SECRET') || this.env('PASSWORD'))) return this.missing(['N11_API_KEY', 'N11_API_SECRET']);
+    const p = payload as Record<string, unknown>;
+    const codes = Array.from(new Set((Array.isArray(p.listingCodes) ? p.listingCodes : [p.modelCode, p.barcode, p.sku]).map(listingKey).filter(Boolean)));
+    if (!codes.length) return { ok: false, status: 'FAILED', message: 'n11: modelCode veya barcode zorunludur.' };
+    const price = Number(p.salePrice ?? 0);
+    const hasStock = p.stockQuantity !== undefined && p.stockQuantity !== null;
+    if (!(price > 0) && !hasStock) return { ok: false, status: 'FAILED', message: 'n11: fiyat veya stok gerekli.' };
 
     try {
-      const response = await fetch(new URL('/ms/product/tasks/product-create', apiUrl), {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', appkey: appKey, appsecret: appSecret, 'User-Agent': 'ErhanFlowersERP-N11' },
-        body: JSON.stringify(n11Payload),
-      });
-      const text = await response.text().catch(() => '');
-      let json: any; try { json = JSON.parse(text); } catch { json = null; }
-      const taskId = json?.id ?? json?.taskId;
-
-      if (response.ok || response.status === 201 || response.status === 202 || taskId) {
-        return { ok: true, status: 'CONNECTED', message: `N11 fiyat/stok guncelleme kuyruga alindi. StokKodu: ${stockCode}${taskId ? ` Task: ${taskId}` : ''}` };
-      }
-      if (text.includes('mevcuttur') || text.includes('kullanılmaktadır')) {
-        return { ok: true, status: 'CONNECTED', message: `N11 fiyat/stok zaten guncel. StokKodu: ${stockCode}` };
-      }
-      return { ok: false, status: 'FAILED', message: `N11 fiyat/stok guncelleme basarisiz. HTTP ${response.status}: ${text.slice(0, 300)}` };
+      const find = (list: PlatformListing[]) => {
+        for (const code of codes) {
+          const hit = list.find((l) => listingKey(l.stockCode) === code);
+          if (hit) return hit;
+        }
+        return undefined;
+      };
+      const listing = find(await this.fetchListings(10 * 60_000)) ?? find(await this.fetchListings(2 * 60_000));
+      if (!listing) return { ok: false, status: 'FAILED', message: `n11'de bu ürünün ilanı bulunamadı (${codes.slice(0, 3).join(', ')}).` };
+      const stock = Math.max(0, Math.trunc(Number(p.stockQuantity ?? 0) || 0));
+      const taskId = await this.submitPriceStock([{
+        stockCode: listing.stockCode,
+        ...(price > 0 ? this.n11Prices(price, Number(p.listPrice ?? 0)) : {}),
+        ...(hasStock ? { quantity: stock } : {}),
+      }]);
+      return { ok: true, status: 'CONNECTED', message: `n11'e gönderildi (${listing.stockCode}).${price > 0 ? ` Fiyat: ${money2(price)} TL` : ''}${hasStock ? ` Stok: ${stock}` : ''} Task: ${taskId}` };
     } catch (error) {
-      return { ok: false, status: 'FAILED', message: `N11 pushPrice hatasi: ${error instanceof Error ? error.message : String(error)}` };
+      return { ok: false, status: 'FAILED', message: error instanceof Error ? error.message : String(error) };
     }
   }
 
