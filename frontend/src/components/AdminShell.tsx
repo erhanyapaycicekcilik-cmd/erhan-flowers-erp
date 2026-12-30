@@ -62,6 +62,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
     items: [
       { href: '/products', label: 'Ürün Merkezi', icon: Boxes, roles: ALL },
       { href: '/publishing', label: 'Platform Eşitleme', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/hepsiburada-esitle', label: 'Hepsiburada = Trendyol', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/toplu-zam', label: 'Toplu Zam / İndirim', icon: Boxes, roles: OWNER_ONLY },
       { href: '/stok-eritme', label: 'Stok Eritme (Nakit Satış)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/ortak-stok', label: 'Ortak Stok (Erhan + Flora)', icon: Boxes, roles: OWNER_ONLY },

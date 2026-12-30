@@ -82,7 +82,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 |---|---|---|
 | Trendyol | Aktif | pushPrice: barcode veya modelCode |
 | N11 | Aktif | pushPrice: product-create endpoint'i kullanır |
-| Hepsiburada | Aktif | pushPrice: hepsiburadaSku = barcode ?? modelCode |
+| Hepsiburada | Aktif | pushPrice: ilan önce HB'nin canlı ilan listesinde bulunur (merchantSku = model kodu, yoksa barkod), fiyat/stok ilanın gerçek `hepsiburadaSku`'suyla gider; ilan yoksa hata döner |
 | Amazon (TR) | Kod hazır, API bilgisi bekleniyor | SP-API (`adapters/amazon.adapter.ts`), EU endpoint, pazaryeri `A33AVAJ2PDY3EV`. Bilgiler: MERCHANT_ID=Satıcı ID, API_KEY=LWA Client ID, API_SECRET=LWA Client Secret, TOKEN=Refresh Token. pushPrice/pushProduct = Listings PATCH (SKU = barcode, yoksa modelCode; ilan Amazon'da önceden açılmış olmalı). Siparişler 15dk cron `runAmazonSync` → marketplace_orders + retail_sales |
 | Koçtaş (Mirakl) | Kod hazır, API anahtarı bekleniyor | `adapters/koctas.adapter.ts`. API `https://koctas.mirakl.net/api`, başlık `Authorization: <API anahtarı>` (Bearer yok). Bilgiler: API_KEY = Satış Ortağım > Kişisel ayarlar > API anahtarı, SUPPLIER_ID = mağaza (shop) ID, isteğe bağlı. Test A01 `/account`; siparişler OR11 `/orders` → 15dk cron `runKoctasSync` → marketplace_orders (durum = Mirakl `order_state`); fiyat PRI01 `/offers/pricing/imports`, stok STO01 `/offers/stock/imports` (CSV `offer-sku;…`, teklif kodu = barcode ?? modelCode; sadece o alan güncellenir, yeni ilan açmaz). Siparişler Mirakl panelinden **kabul edilmeli** (WAITING_ACCEPTANCE), ERP otomatik kabul etmez |
 
@@ -202,6 +202,12 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Adet: onaylı reçete kapasitesi → ürünün kendi stok kartı → ilan adedi (ekranda "sayın" uyarısı). **Bağlı para toplamı sadece stok kartlarından** (stok × birim maliyet, KDV hariç); ilanlarda aynı malzeme ortak olduğu için toplanmaz
 - Satış: `marketplace_orders` (iptal/iade hariç) + elle girilen `retail_sales` + ödenmiş/onaylı `web_orders`; ortak model kodu eşleşmede kullanılmaz. Süre içinde açılan ilan "satmayan" sayılmaz. WEB- ürünler hariç
 - Nakit fiyat = site fiyatı −%20 (ekrandan değişir), tabanı maliyet × (1+KDV) × (1+en az kâr); 10 ₺'ye yukarı yuvarlanır. Maliyeti olmayan üründe fiyat önerilmez. Seçilen ürünlerden Instagram/WhatsApp metni hazırlanır
+
+## Hepsiburada = Trendyol (`/hepsiburada-esitle`, sadece OWNER; menü Ürün & Stok) (12.2026)
+
+- Eski hata: HB'ye fiyat `hepsiburadaSku = barkod` ile gidiyordu (HB kodu `HBCV…`, ilan ise model koduyla açılıyor); HB isteği kabul edip uygulamıyor, ERP "güncellendi" yazıyordu. Artık `HepsiburadaAdapter.pushPrice` ilanı `fetchListings` (10 dk önbellek) içinde bulur; `IntegrationsService.hepsiburadaCodes` ürünün tüm kodlarını verir, ortak model kodu kullanılmaz. Uçlar: `price-uploads`, `stock-uploads`. Ürün kaydında (`broadcastPriceStock`) var olan HB ilanına fiyat/stok ayrıca gider
+- Backend `publishing/hepsiburada-match.*` + `common/hepsiburada-match.ts`: `GET /hepsiburada-match/compare?store=`, `POST …/prices|stocks {store, keys}`, `POST …/open {store, variantIds}`, `POST …/undo-prices`, `GET …/status`. Fiyat hedefi `trendyolSalePrice` (Erhan 2 saatte bir senkron), stok hedefi ilan adedi (Trendyol'da kapalıysa 0). HB liste eksik gelirse işlem durur
+- Sonuç, HB ilan listesi yeniden okunarak doğrulanır; değişmeyenler nedeniyle listelenir. Eski HB fiyatları `app_settings.hepsiburada_match_undo`. Otomatik (cron) eşitleme yok
 
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 

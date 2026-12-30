@@ -482,6 +482,12 @@ export class ProductsService {
           if (!result.ok) this.logger.warn(`${platform} yayın başarısız: ${result.message}`);
           else this.logger.log(`${platform} yayın tamam: ${payload.barcode || payload.modelCode} (${salePrice}₺ → ${platformPrice}₺)`);
           return { platform, ok: result.ok };
+        }).then(async (result) => {
+          // Hepsiburada ürün yüklemesi var olan ilanın fiyatını değiştirmez → ilan varsa fiyat/stok ayrıca gönderilir
+          if (platform === 'HEPSIBURADA') {
+            await this.integrations.pushPrice(platform, { barcode, modelCode, salePrice: platformPrice, listPrice: platformListPrice, stockQuantity });
+          }
+          return result;
         });
       }),
     );
