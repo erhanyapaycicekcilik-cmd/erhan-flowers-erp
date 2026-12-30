@@ -90,6 +90,8 @@ export interface TamiInitRequest {
   kart: TamiCardInfo
   urunler: { id: string; ad: string; kategori: string; fiyat: number; adet: number }[]
   callbackUrl: string
+  /** 1 = tek çekim, 3 = peşin fiyatına 3 taksit (tutar değişmez) */
+  installmentCount?: number
 }
 
 export interface TamiInitResponse {
@@ -113,7 +115,7 @@ export async function initiate3DS(req: TamiInitRequest): Promise<TamiInitRespons
     orderId: req.orderId,
     amount: req.amount,
     currency: 'TRY',
-    installmentCount: 1,
+    installmentCount: req.installmentCount === 3 ? 3 : 1,
     paymentGroup: 'PRODUCT',
     paymentChannel: 'WEB',
     callbackUrl: req.callbackUrl,
@@ -179,6 +181,32 @@ export async function initiate3DS(req: TamiInitRequest): Promise<TamiInitRespons
   const raw = await res.json()
   console.log('[tami] initiate3DS response:', JSON.stringify(raw))
   return raw
+}
+
+/** Kartın bankası ve taksit seçenekleri. Hata ödemeyi engellemesin → null */
+export async function fetchInstallmentInfo(binNumber: string): Promise<unknown> {
+  const body = { binNumber }
+  const correlationId = randomUUID()
+  try {
+    const res = await fetch(`${API_URL}/installment/installment-info`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'PG-Api-Version': 'v3',
+        'PG-Auth-Token': generatePGAuthToken(),
+        'correlationId': correlationId,
+        'X-Correlation-ID': correlationId,
+      },
+      body: JSON.stringify({ ...body, securityHash: generateSecurityHash(body) }),
+      signal: AbortSignal.timeout(8000),
+    })
+    const raw = await res.json()
+    console.log('[tami] installment-info:', JSON.stringify(raw).slice(0, 1000))
+    return raw
+  } catch (err) {
+    console.error('[tami] installment-info hatası:', err)
+    return null
+  }
 }
 
 export async function complete3DS(orderId: string): Promise<TamiCompleteResponse> {
