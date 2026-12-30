@@ -824,9 +824,52 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     if (await this.isFloraPayload(rawPayload)) return { ok: false, message: FLORA_BLOCK_MESSAGE };
     const { payload, guardMessage } = await this.applyListingRules('ERHAN', platform, rawPayload);
     const adapter = await this.adapter(platform);
-    const result = await adapter.pushPrice(payload);
+    const hb = platform === 'HEPSIBURADA' ? await this.hepsiburadaCodes('ERHAN', payload) : null;
+    const result = await adapter.pushPrice(hb ? { ...payload, hbSkuCandidates: hb.codes } : payload);
+    if (hb && result.ok) await this.rememberHepsiburadaPrice(hb.variantId, payload.salePrice);
     await this.log(platform, 'PUSH_PRICE', result.ok ? 'SUCCESS' : 'FAILED', result.message, payload.barcode ?? null, null, { salePrice: payload.salePrice, stockQuantity: payload.stockQuantity });
     return guardMessage ? { ...result, priceGuarded: true, message: `${result.message} ${guardMessage}` } : result;
+  }
+
+  // Hepsiburada ilanı model koduyla (merchantSku) açılır; çağıran sadece barkod gönderse de ürünün tüm kodları denenir.
+  // Birden fazla ürünün ortak kullandığı model kodu alınmaz (başka ürünün ilanına fiyat yazılmasın). Ürün ERP'de yoksa null.
+  private async hepsiburadaCodes(store: StoreCode, payload: PricePushPayload): Promise<{ variantId: number; codes: string[] } | null> {
+    const select = { id: true, barcode: true, proposedModelCode: true, currentModelCode: true, supplierStockCode: true, product: { select: { modelCode: true, trendyolBarcode: true } } };
+    const barcodes = [payload.barcode, payload.trendyolBarcode].map((v) => this.text(v)).filter(Boolean);
+    const modelCode = this.text(payload.modelCode);
+    let variant = barcodes.length ? await this.prisma.trendyolProductVariant.findFirst({ where: { storeCode: store, barcode: { in: barcodes } }, select }) : null;
+    if (!variant && modelCode) {
+      const same = await this.prisma.trendyolProductVariant.findMany({ where: { storeCode: store, currentModelCode: { equals: modelCode, mode: 'insensitive' } }, select, take: 2 });
+      if (same.length > 1) return { variantId: 0, codes: barcodes }; // ortak model kodu: hangi ürün olduğu belirsiz
+      variant = same[0] ?? null;
+    }
+    if (!variant) return null;
+    const models = Array.from(new Set([variant.proposedModelCode, variant.currentModelCode, variant.product?.modelCode, variant.supplierStockCode].map((v) => this.text(v)).filter(Boolean)));
+    const shared = models.length
+      ? await this.prisma.trendyolProductVariant.findMany({
+          where: { storeCode: store, id: { not: variant.id }, OR: models.flatMap((code) => [
+            { proposedModelCode: { equals: code, mode: 'insensitive' as const } },
+            { currentModelCode: { equals: code, mode: 'insensitive' as const } },
+            { supplierStockCode: { equals: code, mode: 'insensitive' as const } },
+            { product: { modelCode: { equals: code, mode: 'insensitive' as const } } },
+          ]) },
+          select: { proposedModelCode: true, currentModelCode: true, supplierStockCode: true, product: { select: { modelCode: true } } },
+        })
+      : [];
+    const taken = new Set(shared.flatMap((v) => [v.proposedModelCode, v.currentModelCode, v.supplierStockCode, v.product?.modelCode]).map((v) => this.text(v).toUpperCase()));
+    const own = models.filter((code) => !taken.has(code.toUpperCase()));
+    return { variantId: variant.id, codes: [...own, variant.barcode, this.text(variant.product?.trendyolBarcode)].filter(Boolean) };
+  }
+
+  // Fiyat koruması Hepsiburada'nın bilinen fiyatına baktığı için başarılı gönderimden sonra güncel tutulur
+  private async rememberHepsiburadaPrice(variantId: number, price: unknown) {
+    if (!variantId || !(Number(price) > 0)) return;
+    await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data: { hepsiburadaSalePrice: Number(price) } }).catch(() => undefined);
+  }
+
+  /** Hepsiburada = Trendyol ekranı için mağazanın kendi hesabı (Flora, Erhan bilgisine düşmez) */
+  async hepsiburadaAdapter(store: StoreCode): Promise<HepsiburadaAdapter> {
+    return (store === 'ERHAN' ? await this.adapter('HEPSIBURADA') : await this.storeAdapter('HEPSIBURADA', store)) as unknown as HepsiburadaAdapter;
   }
 
   // ── Pazaryerine giden her fiyat/stok için ortak kurallar ─────────
@@ -957,7 +1000,9 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       }
       try {
         const guarded = await this.applyListingRules(store, platform, payload);
-        const result = await adapter.pushPrice(guarded.payload);
+        const hb = platform === 'HEPSIBURADA' ? await this.hepsiburadaCodes(store, guarded.payload) : null;
+        const result = await adapter.pushPrice(hb ? { ...guarded.payload, hbSkuCandidates: hb.codes } : guarded.payload);
+        if (hb && result.ok) await this.rememberHepsiburadaPrice(hb.variantId, guarded.payload.salePrice);
         await this.log(`${platform}_${store}`, 'PUSH_PRICE', result.ok ? 'SUCCESS' : 'FAILED', result.message, guarded.payload.barcode ?? null, null, { salePrice: guarded.payload.salePrice, stockQuantity: guarded.payload.stockQuantity });
         results.push({ platform, ok: result.ok, message: guarded.guardMessage ? `${result.message} ${guarded.guardMessage}` : result.message });
       } catch (error) {
