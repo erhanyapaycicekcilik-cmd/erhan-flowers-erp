@@ -260,7 +260,7 @@ export class PublishingService {
   //  - FLORA ürünü → Flora Yapay Çiçek'in Trendyol / N11 / HB / Trendrum hesapları
   // Mağazalar bağımsızdır: Erhan ürünü Flora'ya, Flora ürünü Erhan'a GÖNDERİLMEZ.
   // "TRENDYOL_FLORA" eski kanal adı: Flora ürününde Trendyol (Flora) anlamına gelir, Erhan ürününde reddedilir.
-  async send(variantIds: number[], userId: number, options: { allowIncomplete?: boolean; platforms?: IntegrationPlatform[]; trendyolPrice?: boolean } = {}) {
+  async send(variantIds: number[], userId: number, options: { allowIncomplete?: boolean; platforms?: IntegrationPlatform[] } = {}) {
     const ids = Array.from(new Set(variantIds.map(Number).filter((id) => Number.isFinite(id))));
     const requested = Array.isArray(options.platforms) ? options.platforms.map((item) => String(item).toUpperCase()) : [];
     const wantsFloraTrendyol = requested.includes(FLORA_TRENDYOL_CHANNEL);
@@ -272,8 +272,7 @@ export class PublishingService {
     for (const id of ids) {
       const variant = await this.getVariant(id);
       const store = normalizeStoreCode((variant as any).storeCode);
-      // trendyolPrice: eşitleme ekranı, Trendrum'un %20 indirimli açılış fiyatı yerine Trendyol fiyatını ister
-      const payload = { ...this.buildPayload(variant), companyCode: store, ...(options.trendyolPrice ? { trendyolPrice: true } : {}) };
+      const payload = { ...this.buildPayload(variant), companyCode: store };
       let platforms: IntegrationPlatform[];
       if (store === 'FLORA') {
         const list = [...mainRequested, ...(wantsFloraTrendyol ? ['TRENDYOL'] : [])];
@@ -461,11 +460,8 @@ export class PublishingService {
   }
 
   private async sendToPlatform(platform: IntegrationPlatform, variantId: number, userId: number, actionType: PublishingActionType, payload: Record<string, unknown>, missingFields: string[], allowIncomplete: boolean, companyCode = 'ERHAN') {
-    const noCommissionPrice = payload.salePrice && payload.trendyolPrice !== true ? Math.round(Number(payload.salePrice) * 0.8 * 100) / 100 : payload.salePrice;
-    const platformPrice = platform === 'N11' ? (payload.n11SalePrice ?? payload.salePrice)
-      : platform === 'HEPSIBURADA' ? (payload.hepsiburadaSalePrice ?? payload.salePrice)
-      : (platform === 'TRENDRUM' || platform === 'PAZARAMA') ? noCommissionPrice
-      : payload.salePrice;
+    // Tek fiyat: ürün her pazaryerine Trendyol fiyatıyla gider (kullanıcı kararı, 30.12.2026)
+    const platformPrice = payload.salePrice;
     const platformPayload: Record<string, unknown> = { ...payload, salePrice: platformPrice, listPrice: platformPrice, platform, allowIncomplete, companyCode };
     if (platform === 'TRENDRUM' && !platformPayload.imageUrls) platformPayload.imageUrls = this.imageUrls(payload.images);
     if (platform === 'TRENDYOL' && companyCode === 'ERHAN' && this.useLegacyTrendyolPublisher()) {

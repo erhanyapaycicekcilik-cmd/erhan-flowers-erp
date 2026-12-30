@@ -1,10 +1,10 @@
-// Pazaryerindeki canlı ilan (Hepsiburada / n11 / Trendrum) — eşitleme ekranının ortak biçimi
+// Pazaryerindeki canlı ilan (Hepsiburada / n11 / Trendrum / Pazarama / İdefix) — eşitleme ekranının ortak biçimi
 
-export const MATCH_PLATFORMS = ['HEPSIBURADA', 'N11', 'TRENDRUM'] as const;
+export const MATCH_PLATFORMS = ['HEPSIBURADA', 'N11', 'TRENDRUM', 'PAZARAMA', 'IDEFIX'] as const;
 export type MatchPlatform = (typeof MATCH_PLATFORMS)[number];
 
 export type PlatformListing = {
-  /** Platformun kendi ilan kodu (HB: hepsiburadaSku, n11: ürün no, Trendrum: barkod) */
+  /** Platformun kendi ilan kodu (HB: hepsiburadaSku, n11: ürün no, diğerleri: barkod) */
   listingId: string;
   /** Bizim stok kodumuz (genelde model kodu) */
   stockCode: string;
@@ -32,6 +32,9 @@ export interface ListingAdapter {
 
 export const listingKey = (value: unknown) => String(value ?? '').trim().toLocaleUpperCase('en-US');
 export const money2 = (value: number) => Math.round(value * 100) / 100;
+
+/** Liste (üstü çizili) fiyatı satıştan düşük olamaz; yoksa ERP kuralı: satış + %10 */
+export const listPriceFor = (salePrice: number, listPrice: number) => (listPrice > salePrice ? money2(listPrice) : Math.ceil(salePrice * 1.1));
 
 /** 1234.5 · "1234.50" · "1.234,50" · {amount} / {value} */
 export function listingNumber(value: unknown): number {

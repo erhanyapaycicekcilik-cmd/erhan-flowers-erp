@@ -24,6 +24,16 @@ export class PlatformMatchController {
     return this.match.applyPrices(body?.platform, body?.store, body?.keys ?? []);
   }
 
+  @Post('prices-all')
+  pricesAll(@Body() body: { store?: string }) {
+    return this.match.applyAllPrices(body?.store);
+  }
+
+  @Post('auto')
+  auto(@Body() body: { enabled: boolean }) {
+    return this.match.setAuto(body?.enabled === true);
+  }
+
   @Post('stocks')
   stocks(@Body() body: { platform: string; store?: string; keys?: string[] }) {
     return this.match.applyStocks(body?.platform, body?.store, body?.keys ?? []);
@@ -35,7 +45,7 @@ export class PlatformMatchController {
   }
 
   @Post('undo-prices')
-  undo(@Body() body: { platform: string }) {
-    return this.match.undoPrices(body?.platform);
+  undo(@Body() body: { platform: string; store?: string }) {
+    return this.match.undoPrices(body?.platform, body?.store);
   }
 }

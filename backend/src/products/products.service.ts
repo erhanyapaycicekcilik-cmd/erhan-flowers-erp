@@ -1,3 +1,4 @@
+import { MATCH_PLATFORMS } from '../integrations/adapters/platform-listing';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as XLSX from 'xlsx';
@@ -76,7 +77,7 @@ export class ProductsService {
     }
     const rows = await this.prisma.$queryRaw<Array<{ platform: string }>>`
       SELECT platform FROM integration_connections
-      WHERE status = 'CONNECTED' AND platform IN ('TRENDYOL', 'N11', 'HEPSIBURADA', 'TRENDRUM', 'PAZARAMA', 'AMAZON', 'KOCTAS')
+      WHERE status = 'CONNECTED' AND platform IN ('TRENDYOL', 'N11', 'HEPSIBURADA', 'TRENDRUM', 'PAZARAMA', 'IDEFIX', 'AMAZON', 'KOCTAS')
     `.catch(() => [] as Array<{ platform: string }>);
     const platforms = rows.map((r) => r.platform);
     this.connectedPlatformsCache = { platforms, expiresAt: now + 5 * 60 * 1000 };
@@ -484,7 +485,7 @@ export class ProductsService {
           return { platform, ok: result.ok };
         }).then(async (result) => {
           // Bu platformlarda ürün yüklemesi var olan ilanın fiyatını değiştirmez → ilan varsa fiyat/stok ayrıca gönderilir
-          if (platform === 'HEPSIBURADA' || platform === 'N11' || platform === 'TRENDRUM') {
+          if ((MATCH_PLATFORMS as readonly string[]).includes(platform)) {
             await this.integrations.pushPrice(platform, { barcode, modelCode, salePrice: platformPrice, listPrice: platformListPrice, stockQuantity });
           }
           return result;

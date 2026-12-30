@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { isSiteOnlyModelCode } from '../common/site-only';
-import { normalizeStoreCode, StoreCode } from '../common/store';
-import { matchPlatform, MatchVariant } from '../common/platform-match';
+import { FLORA_PLATFORMS, normalizeStoreCode, StoreCode } from '../common/store';
+import { matchPlatform, MatchRow, MatchVariant } from '../common/platform-match';
 import { ListingChange, ListingChangeKind, listingKey, MATCH_PLATFORMS, MatchPlatform, PlatformListing } from '../integrations/adapters/platform-listing';
 import { IntegrationsService } from '../integrations/integrations.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -27,8 +28,11 @@ type Job = {
 type Target = ListingChange & { name: string; variantId: number };
 type Undo = { at: string; store: StoreCode; items: Target[] };
 
-const LABEL: Record<MatchPlatform, string> = { HEPSIBURADA: 'Hepsiburada', N11: 'n11', TRENDRUM: 'Trendrum' };
-const undoKey = (platform: MatchPlatform) => `${platform.toLowerCase()}_match_undo`;
+const LABEL: Record<MatchPlatform, string> = { HEPSIBURADA: 'Hepsiburada', N11: 'n11', TRENDRUM: 'Trendrum', PAZARAMA: 'Pazarama', IDEFIX: 'İdefix' };
+const AUTO_KEY = 'platform_match_auto';
+// Gece eşitlemesinde bundan büyük düşüş gönderilmez, elle bakılması için yazılır
+const AUTO_MAX_DROP = 0.3;
+const undoKey = (platform: MatchPlatform, store: StoreCode) => `${platform.toLowerCase()}_match_undo${store === 'FLORA' ? '_flora' : ''}`;
 const CHUNK = 500;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const keyOf = (l: { listingId: string; stockCode: string }) => `${l.listingId}|${l.stockCode}`;
@@ -45,11 +49,11 @@ export class PlatformMatchService {
   ) {}
 
   async status() {
-    const undos = await Promise.all(MATCH_PLATFORMS.map(async (platform) => {
-      const undo = await this.readUndo(platform);
-      return undo?.items.length ? { platform, at: undo.at, store: undo.store, count: undo.items.length } : null;
-    }));
-    return { job: this.job, undos: undos.filter(Boolean) };
+    const undos = await Promise.all((['ERHAN', 'FLORA'] as const).flatMap((store) => MATCH_PLATFORMS.map(async (platform) => {
+      const undo = await this.readUndo(platform, store);
+      return undo?.items.length ? { platform, at: undo.at, store, count: undo.items.length } : null;
+    })));
+    return { job: this.job, undos: undos.filter(Boolean), auto: await this.autoEnabled() };
   }
 
   private platform(value: unknown): MatchPlatform {
@@ -58,12 +62,80 @@ export class PlatformMatchService {
     return text;
   }
 
-  /** Erhan'da Trendrum'a ürün açma kapalıdır (PublishingService.send) → sadece var olan ilanlar eşitlenir */
+  /** Erhan'da Trendrum'a ürün açma kapalı, Pazarama/İdefix'e buradan açılmaz → sadece var olan ilanlar eşitlenir */
   private canOpen(platform: MatchPlatform, store: StoreCode) {
-    return platform !== 'TRENDRUM' || store === 'FLORA';
+    return platform === 'HEPSIBURADA' || platform === 'N11' || (platform === 'TRENDRUM' && store === 'FLORA');
+  }
+
+  private storePlatforms(store: StoreCode): MatchPlatform[] {
+    return MATCH_PLATFORMS.filter((p) => store !== 'FLORA' || (FLORA_PLATFORMS as readonly string[]).includes(p));
+  }
+
+  private async autoEnabled() {
+    return (await this.prisma.appSetting.findUnique({ where: { key: AUTO_KEY } }))?.value === 'ON';
+  }
+
+  async setAuto(enabled: boolean) {
+    const value = enabled ? 'ON' : 'OFF';
+    await this.prisma.appSetting.upsert({ where: { key: AUTO_KEY }, create: { key: AUTO_KEY, value }, update: { value } });
+    return { auto: enabled };
+  }
+
+  // Trendyol senkronundan sonra, gece bir kez (varsayılan kapalı)
+  @Cron('40 5 * * *', { timeZone: 'Europe/Istanbul' })
+  async nightly() {
+    if (!(await this.autoEnabled()) || this.job.running) return;
+    for (const store of ['ERHAN', 'FLORA'] as const) {
+      this.start('PRICE', this.storePlatforms(store)[0], store, 0);
+      try {
+        await this.syncAll(store, AUTO_MAX_DROP);
+      } catch (error) {
+        this.fail(error instanceof Error ? error.message : String(error));
+      } finally {
+        this.finish();
+      }
+      this.logger.log(`Gece fiyat eşitlemesi ${store}: ${this.job.ok} tamam, ${this.job.failed} olmadı. ${this.job.errors.slice(0, 5).join(' | ')}`);
+    }
+  }
+
+  /** Mağazanın tüm pazaryerlerinde fiyatı farklı ilanları Trendyol fiyatına getirir */
+  async applyAllPrices(storeValue?: string) {
+    const store = normalizeStoreCode(storeValue);
+    this.start('PRICE', this.storePlatforms(store)[0], store, 0);
+    this.background(() => this.syncAll(store));
+    return { started: true };
+  }
+
+  private async syncAll(store: StoreCode, maxDrop = 1) {
+    for (const platform of this.storePlatforms(store)) {
+      this.job.platform = platform;
+      this.job.step = `${LABEL[platform]} ilanları okunuyor`;
+      try {
+        const { match } = await this.load(platform, store);
+        const different = match.rows.filter((r) => r.priceDiff);
+        const rows = different.filter((r) => r.trendyolPrice >= r.platformPrice * (1 - maxDrop));
+        for (const r of different) if (!rows.includes(r)) this.note(`${LABEL[platform]} — ${r.name}: ${r.platformPrice} TL → ${r.trendyolPrice} TL büyük düşüş, otomatik gönderilmedi`);
+        if (!rows.length) continue;
+        this.job.total += rows.length;
+        await this.upload('PRICE', platform, store, await this.targets('PRICE', platform, store, rows));
+      } catch (error) {
+        // Bir pazaryeri okunamazsa diğerleri devam eder
+        this.fail(`${LABEL[platform]}: ${error instanceof Error ? error.message : String(error)}`, 0);
+      }
+    }
+  }
+
+  private async targets(kind: ListingChangeKind, platform: MatchPlatform, store: StoreCode, rows: MatchRow[]): Promise<Target[]> {
+    const current = (r: MatchRow): Target => ({ listingId: r.listingId, stockCode: r.stockCode, barcode: r.barcode, price: r.platformPrice, listPrice: r.platformListPrice, stock: r.platformStock, name: r.name, variantId: r.variantId });
+    if (kind === 'STOCK') return rows.map((r) => ({ ...current(r), stock: r.targetStock }));
+    const undo: Undo = { at: new Date().toISOString(), store, items: rows.filter((r) => r.platformPrice > 0).map(current) };
+    const value = JSON.stringify(undo);
+    await this.prisma.appSetting.upsert({ where: { key: undoKey(platform, store) }, create: { key: undoKey(platform, store), value }, update: { value } });
+    return rows.map((r) => ({ ...current(r), price: r.trendyolPrice, listPrice: 0 }));
   }
 
   private async load(platform: MatchPlatform, store: StoreCode) {
+    if (!this.storePlatforms(store).includes(platform)) throw new BadRequestException(`Flora Yapay Çiçek için ${LABEL[platform]} tanımlı değil.`);
     const adapter = await this.integrations.listingAdapter(platform, store);
     let listings: PlatformListing[];
     let catalog: Array<{ merchantSku: string; barcode: string }> | null;
@@ -93,7 +165,12 @@ export class PlatformMatchService {
         stock: Number(v.stockQuantity ?? 0),
       }))
       .filter((v) => ![v.barcode, ...v.modelCodes].some((c) => isSiteOnlyModelCode(c)));
-    return { listings, catalogOk: catalog !== null, match: matchPlatform(listings, mapped, catalog) };
+    const match = matchPlatform(listings, mapped, catalog);
+    // Platform fiyatı başka birimde (kuruş) veya yanlış alandan okunuyorsa toplu yanlış fiyat gitmesin
+    const ratios = match.rows.filter((r) => r.active && r.platformPrice > 0 && r.trendyolPrice > 0).map((r) => r.platformPrice / r.trendyolPrice).sort((a, b) => a - b);
+    const median = ratios[Math.floor(ratios.length / 2)] ?? 1;
+    if (median > 10 || median < 0.1) throw new BadRequestException(`${LABEL[platform]} fiyatları Trendyol'un yaklaşık ${median.toFixed(2)} katı görünüyor; fiyat birimi farklı olabilir. Güvenlik için işlem yapılmadı.`);
+    return { listings, catalogOk: catalog !== null, match };
   }
 
   async compare(platformValue: string, storeValue?: string) {
@@ -138,13 +215,7 @@ export class PlatformMatchService {
       const wanted = new Set(keys.map(String));
       const rows = match.rows.filter((r) => wanted.has(r.key) && (kind === 'PRICE' ? r.priceDiff : r.stockDiff));
       if (!rows.length) throw new BadRequestException('Seçilen ürünlerde fark kalmamış. Listeyi yenileyin.');
-      const current = (r: (typeof rows)[number]): Target => ({ listingId: r.listingId, stockCode: r.stockCode, barcode: r.barcode, price: r.platformPrice, listPrice: r.platformListPrice, stock: r.platformStock, name: r.name, variantId: r.variantId });
-      const targets = rows.map((r) => (kind === 'PRICE' ? { ...current(r), price: r.trendyolPrice, listPrice: 0 } : { ...current(r), stock: r.targetStock }));
-      if (kind === 'PRICE') {
-        const undo: Undo = { at: new Date().toISOString(), store, items: rows.filter((r) => r.platformPrice > 0).map(current) };
-        const value = JSON.stringify(undo);
-        await this.prisma.appSetting.upsert({ where: { key: undoKey(platform) }, create: { key: undoKey(platform), value }, update: { value } });
-      }
+      const targets = await this.targets(kind, platform, store, rows);
       this.job.total = targets.length;
       this.background(() => this.upload(kind, platform, store, targets));
       return { started: true, count: targets.length };
@@ -154,9 +225,10 @@ export class PlatformMatchService {
     }
   }
 
-  async undoPrices(platformValue: string) {
+  async undoPrices(platformValue: string, storeValue?: string) {
     const platform = this.platform(platformValue);
-    const undo = await this.readUndo(platform);
+    const store = normalizeStoreCode(storeValue);
+    const undo = await this.readUndo(platform, store);
     if (!undo?.items.length) throw new BadRequestException('Geri alınacak fiyat işlemi yok.');
     this.start('UNDO', platform, undo.store, undo.items.length);
     this.background(async () => {
@@ -165,7 +237,7 @@ export class PlatformMatchService {
       const items = undo.items.filter((t) => live.has(keyOf(t))).map((t) => ({ ...t, stock: live.get(keyOf(t))!.stock }));
       this.job.total = items.length;
       await this.upload('PRICE', platform, undo.store, items);
-      if (!this.job.failed) await this.prisma.appSetting.delete({ where: { key: undoKey(platform) } }).catch(() => undefined);
+      if (!this.job.failed) await this.prisma.appSetting.delete({ where: { key: undoKey(platform, store) } }).catch(() => undefined);
     });
     return { started: true, count: undo.items.length };
   }
@@ -173,7 +245,7 @@ export class PlatformMatchService {
   async openMissing(platformValue: string, storeValue: string | undefined, variantIds: number[], userId: number) {
     const platform = this.platform(platformValue);
     const store = normalizeStoreCode(storeValue);
-    if (!this.canOpen(platform, store)) throw new BadRequestException('Erhan Flowers için Trendrum\'a buradan ürün açılmaz.');
+    if (!this.canOpen(platform, store)) throw new BadRequestException(`${LABEL[platform]} mağazasına buradan ürün açılmaz.`);
     if (!Array.isArray(variantIds) || !variantIds.length) throw new BadRequestException('Ürün seçilmedi.');
     this.start('OPEN', platform, store, variantIds.length);
     try {
@@ -188,7 +260,7 @@ export class PlatformMatchService {
           try {
             // Yeni ilan Trendyol fiyatıyla açılsın (platform fiyat alanında eski değer kalmış olabilir)
             await this.integrations.rememberPlatformPrice(platform, row.variantId, row.price);
-            const res = await this.publishing.send([row.variantId], userId, { platforms: [platform], trendyolPrice: true });
+            const res = await this.publishing.send([row.variantId], userId, { platforms: [platform] });
             const bad = res.results.find((r) => !r.ok) as { errorMessage?: string | null } | undefined;
             if (bad || !res.results.length) this.fail(`${row.name}: ${bad?.errorMessage ?? 'gönderilemedi'}`);
             else this.job.ok += 1;
@@ -255,13 +327,13 @@ export class PlatformMatchService {
       }
     }
     for (const t of pending) {
-      this.fail(`${t.name} (${t.stockCode}): ${reasons.get(listingKey(t.listingId)) ?? reasons.get(listingKey(t.stockCode)) ?? (readError ? `kontrol edilemedi — ${readError}` : `gönderildi ama ${LABEL[platform]} mağazasında henüz değişmedi; birazdan listeyi yenileyip bakın`)}`);
+      this.fail(`${t.name} (${t.stockCode}): ${reasons.get(listingKey(t.listingId)) ?? reasons.get(listingKey(t.stockCode)) ?? (readError ? `kontrol edilemedi — ${readError}` : `gönderildi ama ${LABEL[platform]} mağazasında henüz değişmedi; ${platform === 'PAZARAMA' ? 'Pazarama 4 saate kadar bekletebilir, sonra' : 'birazdan'} listeyi yenileyip bakın`)}`);
     }
     this.job.done = doneBefore + sent.length;
   }
 
-  private async readUndo(platform: MatchPlatform): Promise<Undo | null> {
-    const row = await this.prisma.appSetting.findUnique({ where: { key: undoKey(platform) } });
+  private async readUndo(platform: MatchPlatform, store: StoreCode): Promise<Undo | null> {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: undoKey(platform, store) } });
     if (!row) return null;
     try {
       const undo = JSON.parse(row.value) as Undo;

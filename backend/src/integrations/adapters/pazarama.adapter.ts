@@ -1,14 +1,25 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { BaseIntegrationAdapter } from './base-adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingNumber, listPriceFor, ListingReason, money2, PlatformListing } from './platform-listing';
 
 // Pazarama Entegrasyon API
 // Auth: isortagimgiris.pazarama.com — API: isortagimapi.pazarama.com
 const PAZARAMA_API = 'https://isortagimapi.pazarama.com';
 const PAZARAMA_AUTH_URL = 'https://isortagimgiris.pazarama.com/connect/token';
+// Pazarama iki fiyat/stok güncellemesi arasında 10 saniye ister
+const UPDATE_GAP_MS = 11_000;
+
+type PendingUpdate = { price?: { listPrice: number; salePrice: number }; stock?: number };
 
 @Injectable()
-export class PazaramaAdapter extends BaseIntegrationAdapter {
+export class PazaramaAdapter extends BaseIntegrationAdapter implements ListingAdapter {
+  private static readonly logger = new Logger(PazaramaAdapter.name);
+  private static readonly listingCache = new ListingCache();
+  // Mağaza (API anahtarı) başına: gönderim sırası ve tek tek gelen güncellemelerin biriktiği kuyruk
+  private static readonly turns = new Map<string, Promise<unknown>>();
+  private static readonly queues = new Map<string, Map<string, PendingUpdate>>();
+
   platform = 'PAZARAMA' as const;
 
   private credentials: Record<string, string>;
@@ -190,50 +201,127 @@ export class PazaramaAdapter extends BaseIntegrationAdapter {
     }
   }
 
+  // ── Canlı ilanlar + fiyat/stok ────────────────────────────────
+  // Anahtar barkod (code). Eskiden /product/updatePrice'a `productCode` ile gidiyor, fiyat cevabı hiç kontrol edilmiyordu.
+  private async request(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<any> {
+    const headers = await this.bearerHeaders();
+    if (!headers) throw new Error('Pazarama: token alınamadı.');
+    const res = await fetch(`${PAZARAMA_API}/${path}`, { method: init.method, headers, body: init.body === undefined ? undefined : JSON.stringify(init.body), signal: AbortSignal.timeout(30000) });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Pazarama HTTP ${res.status}: ${text.slice(0, 300)}`);
+    let json: any;
+    try { json = JSON.parse(text); } catch { throw new Error(`Pazarama beklenmeyen yanıt verdi: ${text.slice(0, 200)}`); }
+    if (json?.success === false) throw new Error(`Pazarama: ${json.userMessage || json.message || text.slice(0, 300)}`);
+    return json;
+  }
+
+  async fetchListings(maxAgeMs = 0): Promise<PlatformListing[]> {
+    return PazaramaAdapter.listingCache.get(this.env('API_KEY'), maxAgeMs, () => this.loadListings());
+  }
+
+  private async loadListings(): Promise<PlatformListing[]> {
+    const out = new Map<string, PlatformListing>();
+    let cursor = '';
+    for (let page = 0; page < 1000; page += 1) {
+      const body = await this.request(`product/products/approved?Size=100${cursor ? `&Cursor=${encodeURIComponent(cursor)}` : ''}`, { method: 'GET' });
+      const data = body?.data;
+      const rows = [data, data?.products, data?.items, data?.data, ...(data && typeof data === 'object' ? Object.values(data) : [])].find(Array.isArray) as Array<Record<string, any>> | undefined;
+      if (!rows) throw new Error(`Pazarama ürün listesi beklenen biçimde gelmedi (alanlar: ${Object.keys(data ?? body ?? {}).join(', ') || '-'}).`);
+      for (const r of rows) {
+        const barcode = String(r.code ?? '').trim();
+        if (!barcode) continue;
+        if (r.salePrice == null || r.stockCount == null) throw new Error(`Pazarama ürün listesinde fiyat veya stok alanı bulunamadı (gelen alanlar: ${Object.keys(r).slice(0, 25).join(', ')}).`);
+        out.set(barcode, {
+          listingId: barcode,
+          stockCode: String(r.stockCode ?? '').trim() || barcode,
+          barcode,
+          price: listingNumber(r.salePrice),
+          listPrice: listingNumber(r.listPrice),
+          stock: listingNumber(r.stockCount),
+          stockLocked: false,
+        });
+      }
+      const next = String(data?.nextCursor ?? body?.nextCursor ?? '');
+      if (!next) {
+        if (rows.length >= 100) throw new Error('Pazarama ürün listesinin devamı okunamadı (sonraki sayfa bilgisi gelmedi).');
+        return Array.from(out.values());
+      }
+      if (!rows.length || next === cursor) return Array.from(out.values());
+      cursor = next;
+    }
+    throw new Error('Pazarama ürün listesi eksik geldi.');
+  }
+
+  /** Aynı mağazanın gönderimlerini sıraya koyar, aralarında bekler */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const key = this.env('API_KEY');
+    const previous = PazaramaAdapter.turns.get(key) ?? Promise.resolve();
+    const result = previous.then(work);
+    PazaramaAdapter.turns.set(key, result.catch(() => undefined).then(() => new Promise((r) => setTimeout(r, UPDATE_GAP_MS))));
+    return result;
+  }
+
+  private async sendUpdate(kind: ListingChangeKind, items: unknown[]): Promise<string | null> {
+    const body = await this.inTurn(() => this.request(kind === 'PRICE' ? 'product/updatePrice-v2' : 'product/updateStock-v2', { method: 'POST', body: { items } }));
+    const id = typeof body?.data === 'string' ? body.data : body?.data?.dataId ?? body?.data?.id ?? body?.dataId;
+    return id ? String(id) : null;
+  }
+
+  private prices(price: number, listPrice: number) {
+    const salePrice = money2(price);
+    return { listPrice: listPriceFor(salePrice, listPrice), salePrice };
+  }
+
+  async uploadChanges(kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
+    return this.sendUpdate(kind, items.map((l) => ({ code: l.listingId, ...(kind === 'PRICE' ? this.prices(l.price, l.listPrice) : { stockCount: Math.max(0, Math.trunc(l.stock)) }) })));
+  }
+
+  async uploadReasons(_kind: ListingChangeKind, dataId: string): Promise<ListingReason[]> {
+    const body = await this.request(`listing-state/batch-id/${encodeURIComponent(dataId)}/lake-projections?page=1&pageSize=1000`, { method: 'GET' });
+    const rows = ([body?.data, body?.data?.items, body?.data?.data, body?.items].find(Array.isArray) ?? []) as Array<Record<string, any>>;
+    // 0 başarılı · 1 tamamlanamadı · 2 hata · 3 işleniyor · 5 onaya gönderildi
+    return rows
+      .filter((r) => [1, 2, 5].includes(Number(r.operationStatus ?? r.status)) || /onay/i.test(String(r.operationStatusText ?? '')))
+      .map((r) => ({ codes: [String(r.code ?? '')].filter(Boolean), message: [r.operationStatusText, r.description ?? r.errorMessage ?? r.message].filter(Boolean).join(' — ').slice(0, 300) || 'Pazarama uygulamadı' }));
+  }
+
+  // Tek ürün güncellemesi: 10 saniye kuralı yüzünden hemen değil, birikenlerle toplu gider (aynı barkodda son değer geçerli)
   override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
     const missing = this.missingKeys();
     if (missing.length) return this.missing(missing);
-
-    const headers = await this.bearerHeaders();
-    if (!headers) return { ok: false, status: 'MISSING_CREDENTIALS', message: 'Pazarama: token alınamadı.' };
-
     const p = payload as Record<string, unknown>;
-    const barcode = String(p.barcode ?? p.modelCode ?? '');
-    const quantity = Number(p.stockQuantity ?? p.quantity ?? 0);
+    const barcode = String(p.barcode ?? p.modelCode ?? '').trim();
     if (!barcode) return { ok: false, status: 'FAILED', message: 'Pazarama: barcode/modelCode zorunlu.' };
+    const price = Number(p.salePrice ?? 0);
+    const stock = p.stockQuantity ?? p.quantity;
 
-    try {
-      // Stok güncelle
-      const stockRes = await fetch(`${PAZARAMA_API}/product/updateStock`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ productCode: barcode, stockCount: quantity }),
-        signal: AbortSignal.timeout(10000),
-      });
-      // Fiyat güncelle
-      const priceBody = p.salePrice !== undefined ? { productCode: barcode, salePrice: Number(p.salePrice ?? 0), listPrice: Number(p.listPrice ?? p.salePrice ?? 0) } : null;
-      if (priceBody) {
-        await fetch(`${PAZARAMA_API}/product/updatePrice`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(priceBody),
-          signal: AbortSignal.timeout(10000),
-        }).catch(() => null);
-      }
-      const res = stockRes;
-      if (res.ok) return { ok: true, status: 'CONNECTED', message: 'Pazarama stok güncellendi.' };
-      return {
-        ok: false,
-        status: res.status === 401 || res.status === 403 ? 'MISSING_CREDENTIALS' : 'FAILED',
-        message: `Pazarama stok güncelleme başarısız. HTTP ${res.status}: ${await res.text().catch(() => '')}`,
-      };
-    } catch (err: unknown) {
-      return {
-        ok: false,
-        status: 'FAILED',
-        message: `Pazarama stok güncellenemedi: ${err instanceof Error ? err.message : String(err)}`,
-      };
+    const key = this.env('API_KEY');
+    let queue = PazaramaAdapter.queues.get(key);
+    if (!queue) {
+      queue = new Map();
+      PazaramaAdapter.queues.set(key, queue);
+      setTimeout(() => void this.flush(key), 2000);
     }
+    queue.set(barcode, {
+      ...queue.get(barcode),
+      ...(price > 0 ? { price: this.prices(price, Number(p.listPrice ?? 0)) } : {}),
+      ...(stock !== undefined && stock !== null ? { stock: Math.max(0, Math.trunc(Number(stock) || 0)) } : {}),
+    });
+    return { ok: true, status: 'CONNECTED', message: `Pazarama gönderim sırasına alındı (${barcode}).` };
+  }
+
+  private async flush(key: string) {
+    // Sıradaki gönderimi beklerken gelenler de bu pakete girsin
+    await PazaramaAdapter.turns.get(key);
+    const entries = Array.from(PazaramaAdapter.queues.get(key) ?? []);
+    PazaramaAdapter.queues.delete(key);
+    const send = async (kind: ListingChangeKind, items: unknown[]) => {
+      for (let i = 0; i < items.length; i += 1000) {
+        await this.sendUpdate(kind, items.slice(i, i + 1000)).catch((e) => PazaramaAdapter.logger.warn(`Pazarama ${kind === 'PRICE' ? 'fiyat' : 'stok'} gönderilemedi (${items.length} ürün): ${e instanceof Error ? e.message : String(e)}`));
+      }
+    };
+    await send('PRICE', entries.filter(([, u]) => u.price).map(([code, u]) => ({ code, ...u.price })));
+    await send('STOCK', entries.filter(([, u]) => u.stock !== undefined).map(([code, u]) => ({ code, stockCount: u.stock })));
   }
 
   override async pushStock(payload: unknown): Promise<AdapterConnectionResult> {

@@ -918,9 +918,8 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     if (allowPriceDrop === true || !(salePrice > 0)) return { payload };
     const trendyol = Number(variant.trendyolSalePrice ?? 0);
     const current =
-      platform === 'N11' ? Number(variant.n11SalePrice ?? 0) || trendyol
-      : platform === 'HEPSIBURADA' ? Number(variant.hepsiburadaSalePrice ?? 0) || trendyol
-      : trendyol;
+      // Tek fiyat politikası: ölçü Trendyol fiyatı; n11/HB'nin eski fiyatı eşitlemeyi engellemesin
+      trendyol || (platform === 'N11' ? Number(variant.n11SalePrice ?? 0) : platform === 'HEPSIBURADA' ? Number(variant.hepsiburadaSalePrice ?? 0) : 0);
     const check = checkPriceDrop(salePrice, current);
     if (!check.blocked) return { payload };
     const listPrice = Math.max(Number(payload.listPrice ?? 0), Math.ceil(current * 1.1));
