@@ -8,19 +8,23 @@ import { api } from '@/lib/api';
 type Row = { key: string; stockCode: string; name: string; active: boolean; platformPrice: number; trendyolPrice: number; platformStock: number; targetStock: number; priceDiff: boolean; stockDiff: boolean };
 type Missing = { variantId: number; name: string; barcode: string; modelCode: string | null; price: number; stock: number; inCatalog: boolean; sharedCode: boolean; sentAt: string | null };
 type Unmatched = { listingId: string; stockCode: string; price: number; stock: number; reason: 'NOT_IN_ERP' | 'AMBIGUOUS' };
-type Platform = 'HEPSIBURADA' | 'N11' | 'TRENDRUM';
+type Platform = 'HEPSIBURADA' | 'N11' | 'TRENDRUM' | 'PAZARAMA' | 'IDEFIX';
 type Compare = { store: string; canOpen: boolean; listingCount: number; catalogOk: boolean; sameCount: number; rows: Row[]; missing: Missing[]; unmatched: Unmatched[] };
 type Job = { running: boolean; kind: 'PRICE' | 'STOCK' | 'OPEN' | 'UNDO' | null; platform: Platform | null; total: number; done: number; ok: number; failed: number; step: string; errors: string[]; finishedAt: string | null };
-type Status = { job: Job; undos: Array<{ platform: Platform; at: string; store: string; count: number }> };
+type Status = { job: Job; undos: Array<{ platform: Platform; at: string; store: string; count: number }>; auto: boolean };
 type Tab = 'PRICE' | 'STOCK' | 'OPEN' | 'OTHER';
 
-const PLATFORMS: Record<Platform, string> = { HEPSIBURADA: 'Hepsiburada', N11: 'n11', TRENDRUM: 'Trendrum' };
+const PLATFORMS: Record<Platform, string> = { HEPSIBURADA: 'Hepsiburada', N11: 'n11', TRENDRUM: 'Trendrum', PAZARAMA: 'Pazarama', IDEFIX: 'İdefix' };
+// Flora'nın mağazası olan pazaryerleri
+const FLORA: Platform[] = ['HEPSIBURADA', 'N11', 'TRENDRUM'];
+type Summary = Partial<Record<Platform, { count: number; diff: number; down: number } | { error: string }>>;
 const money = (v: number) => `${Number(v || 0).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} TL`;
 const JOB_LABEL = { PRICE: 'Fiyat eşitleme', STOCK: 'Stok eşitleme', OPEN: 'Eksik ürünleri açma', UNDO: 'Fiyatları geri alma' };
 const errorText = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
 export default function PlatformMatchPage() {
   const [platform, setPlatform] = useState<Platform>('HEPSIBURADA');
+  const [summary, setSummary] = useState<Summary | null>(null);
   const [store, setStore] = useState<'ERHAN' | 'FLORA'>('ERHAN');
   const [data, setData] = useState<Compare | null>(null);
   const [tab, setTab] = useState<Tab>('PRICE');
@@ -33,7 +37,11 @@ export default function PlatformMatchPage() {
   const job = status?.job;
   const running = Boolean(job?.running);
   const label = PLATFORMS[platform];
-  const undo = status?.undos.find((u) => u.platform === platform);
+  const undo = status?.undos.find((u) => u.platform === platform && u.store === store);
+  const platforms = (Object.keys(PLATFORMS) as Platform[]).filter((p) => store !== 'FLORA' || FLORA.includes(p));
+  const results = Object.values(summary ?? {});
+  const diffTotal = results.reduce((t, r) => t + ('diff' in r ? r.diff : 0), 0);
+  const downTotal = results.reduce((t, r) => t + ('diff' in r ? r.down : 0), 0);
 
   async function loadStatus() {
     try {
@@ -85,14 +93,45 @@ export default function PlatformMatchPage() {
     }
   }
 
+  // Pazaryerleri sırayla okunur; biri okunamazsa nedeni yazılır, diğerleri devam eder
+  async function compareAll() {
+    setLoading(true);
+    setMessage('');
+    setData(null);
+    setSummary({});
+    for (const p of platforms) {
+      let result: Summary[Platform];
+      try {
+        const d = await api<Compare>(`/platform-match/compare?platform=${p}&store=${store}`);
+        const diff = d.rows.filter((r) => r.priceDiff);
+        result = { count: d.listingCount, diff: diff.length, down: diff.filter((r) => r.trendyolPrice < r.platformPrice).length };
+      } catch (e) {
+        result = { error: errorText(e, 'Okunamadı') };
+      }
+      setSummary((cur) => ({ ...cur, [p]: result }));
+    }
+    setLoading(false);
+  }
+
+  async function toggleAuto(enabled: boolean) {
+    if (enabled && !window.confirm('Her gece 05:40\'ta tüm pazaryerlerinde fiyatı farklı ilanlar Trendyol fiyatına getirilecek (Erhan ve Flora). Onaylıyor musunuz?')) return;
+    try {
+      await api('/platform-match/auto', { method: 'POST', json: { enabled } });
+      await loadStatus();
+    } catch (e) {
+      setMessage(errorText(e, 'Ayar kaydedilemedi'));
+    }
+  }
+
   async function start(path: string, json: unknown, question: string) {
     if (!window.confirm(question)) return;
     setLoading(true);
     setMessage('');
     try {
-      const r = await api<{ count: number }>(path, { method: 'POST', json });
-      setMessage(`${r.count} ürün için işlem başladı. Bitince listeyi yenileyin.`);
+      const r = await api<{ count?: number }>(path, { method: 'POST', json });
+      setMessage(`${r.count ? `${r.count} ürün için işlem` : 'İşlem'} başladı. Bitince listeyi yenileyin.`);
       setData(null);
+      setSummary(null);
       await loadStatus();
       poll();
     } catch (e) {
@@ -126,24 +165,65 @@ export default function PlatformMatchPage() {
         {store === 'ERHAN' ? ' Trendyol bilgileri 2 saatte bir yenilenir.' : ' Flora için ERP\'de kayıtlı Trendyol fiyatı kullanılır.'}
       </p>
 
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {(['ERHAN', 'FLORA'] as const).map((s) => (
+          <button key={s} type="button" className={`btn ${store === s ? 'btn-primary' : 'btn-secondary'}`} disabled={loading || running} onClick={() => { setStore(s); setSummary(null); if (s === 'FLORA' && !FLORA.includes(platform)) setPlatform('HEPSIBURADA'); setData(null); setSelected(new Set()); }}>
+            {s === 'ERHAN' ? 'Erhan Flowers' : 'Flora Yapay Çiçek'}
+          </button>
+        ))}
+      </div>
+
+      <div className="mb-3 rounded-md border border-line bg-white p-4">
+        <h2 className="mb-2 font-semibold">Tüm pazaryerlerinde aynı fiyat</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn btn-primary" onClick={compareAll} disabled={loading || running}>
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> Hepsini karşılaştır
+          </button>
+          {summary && !loading && diffTotal > 0 && (
+            <button type="button" className="btn btn-primary" disabled={running} onClick={() => start('/platform-match/prices-all', { store }, `${diffTotal} ilanın fiyatı Trendyol fiyatına eşitlenecek (${downTotal} ilan ucuzlayacak, ${diffTotal - downTotal} ilan pahalanacak). Onaylıyor musunuz?`)}>
+              <Send size={16} /> Fiyatı farklı {diffTotal} ilanı eşitle
+            </button>
+          )}
+          <label className="ml-auto flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={Boolean(status?.auto)} onChange={(e) => toggleAuto(e.target.checked)} />
+            Her gece kendiliğinden eşitle
+          </label>
+        </div>
+        {status?.auto && <p className="mt-2 text-xs text-slate-500">%30&apos;dan büyük düşüşler gece gönderilmez, elle bakmanız için burada yazılır.</p>}
+        {summary && (
+          <table className="mt-3 w-full text-sm">
+            <thead className="bg-slate-50 text-left"><tr><th className="p-2">Pazaryeri</th><th className="p-2 text-right">İlan</th><th className="p-2 text-right">Fiyatı farklı</th><th className="p-2 text-right">Ucuzlayacak</th><th className="p-2 text-right">Pahalanacak</th></tr></thead>
+            <tbody>
+              {platforms.map((p) => {
+                const r = summary[p];
+                return (
+                  <tr key={p} className="border-t border-line">
+                    <td className="p-2 font-medium">{PLATFORMS[p]}</td>
+                    {!r ? <td className="p-2 text-slate-500" colSpan={4}>Okunuyor…</td>
+                      : 'error' in r ? <td className="p-2 text-red-700" colSpan={4}>{r.error}</td>
+                      : <><td className="p-2 text-right">{r.count}</td><td className="p-2 text-right font-semibold">{r.diff}</td><td className="p-2 text-right">{r.down}</td><td className="p-2 text-right">{r.diff - r.down}</td></>}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <h2 className="mb-2 font-semibold">Tek pazaryerini ürün ürün incele</h2>
       <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-line bg-white p-4">
-        {(Object.keys(PLATFORMS) as Platform[]).map((p) => (
+        {platforms.map((p) => (
           <button key={p} type="button" className={`btn ${platform === p ? 'btn-primary' : 'btn-secondary'}`} disabled={loading || running} onClick={() => { setPlatform(p); setData(null); setSelected(new Set()); setMessage(''); }}>
             {PLATFORMS[p]}
           </button>
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-white p-4">
-        {(['ERHAN', 'FLORA'] as const).map((s) => (
-          <button key={s} type="button" className={`btn ${store === s ? 'btn-primary' : 'btn-secondary'}`} disabled={loading || running} onClick={() => { setStore(s); setData(null); setSelected(new Set()); }}>
-            {s === 'ERHAN' ? 'Erhan Flowers' : 'Flora Yapay Çiçek'}
-          </button>
-        ))}
         <button type="button" className="btn btn-primary" onClick={() => compare()} disabled={loading || running}>
           <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> {loading ? 'Okunuyor…' : 'Karşılaştır'}
         </button>
         {undo && !running && (
-          <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => start('/platform-match/undo-prices', { platform }, `${undo.count} ürünün ${label} fiyatı eşitlemeden önceki haline dönecek. Onaylıyor musunuz?`)}>
+          <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => start('/platform-match/undo-prices', { platform, store }, `${undo.count} ürünün ${label} fiyatı eşitlemeden önceki haline dönecek. Onaylıyor musunuz?`)}>
             <RotateCcw size={16} /> Son fiyat eşitlemeyi geri al ({label}, {undo.store === 'FLORA' ? 'Flora' : 'Erhan'}, {undo.count} ürün, {new Date(undo.at).toLocaleString('tr-TR')})
           </button>
         )}
@@ -181,7 +261,7 @@ export default function PlatformMatchPage() {
             ))}
           </div>
           {tab === 'OPEN' && !data.catalogOk && <p className="bg-amber-50 p-3 text-sm text-amber-900">{label} ürün kataloğu okunamadı. Onay bekleyen veya farklı kodla açılmış ürünler de burada görünebilir; göndermeden önce {label} panelinden kontrol edin.</p>}
-          {tab === 'OPEN' && !data.canOpen && <p className="bg-amber-50 p-3 text-sm text-amber-900">Erhan Flowers için Trendrum&apos;a ürün açma ERP&apos;de kapalı; bu liste sadece bilgi içindir.</p>}
+          {tab === 'OPEN' && !data.canOpen && <p className="bg-amber-50 p-3 text-sm text-amber-900">{label} mağazasına bu ekrandan ürün açılmaz; bu liste sadece bilgi içindir.</p>}
           {tab === 'STOCK' && <p className="p-3 text-sm text-slate-500">Trendyol&apos;da kapalı olan ürünlerin hedef stoğu 0&apos;dır.</p>}
           {tab === 'OTHER' && <p className="p-3 text-sm text-slate-500">Bu ilanların kodu ERP&apos;deki tek bir ürünle eşleşmedi, bu yüzden dokunulmaz.</p>}
           {tab !== 'OTHER' && allKeys.length > 0 && (

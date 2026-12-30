@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { BaseIntegrationAdapter } from './base-adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingNumber, listPriceFor, ListingReason, money2, PlatformListing } from './platform-listing';
 
 // Idefix Merchant API
 // Siparişler: https://merchantapi.idefix.com/oms/{vendorId}/list-v2
@@ -10,7 +11,9 @@ const IDEFIX_API = 'https://merchantapi.idefix.com/pim/catalog';
 const IDEFIX_OMS_API = 'https://merchantapi.idefix.com/oms';
 
 @Injectable()
-export class IdefixAdapter extends BaseIntegrationAdapter {
+export class IdefixAdapter extends BaseIntegrationAdapter implements ListingAdapter {
+  private static readonly listingCache = new ListingCache();
+
   platform = 'IDEFIX' as const;
 
   private credentials: Record<string, string>;
@@ -116,39 +119,82 @@ export class IdefixAdapter extends BaseIntegrationAdapter {
     }
   }
 
+  // ── Canlı ilanlar + fiyat/stok ────────────────────────────────
+  // Liste GET inventory/list, gönderim POST inventory-upload {items:[…]}, sonuç GET inventory-result/{batchRequestId}
+  private async request(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<any> {
+    const missing = this.missingKeys();
+    if (missing.length) throw new Error(`İdefix API bilgileri eksik: ${missing.join(', ')}`);
+    const res = await fetch(`${IDEFIX_API}/${this.env('SUPPLIER_ID')}/${path}`, { method: init.method, headers: this.apiHeaders(), body: init.body === undefined ? undefined : JSON.stringify(init.body), signal: AbortSignal.timeout(30000) });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`İdefix HTTP ${res.status}: ${text.slice(0, 300)}`);
+    try { return JSON.parse(text); } catch { throw new Error(`İdefix beklenmeyen yanıt verdi: ${text.slice(0, 200)}`); }
+  }
+
+  async fetchListings(maxAgeMs = 0): Promise<PlatformListing[]> {
+    return IdefixAdapter.listingCache.get(this.env('SUPPLIER_ID'), maxAgeMs, () => this.loadListings());
+  }
+
+  private async loadListings(): Promise<PlatformListing[]> {
+    const out = new Map<string, PlatformListing>();
+    for (let page = 1; page <= 1000; page += 1) {
+      const body = await this.request(`inventory/list?page=${page}&limit=100`, { method: 'GET' });
+      const rows = body?.items as Array<Record<string, any>> | undefined;
+      if (!Array.isArray(rows)) throw new Error(`İdefix ürün listesi beklenen biçimde gelmedi (alanlar: ${Object.keys(body ?? {}).join(', ') || '-'}).`);
+      const before = out.size;
+      for (const r of rows) {
+        const barcode = String(r.barcode ?? '').trim();
+        if (!barcode) continue;
+        out.set(barcode, {
+          listingId: barcode,
+          stockCode: String(r.stockCode ?? '').trim() || barcode,
+          barcode,
+          price: listingNumber(r.price),
+          listPrice: listingNumber(r.comparePrice),
+          stock: listingNumber(r.inventoryQuantity),
+          stockLocked: false,
+        });
+      }
+      const pages = Number(body.pageCount ?? body.totalPage ?? 0);
+      if (!rows.length || out.size === before || (pages > 0 && page >= pages)) {
+        if (pages > page) throw new Error(`İdefix ürün listesi eksik geldi (${page} / ${pages} sayfa).`);
+        return Array.from(out.values());
+      }
+    }
+    throw new Error('İdefix ürün listesi eksik geldi.');
+  }
+
+  private async upload(items: Array<{ barcode: string; price: number; listPrice: number; stock: number }>): Promise<string | null> {
+    const body = await this.request('inventory-upload', {
+      method: 'POST',
+      body: { items: items.map((l) => ({ barcode: l.barcode, price: money2(l.price), comparePrice: listPriceFor(l.price, l.listPrice), inventoryQuantity: Math.max(0, Math.trunc(l.stock)) })) },
+    });
+    return body?.batchRequestId ? String(body.batchRequestId) : null;
+  }
+
+  async uploadChanges(_kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
+    return this.upload(items.map((l) => ({ ...l, barcode: l.listingId })));
+  }
+
+  async uploadReasons(_kind: ListingChangeKind, batchId: string): Promise<ListingReason[]> {
+    const body = await this.request(`inventory-result/${encodeURIComponent(batchId)}`, { method: 'GET' });
+    return ((body?.items ?? []) as Array<Record<string, any>>)
+      .filter((r) => (Array.isArray(r.failureReasons) && r.failureReasons.length) || /declin|fail|error/i.test(String(r.status ?? '')))
+      .map((r) => ({ codes: [String(r.barcode ?? '')].filter(Boolean), message: ((Array.isArray(r.failureReasons) ? r.failureReasons : []).map((f: any) => (typeof f === 'string' ? f : f?.message ?? f?.code ?? JSON.stringify(f))).join(', ') || String(r.status)).slice(0, 300) }));
+  }
+
   override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
     const missing = this.missingKeys();
     if (missing.length) return this.missing(missing);
-
-    const supplierId = this.env('SUPPLIER_ID');
     const p = payload as Record<string, unknown>;
-    const barcode = String(p.barcode ?? p.modelCode ?? '');
-    const salePrice = Number(p.salePrice ?? 0);
-    const listPrice = Number(p.listPrice ?? p.salePrice ?? 0);
-    const quantity = Number(p.stockQuantity ?? p.quantity ?? 0);
-
-    if (!barcode) return { ok: false, status: 'FAILED', message: 'Idefix: barcode zorunlu.' };
-
+    const barcode = String(p.barcode ?? p.modelCode ?? '').trim();
+    const price = Number(p.salePrice ?? 0);
+    if (!barcode) return { ok: false, status: 'FAILED', message: 'İdefix: barcode zorunlu.' };
+    if (!(price > 0)) return { ok: false, status: 'FAILED', message: 'İdefix: fiyat zorunlu.' };
     try {
-      const res = await fetch(`${IDEFIX_API}/${supplierId}/inventory-upload`, {
-        method: 'POST',
-        headers: this.apiHeaders(),
-        body: JSON.stringify([{ barcode, price: salePrice, comparePrice: listPrice, inventoryQuantity: quantity }]),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (res.ok) return { ok: true, status: 'CONNECTED', message: 'Idefix fiyat/stok güncellendi.' };
-      const errBody = await res.text().catch(() => '');
-      return {
-        ok: false,
-        status: res.status === 401 || res.status === 403 ? 'MISSING_CREDENTIALS' : 'FAILED',
-        message: `Idefix fiyat/stok güncelleme başarısız. HTTP ${res.status}: ${errBody.slice(0, 300)}`,
-      };
-    } catch (err: unknown) {
-      return {
-        ok: false,
-        status: 'FAILED',
-        message: `Idefix fiyat/stok güncellenemedi: ${err instanceof Error ? err.message : String(err)}`,
-      };
+      const id = await this.upload([{ barcode, price, listPrice: Number(p.listPrice ?? 0), stock: Number(p.stockQuantity ?? p.quantity ?? 0) || 0 }]);
+      return { ok: true, status: 'CONNECTED', message: `İdefix'e fiyat/stok gönderildi (${barcode}).${id ? ` İşlem: ${id}` : ''}` };
+    } catch (error) {
+      return { ok: false, status: 'FAILED', message: error instanceof Error ? error.message : String(error) };
     }
   }
 

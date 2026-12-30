@@ -205,12 +205,15 @@ Sonra tarayıcıda: **http://localhost:3200**
 
 ## Pazaryerleri = Trendyol (`/pazaryeri-esitle`, sadece OWNER; menü Ürün & Stok) (12.2026)
 
-- Hepsiburada, n11 ve Trendrum'daki canlı ilanları Trendyol fiyatı/stoğuyla karşılaştırır, seçilenleri eşitler, eksikleri açar. Eski adres `/hepsiburada-esitle` yönlenir
+- **Tek fiyat kuralı (kullanıcı kararı, 30.12.2026): ürün her pazaryerinde Trendyol fiyatıyla satılır.** `/publishing/send` Trendrum/Pazarama'ya artık %20 indirimli göndermez; n11/HB ayrı fiyat alanları gönderimde kullanılmaz; fiyat koruması Trendyol fiyatına göre ölçer. Site (−%25) ve bireysel fiyat ayrı kalır
+- Hepsiburada, n11, Trendrum, Pazarama ve İdefix'teki canlı ilanları Trendyol fiyatı/stoğuyla karşılaştırır, seçilenleri eşitler, eksikleri açar. Eski adres `/hepsiburada-esitle` yönlenir
 - Eski hatalar: HB'ye fiyat `hepsiburadaSku = barkod` ile gidiyordu; n11'e fiyat `product-create` ile gidiyordu ("mevcuttur" cevabı başarılı sayılıyordu) → ikisinde de fiyat değişmiyor, ERP "güncellendi" yazıyordu. Artık `pushPrice` ilanı canlı listede bulur (`fetchListings`, 10 dk önbellek; `IntegrationsService.listingCodes` ürünün tüm kodlarını verir, ortak model kodu kullanılmaz), ilan yoksa hata döner. Ürün kaydında (`broadcastPriceStock`) HB/N11/Trendrum'a fiyat/stok ayrıca gider
 - Uçlar: HB `price-uploads` / `stock-uploads`; n11 liste `GET /ms/product-query`, güncelleme `POST /ms/product/tasks/price-stock-update` (stockCode; satış + liste fiyatı birlikte), sonuç `task-details/page-query`; Trendrum liste `GET /products` (**doküman yok, gerçek hesapla doğrulanmadı**; alanlar bulunamazsa hata gelen alan adlarını yazar), güncelleme `POST /products/bulk-update` (fiyat + stok birlikte). Ortak arayüz `adapters/platform-listing.ts` (`ListingAdapter`)
 - Backend `publishing/platform-match.*` + `common/platform-match.ts`: `GET /platform-match/compare?platform=&store=`, `POST …/prices|stocks {platform, store, keys}`, `POST …/open {platform, store, variantIds}`, `POST …/undo-prices {platform}`, `GET …/status`. Fiyat hedefi `trendyolSalePrice` (Erhan 2 saatte bir senkron), stok hedefi ilan adedi (Trendyol'da kapalıysa 0). Liste eksik gelirse işlem durur
-- Trendrum: Erhan'da ürün açma kapalı (sadece fiyat/stok), Flora'da açılır. `/publishing/send` Trendrum'a %20 düşük fiyat gönderir; bu ekrandan açılan ürün Trendyol fiyatıyla gider (`trendyolPrice`)
-- Sonuç, ilan listesi yeniden okunarak doğrulanır; değişmeyenler nedeniyle listelenir. Eski fiyatlar `app_settings.<platform>_match_undo`. Otomatik (cron) eşitleme yok
+- Pazarama: liste `GET product/products/approved?Size=100&Cursor=`, güncelleme `product/updatePrice-v2` / `updateStock-v2` `{items:[{code: barkod,…}]}`, sonuç `listing-state/batch-id/{dataId}/lake-projections` (4 saate kadar gecikebilir; %70+ indirim onaya düşer). İki güncelleme arası 10 sn şart → tekil `pushPrice` kuyrukta birikip toplu gider. İdefix: liste `GET inventory/list?page&limit`, güncelleme `inventory-upload {items:[…]}`, sonuç `inventory-result/{batchRequestId}`. Bu uçlar kod aramasından/doküman özetinden alındı, gerçek hesapla doğrulanmadı
+- Ürün açma bu ekrandan sadece HB, n11 ve Flora Trendrum'da. Flora'da Pazarama/İdefix yok
+- `POST …/prices-all {store}` tüm pazaryerlerini sırayla eşitler (biri okunamazsa diğerleri sürer); `POST …/auto {enabled}` → `app_settings.platform_match_auto`, her gece 05:40 (varsayılan **kapalı**, %30'dan büyük düşüş gönderilmez). Platform fiyatlarının ortancası Trendyol'un 10 katından farklıysa (kuruş/TL) hiçbir şey gönderilmez
+- Sonuç, ilan listesi yeniden okunarak doğrulanır; değişmeyenler nedeniyle listelenir. Eski fiyatlar `app_settings.<platform>_match_undo` (Flora: `_flora` ekli)
 
 ## Toplu Zam / İndirim (`/products/toplu-zam`, sadece OWNER)
 

@@ -1,7 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { AdapterConnectionResult } from './integration-adapter.interface';
 import { HttpMarketplaceOrderAdapter } from './http-marketplace-order.adapter';
-import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingKey, listingNumber, ListingReason, money2, PlatformListing } from './platform-listing';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingKey, listingNumber, listPriceFor, ListingReason, money2, PlatformListing } from './platform-listing';
 
 @Injectable()
 export class N11Adapter extends HttpMarketplaceOrderAdapter implements ListingAdapter {
@@ -254,7 +254,7 @@ export class N11Adapter extends HttpMarketplaceOrderAdapter implements ListingAd
   // n11 satış ve liste fiyatını birlikte ister, liste fiyatı satıştan düşük olamaz
   private n11Prices(price: number, listPrice: number) {
     const salePrice = money2(price);
-    return { salePrice, listPrice: listPrice > salePrice ? money2(listPrice) : Math.ceil(salePrice * 1.1), currencyType: 'TL' };
+    return { salePrice, listPrice: listPriceFor(salePrice, listPrice), currencyType: 'TL' };
   }
 
   async uploadChanges(kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
