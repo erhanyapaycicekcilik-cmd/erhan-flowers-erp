@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { Header } from '@/components/layout/Header'
 import { Footer } from '@/components/layout/Footer'
+import { readSiteConfig } from '@/lib/site-config'
 
 export const metadata: Metadata = {
   title: 'Ödeme Koşulları',
@@ -11,7 +12,7 @@ const methods = [
   {
     icon: '💳',
     title: 'Kredi Kartı',
-    desc: 'Visa, Mastercard ve American Express ile tek çekim veya taksitli ödeme. 3, 6, 9 ve 12 taksit seçenekleri mevcuttur (bankaya göre değişebilir).',
+    desc: 'Visa, Mastercard ve American Express ile 3D Secure güvenli ödeme.',
   },
   {
     icon: '🏦',
@@ -34,14 +35,19 @@ const rules = [
   'Tüm ödemeler Türk Lirası (TL) cinsinden gerçekleştirilir.',
   'SSL sertifikası ile şifrelenmiş güvenli ödeme altyapısı kullanılmaktadır.',
   'Kredi kartı bilgileriniz sistemimizde saklanmaz.',
-  'Taksit seçenekleri, bankanızın kampanyalarına göre değişiklik gösterebilir.',
   'Sipariş tutarı, ödeme onaylandıktan sonra kartınızdan tahsil edilir.',
   'Ödeme onaylanamadığında sipariş otomatik iptal edilir; ücret alınmaz.',
   'Fatura, sipariş kargoya verilmeden önce e-posta ile iletilir.',
   'Kurumsal alışverişlerde e-fatura kesilir; fatura bilgilerinizi sipariş notuna ekleyin.',
 ]
 
+// Taksit ayarı yönetimden değişince sayfa hemen uysun
+export const dynamic = 'force-dynamic'
+
 export default function OdemeKosullariPage() {
+  const cfg = readSiteConfig()
+  const taksit = cfg.tamiAktif && cfg.taksit3Aktif
+  const minTutar = Number(cfg.taksit3MinTutar) || 0
   return (
     <>
       <Header />
@@ -80,39 +86,15 @@ export default function OdemeKosullariPage() {
           </ul>
         </section>
 
-        {/* Taksit tablosu */}
-        <section className="mb-12">
-          <h2 className="text-lg font-semibold text-gray-900 mb-4 pb-2 border-b border-gray-200">
-            Taksit Seçenekleri (Tahmini)
-          </h2>
-          <p className="text-sm text-gray-500 mb-4">Taksit tutarları 1.000 TL sipariş için örnek gösterimdir. Gerçek tutarlar bankanıza göre değişebilir.</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="bg-gray-50">
-                  <th className="text-left p-3 font-semibold text-gray-700 border border-gray-200">Taksit</th>
-                  <th className="text-right p-3 font-semibold text-gray-700 border border-gray-200">Aylık Taksit</th>
-                  <th className="text-right p-3 font-semibold text-gray-700 border border-gray-200">Toplam</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[
-                  { n: 'Tek Çekim', monthly: '1.000,00 TL', total: '1.000,00 TL' },
-                  { n: '3 Taksit', monthly: '340,00 TL', total: '1.020,00 TL' },
-                  { n: '6 Taksit', monthly: '175,00 TL', total: '1.050,00 TL' },
-                  { n: '9 Taksit', monthly: '120,00 TL', total: '1.080,00 TL' },
-                  { n: '12 Taksit', monthly: '93,00 TL', total: '1.116,00 TL' },
-                ].map((row) => (
-                  <tr key={row.n} className="hover:bg-gray-50">
-                    <td className="p-3 border border-gray-200 text-gray-700">{row.n}</td>
-                    <td className="p-3 border border-gray-200 text-gray-700 text-right font-mono">{row.monthly}</td>
-                    <td className="p-3 border border-gray-200 text-gray-700 text-right font-mono">{row.total}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        {taksit && (
+          <section className="mb-12">
+            <h2 className="text-lg font-semibold text-gray-900 mb-4 pb-2 border-b border-gray-200">Peşin Fiyatına 3 Taksit</h2>
+            <p className="text-sm text-gray-700 leading-relaxed">
+              {minTutar > 0 ? `${new Intl.NumberFormat('tr-TR').format(minTutar)} TL ve üzeri siparişlerde, ` : ''}taksite uygun kredi kartlarıyla vade farkı ödemeden 3 taksit yapabilirsiniz.
+              Ödeme sayfasında kart numaranızı yazdığınızda seçenek görünür. Banka kartları ve taksite kapalı kartlarda ödeme tek çekim alınır.
+            </p>
+          </section>
+        )}
 
         <div className="bg-flora-50 border border-flora-200 rounded-2xl p-6">
           <h3 className="font-semibold text-flora-800 mb-1">🔒 Güvenli Alışveriş</h3>
