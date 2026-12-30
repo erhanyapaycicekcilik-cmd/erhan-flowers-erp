@@ -1,4 +1,6 @@
 ﻿import type { Metadata } from 'next'
+import { readSiteConfig } from '@/lib/site-config'
+import { installmentAllowed, monthlyText } from '@/lib/installment'
 import { notFound, redirect } from 'next/navigation'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -71,6 +73,8 @@ export default async function ProductDetailPage({ params }: PageProps) {
 
   const images = product.images.length > 0 ? product.images : []
   const priceOnRequest = Boolean(product.priceOnRequest)
+  const siteCfg = readSiteConfig()
+  const taksit = siteCfg.tamiAktif && installmentAllowed(siteCfg, product.sitePrice)
   const discount = product.originalPrice
     ? Math.round((1 - product.sitePrice / product.originalPrice) * 100)
     : null
@@ -213,6 +217,11 @@ export default async function ProductDetailPage({ params }: PageProps) {
                     </span>
                   )}
                 </div>
+                {taksit && (
+                  <p className="text-sm text-[#2D5A36] font-semibold mt-2">
+                    💳 Peşin fiyatına 3 taksit: 3 x {monthlyText(product.sitePrice)}
+                  </p>
+                )}
                 <p className="text-xs text-[#8C8A82] mt-1">
                   KDV dahil. Kargo bedava (1.000₺ ve üzeri).
                 </p>

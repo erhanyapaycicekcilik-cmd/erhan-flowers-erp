@@ -74,6 +74,9 @@ export interface SiteConfig {
   iyzicoAktif: boolean
   // Online ödeme (Tami Sanal POS)
   tamiAktif: boolean
+  // Peşin fiyatına 3 taksit (Tami hesabında taksit açık olunca yönetimden açılır)
+  taksit3Aktif: boolean
+  taksit3MinTutar: number
   // Promosyon / indirim kodları
   promoCodes: PromoCode[]
 }
@@ -115,6 +118,8 @@ export const DEFAULT_CONFIG: SiteConfig = {
   ibanSwift: process.env.IBAN_SWIFT || '',
   iyzicoAktif: !!(process.env.IYZICO_API_KEY && process.env.IYZICO_SECRET_KEY),
   tamiAktif: !!(process.env.TAMI_MERCHANT_ID && process.env.TAMI_TERMINAL_ID && process.env.TAMI_SECRET_KEY),
+  taksit3Aktif: false,
+  taksit3MinTutar: 1500,
   promoCodes: [],
 }
 
