@@ -16,6 +16,8 @@ interface SiteSettings {
   ibanNo: string
   ibanHesapSahibi: string
   ibanSwift: string
+  taksit3Aktif: boolean
+  taksit3MinTutar: number
 }
 
 export default function SiteAyarlari() {
@@ -32,6 +34,8 @@ export default function SiteAyarlari() {
     ibanNo: '',
     ibanHesapSahibi: '',
     ibanSwift: '',
+    taksit3Aktif: false,
+    taksit3MinTutar: 1500,
   })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -70,6 +74,8 @@ export default function SiteAyarlari() {
           ibanNo: cfg.ibanNo ?? '',
           ibanHesapSahibi: cfg.ibanHesapSahibi ?? '',
           ibanSwift: cfg.ibanSwift ?? '',
+          taksit3Aktif: cfg.taksit3Aktif === true,
+          taksit3MinTutar: cfg.taksit3MinTutar ?? 1500,
         })
         setLoading(false)
       })
@@ -157,6 +163,24 @@ export default function SiteAyarlari() {
               placeholder="Pzt–Cum 09:00–18:00"
             />
           </div>
+        </div>
+
+        {/* Peşin fiyatına 3 taksit */}
+        <div className="border-t border-[#E0DDD4] pt-6">
+          <p className="text-xs font-semibold uppercase tracking-widest text-[#5C7A62] mb-4">Peşin Fiyatına 3 Taksit</p>
+          <label className="flex items-center gap-3 text-sm text-[#0D1510]">
+            <input type="checkbox" checked={form.taksit3Aktif} onChange={e => setForm(f => ({ ...f, taksit3Aktif: e.target.checked }))} />
+            Sitede 3 taksit açık
+          </label>
+          <label className="block text-xs text-[#8C8A82] mt-4 mb-2">En az sipariş tutarı (₺, 0 = her siparişte)</label>
+          <input
+            type="number"
+            min={0}
+            value={form.taksit3MinTutar}
+            onChange={e => setForm(f => ({ ...f, taksit3MinTutar: Number(e.target.value) }))}
+            className="w-full border border-[#D6D2C4] rounded-xl px-4 py-2.5 text-sm text-[#0D1510] focus:outline-none focus:border-[#5C7A62]"
+          />
+          <p className="text-xs text-[#8C8A82] mt-2">Müşteri vade farkı ödemez, taksit komisyonu size yansır. Açmadan önce Tami&apos;den hesabınızda taksitin açık olduğunu teyit edin.</p>
         </div>
 
         {/* IBAN / EFT Bilgileri */}

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { initiate3DS, tamiEnabled } from '@/lib/tami'
 import { store3dsHtml } from '@/lib/3ds-store'
 import { fetchPayableOrder } from '@/lib/erp-internal'
+import { readSiteConfig } from '@/lib/site-config'
+import { INSTALLMENT_COUNT, installmentAllowed } from '@/lib/installment'
 
 const SITE_URL = process.env.SITE_URL || 'https://www.erhanflowers.com'
 
@@ -21,6 +23,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: order.paid ? 'Bu siparişin ödemesi zaten alınmış.' : 'Bu sipariş iptal edilmiş.' }, { status: 400 })
     }
     const amount = Math.round(order.grandTotal * 100) / 100
+    // Taksit hakkı burada yeniden kontrol edilir; tarayıcının istediği sayı olduğu gibi kullanılmaz
+    const wantsInstallment = Number(body?.installmentCount) === INSTALLMENT_COUNT
+    if (wantsInstallment && !installmentAllowed(readSiteConfig(), amount)) {
+      return NextResponse.json({ error: 'Bu sipariş için 3 taksit kullanılamıyor. Tek çekim ile devam edebilirsiniz.' }, { status: 400 })
+    }
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || '127.0.0.1'
     const callbackUrl = `${SITE_URL}/api/payment/tami/callback/${encodeURIComponent(order.orderNumber)}`
     const result = await initiate3DS({
@@ -31,6 +38,7 @@ export async function POST(req: NextRequest) {
       urunler: [{ id: order.orderNumber, ad: `Erhan Flowers sipariş ${order.orderNumber}`, kategori: 'YAPAY_CICEK', fiyat: amount, adet: 1 }],
       musteri: { ...body.musteri, ip },
       callbackUrl,
+      installmentCount: wantsInstallment ? INSTALLMENT_COUNT : 1,
     })
 
     if (!result.success || !result.threeDSHtmlContent) {
