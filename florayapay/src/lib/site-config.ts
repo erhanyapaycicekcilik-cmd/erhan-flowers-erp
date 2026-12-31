@@ -151,6 +151,13 @@ export function readSiteConfig(): SiteConfig {
   }
 }
 
+/** Son geçerlilik günü dahildir: "2026-12-31" → o gün Türkiye saatiyle 23:59:59'a kadar geçerli */
+export function promoExpired(expiresAt: string | null | undefined, now = new Date()): boolean {
+  if (!expiresAt) return false
+  const end = new Date(`${expiresAt.slice(0, 10)}T23:59:59.999+03:00`)
+  return Number.isNaN(end.getTime()) ? false : end < now
+}
+
 export function writeSiteConfig(config: SiteConfig): void {
   const dir = CONFIG_PATH.replace(/\/[^/]+$/, '')
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })

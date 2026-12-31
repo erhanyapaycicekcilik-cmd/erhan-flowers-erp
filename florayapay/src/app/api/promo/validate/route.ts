@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { readSiteConfig } from '@/lib/site-config'
+import { promoExpired, readSiteConfig } from '@/lib/site-config'
 
 export async function GET(req: NextRequest) {
   const code = req.nextUrl.searchParams.get('code')?.trim().toUpperCase()
@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
 
   if (!promo) return NextResponse.json({ ok: false, error: 'Geçersiz veya süresi dolmuş kod' })
 
-  if (promo.expiresAt && new Date(promo.expiresAt) < new Date()) {
+  if (promoExpired(promo.expiresAt)) {
     return NextResponse.json({ ok: false, error: 'Bu kodun geçerlilik süresi dolmuş' })
   }
 
