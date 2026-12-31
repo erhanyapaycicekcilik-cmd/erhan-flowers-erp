@@ -1,3 +1,4 @@
+import { FLORA_CLOSED_MESSAGE, readFloraClosure } from '../common/flora-closure';
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
@@ -873,6 +874,10 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     if (data) await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data }).catch(() => undefined);
   }
 
+  async floraTrendyol(): Promise<TrendyolAdapter> {
+    return (await this.storeAdapter('TRENDYOL', 'FLORA')) as TrendyolAdapter;
+  }
+
   async listingAdapter(platform: MatchPlatform, store: StoreCode): Promise<ListingAdapter> {
     return (store === 'ERHAN' ? await this.adapter(platform) : await this.storeAdapter(platform, store)) as unknown as ListingAdapter;
   }
@@ -992,6 +997,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       return results;
     }
     if (this.isSiteOnlyPayload(payload)) return [];
+    if ((await readFloraClosure(this.prisma)).closed) return platforms.map((platform) => ({ platform, ok: false, skipped: true, message: FLORA_CLOSED_MESSAGE }));
     const results: Array<{ platform: string; ok: boolean; message: string; skipped?: boolean }> = [];
     for (const value of platforms) {
       const platform = this.platform(value);
