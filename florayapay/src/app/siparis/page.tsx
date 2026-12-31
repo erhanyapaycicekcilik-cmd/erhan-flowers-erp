@@ -1,7 +1,6 @@
 'use client'
 
 import { isValidTcKimlik, isValidTrPhone } from '@/lib/order-validation'
-import { installmentAllowed, monthlyText, type InstallmentSettings } from '@/lib/installment'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { Header } from '@/components/layout/Header'
@@ -31,7 +30,6 @@ export default function SiparisPage() {
 
   const [ibanBilgi, setIbanBilgi] = useState(DEFAULT_IBAN)
   const [tamiAktif, setTamiAktif] = useState(false)
-  const [taksitAyar, setTaksitAyar] = useState<InstallmentSettings>({})
 
   useEffect(() => {
     fetch('/api/admin/site-config')
@@ -46,7 +44,6 @@ export default function SiparisPage() {
           })
         }
         setTamiAktif(!!cfg?.tamiAktif)
-        setTaksitAyar({ taksit3Aktif: cfg?.taksit3Aktif, taksit3MinTutar: cfg?.taksit3MinTutar })
       })
       .catch(() => {})
   }, [])
@@ -619,9 +616,6 @@ export default function SiparisPage() {
                             <span className="ml-2 text-[10px] bg-blue-600 text-white px-1.5 py-0.5 rounded-full font-bold">GÜVENLİ ÖDEME</span>
                           </p>
                           <p className="text-xs text-[#8C8A82] mt-0.5">Visa, Mastercard, Troy — 3D Secure ile</p>
-                          {installmentAllowed(taksitAyar, Math.max(0, total - promoIndirimTutar)) && (
-                            <p className="text-xs text-[#2D5A36] font-semibold mt-1">Peşin fiyatına 3 taksit: 3 x {monthlyText(Math.max(0, total - promoIndirimTutar))} (uygun kredi kartlarında)</p>
-                          )}
                         </div>
                         <div className={`ml-auto w-4 h-4 rounded-full border-2 mt-0.5 flex-shrink-0 ${
                           odemeYontemi === 'kart' ? 'border-blue-600 bg-blue-600' : 'border-[#C4C0B8]'

@@ -4,7 +4,6 @@ import { useEffect, useState, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Header } from '@/components/layout/Header'
 import { Footer } from '@/components/layout/Footer'
-import { monthlyText } from '@/lib/installment'
 
 function formatCardNumber(v: string) {
   return v.replace(/\D/g, '').slice(0, 16).replace(/(.{4})/g, '$1 ').trim()
@@ -25,28 +24,6 @@ function OdemeKartInner() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [redirecting, setRedirecting] = useState(false)
-  const [installment, setInstallment] = useState<{ available: boolean; cardRejected?: boolean; amount?: number } | null>(null)
-  const [installmentCount, setInstallmentCount] = useState(1)
-  const bin = kart.number.replace(/\s/g, '').slice(0, 8)
-  const orderId = String(orderData?.orderId ?? '')
-
-  // Kartın ilk 8 hanesi yazılınca 3 taksite uygunluğu sorulur
-  useEffect(() => {
-    setInstallment(null)
-    setInstallmentCount(1)
-    if (bin.length < 8 || !orderId) return
-    let stale = false
-    fetch('/api/payment/tami/installment', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId, bin }),
-    })
-      .then((r) => r.json())
-      .then((d) => { if (!stale) setInstallment(d) })
-      .catch(() => {})
-    return () => { stale = true }
-  }, [bin, orderId])
-
   useEffect(() => {
     if (!orderDataStr) return
     try {
@@ -76,7 +53,6 @@ function OdemeKartInner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...orderData,
-          installmentCount,
           kart: {
             holderName: kart.holderName,
             number: kart.number.replace(/\s/g, ''),
@@ -88,8 +64,7 @@ function OdemeKartInner() {
       })
       const data = await res.json()
       if (!res.ok || data.error) {
-        setError((data.error || 'Ödeme başlatılamadı.') + (installmentCount > 1 ? ' Tek çekim seçerek tekrar deneyebilirsiniz.' : ''))
-        setLoading(false)
+        setError(data.error || 'Ödeme başlatılamadı.')
         return
       }
       setRedirecting(true)
@@ -109,8 +84,7 @@ function OdemeKartInner() {
     )
   }
 
-  // Sipariş bilgisi yoksa form gösterilemez; ödeme hatasında form kalır, müşteri tekrar deneyebilir
-  if (error && !orderData) {
+  if (error) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
         <p className="text-4xl mb-4">❌</p>
@@ -181,22 +155,6 @@ function OdemeKartInner() {
               />
             </div>
           </div>
-
-          {installment?.available && (
-            <fieldset className="space-y-2">
-              <legend className="block text-xs font-medium text-[#5C5A52] mb-1">Ödeme Seçeneği</legend>
-              {[1, 3].map((n) => (
-                <label key={n} className={`flex items-center gap-3 border-2 rounded-xl px-4 py-3 text-sm cursor-pointer ${installmentCount === n ? 'border-[#2D5A36] bg-[#F0F5F1]' : 'border-[#E0DDD4]'}`}>
-                  <input type="radio" name="taksit" checked={installmentCount === n} onChange={() => setInstallmentCount(n)} />
-                  <span className="font-medium text-[#0D1510]">{n === 1 ? 'Tek çekim' : 'Peşin fiyatına 3 taksit'}</span>
-                  {n === 3 && installment.amount ? <span className="ml-auto text-[#2D5A36] font-semibold">3 x {monthlyText(installment.amount)}</span> : null}
-                </label>
-              ))}
-            </fieldset>
-          )}
-          {installment?.cardRejected && (
-            <p className="text-xs text-[#8C8A82]">Bu kart 3 taksite uygun değil, ödeme tek çekim alınır.</p>
-          )}
 
           {error && (
             <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{error}</p>
