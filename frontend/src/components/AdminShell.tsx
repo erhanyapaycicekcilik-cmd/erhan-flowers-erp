@@ -114,6 +114,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
     items: [
       { href: '/flora/urunler', label: 'Flora Ürün Yükleme', icon: Flower2, roles: OWNER_MANAGER },
       { href: '/flora/saksisiz-kopya', label: 'Erhan Çok Satanları → Saksısız', icon: Flower2, roles: OWNER_ONLY },
+      { href: '/flora/kapat', label: 'Flora Mağazasını Kapat', icon: Flower2, roles: OWNER_ONLY },
       { href: '/orders?magaza=FLORA', label: 'Flora Siparişleri', icon: ShoppingCart, roles: OWNER_MANAGER },
     ],
   },

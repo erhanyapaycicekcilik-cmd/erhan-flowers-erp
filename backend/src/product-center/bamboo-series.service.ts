@@ -1,3 +1,4 @@
+import { assertFloraOpen } from '../common/flora-closure';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
@@ -388,6 +389,7 @@ export class BambooSeriesService {
     const keys = Array.isArray(input.keys) ? new Set(input.keys.map(String)) : null;
     const store = storeOf(input);
     const flora = store === 'FLORA';
+    if (flora) await assertFloraOpen(this.prisma);
     const plan = await this.preview({ days: input.days, store });
     const rows = plan.rows.filter((r) => r.willOpen && r.plannedModelCode && (!keys || keys.has(r.key)));
     if (!rows.length) throw new BadRequestException('Açılacak eksik ilan yok.');

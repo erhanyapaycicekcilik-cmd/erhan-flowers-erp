@@ -123,6 +123,13 @@ Sonra tarayıcıda: **http://localhost:3200**
 - **Erhan çok satanları → Flora saksısız** (`/flora/saksisiz-kopya`, OWNER; menü Flora): `GET /product-center/flora-potless/preview?days=&limit=`, `POST /product-center/flora-potless/create` (`{items:[{sourceVariantId,name?,price?}]}`). Her kaynak için bağımsız yeni Flora ürünü (FL- kod, Flora barkodu, ad `potlessName` → "… Saksısız", `common/potless.ts`). Reçete = kaynak − POT grubu − saksı satırları, TASLAK; fiyat `priceFromRecipe` (maliyet×1,45×1,2 + kargo, ×1,35, …9). **Fotoğraf kopyalanmaz** (saksısız çekim eklenir). Eşleme `app_settings.flora_potless_map` (kaynak variantId → Flora variantId, ikinci kez açılmaz). Ad "saksısız" içerdiği için sitede Saksısız Ağaçlar'a da düşer
 - Flora API bilgileri: Entegrasyon Merkezi → Florayapaycicek sekmesi (Trendyol: SUPPLIER_ID+API_KEY+API_SECRET, HB: MERCHANT_ID+şifre, N11: API_KEY+API_SECRET, Trendrum: API_KEY+API_SECRET)
 
+## Flora Mağazası Kapanışı (`/flora/kapat`, OWNER; menü Flora) (31.12.2026)
+
+- **Karar (31.12.2026): Flora Yapay Çiçek ticari faaliyeti bitiyor, sadece Erhan Flowers devam eder.** Yeni Flora özelliği/ürünü önerme. florayapaycicek.com → erhanflowers.com yönlendirmesi kalır
+- Backend `publishing/flora-closure.*` + `common/flora-closure.ts`: `GET /flora-closure/status`, `POST …/check` (sadece okur), `…/close`, `…/reopen`, `…/site/remove`, `…/site/restore`. Kapatma = Trendyol, HB, n11, Trendrum'daki **canlı ilan listesindeki** stoklu ilanların stoğu 0 (silme yok), liste yeniden okunarak doğrulanır; eski stoklar `app_settings.flora_closure.snapshot`
+- `flora_closure.closed=true` iken: `pushPriceForStore('FLORA')` atlar, `/publishing/send`, yeni Flora ürünü, saksısız kopya, Flora bambu serisi, Flora eşitleme reddedilir; her sabah 06:10 açık kalan/yeni onaylanan ilan tekrar kapatılır. Sipariş/iade/fatura/hakediş senkronları **sürer**
+- Site ayrı adım: Flora varyant + ürün kartları PASSIVE. Sitede Flora'nın 41 bambu paketi (FL-BMB) ve 2 saksısız yukası vardı, Erhan karşılıkları (ERH-BMB) açılmadan kaldırılmamalı
+
 ## Siparişler Menüsü (tek giriş + sekmeler)
 
 - Menüde Satış → **Siparişler** (`/orders`); sipariş sayfalarının üstünde `components/OrdersTabs.tsx` sekmeleri: Pazaryeri (`/orders`) · **Web & Telefon** (`/web-siparisler`: web_orders + telefon/WhatsApp/Instagram/dükkan retail_sales; tezgâhta COMPLETED dükkan satışları hariç; durumlar web durumlarına eşlenir, retail için `POST /sales/:id/status`) · **Çıktı Merkezi (A5)** (`/sabah-ciktisi`, tek çıktı yeri) · Telefon Siparişi Gir (`/adres-ciktisi`) · İadeler · EFT · Fotoğraf Arşivi. Personel ekranı (`/staff/orders`) ayrı

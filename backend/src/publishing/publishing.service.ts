@@ -1,3 +1,4 @@
+import { assertFloraOpen } from '../common/flora-closure';
 import { ModelCodesService } from '../products/model-codes.service';
 import { GeminiContentService } from '../products/gemini-content.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -460,6 +461,7 @@ export class PublishingService {
   }
 
   private async sendToPlatform(platform: IntegrationPlatform, variantId: number, userId: number, actionType: PublishingActionType, payload: Record<string, unknown>, missingFields: string[], allowIncomplete: boolean, companyCode = 'ERHAN') {
+    if (companyCode === 'FLORA') await assertFloraOpen(this.prisma);
     // Tek fiyat: ürün her pazaryerine Trendyol fiyatıyla gider (kullanıcı kararı, 30.12.2026)
     const platformPrice = payload.salePrice;
     const platformPayload: Record<string, unknown> = { ...payload, salePrice: platformPrice, listPrice: platformPrice, platform, allowIncomplete, companyCode };

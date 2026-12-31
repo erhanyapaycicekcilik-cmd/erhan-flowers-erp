@@ -1,3 +1,4 @@
+import { assertFloraOpen } from '../common/flora-closure';
 import { BadRequestException, Injectable, Logger, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI } from '@google/genai';
@@ -236,6 +237,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
       const effectiveProductId = productId || existingVariant?.productId || undefined;
       // Mağaza: kayıtlı üründe değişmez (Erhan ürünü sonradan Flora'ya taşınmaz), yeni üründe seçilen mağaza
       const storeCode = existingVariant ? normalizeStoreCode((existingVariant as any).storeCode) : normalizeStoreCode(payload.storeCode);
+      if (storeCode === 'FLORA' && !existingVariant) await assertFloraOpen(this.prisma);
       const sizeVariant = this.text(payload.colorVariant) || productName;
       let modelCode = (this.text(payload.modelCode)?.toUpperCase()
         || existingVariant?.currentModelCode
@@ -1181,6 +1183,7 @@ export class ProductCenterService implements OnApplicationBootstrap {
   }
 
   private async createFloraPotlessCopy(sourceVariantId: number, nameInput: string | null, priceInput: number) {
+    await assertFloraOpen(this.prisma);
     const map = await this.floraPotlessMap();
     const existingId = Number(map[String(sourceVariantId)] || 0);
     if (existingId) {

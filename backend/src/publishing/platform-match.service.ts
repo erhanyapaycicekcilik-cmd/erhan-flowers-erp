@@ -1,3 +1,4 @@
+import { assertFloraOpen, readFloraClosure } from '../common/flora-closure';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { isSiteOnlyModelCode } from '../common/site-only';
@@ -86,6 +87,7 @@ export class PlatformMatchService {
   async nightly() {
     if (!(await this.autoEnabled()) || this.job.running) return;
     for (const store of ['ERHAN', 'FLORA'] as const) {
+      if (store === 'FLORA' && (await readFloraClosure(this.prisma)).closed) continue;
       this.start('PRICE', this.storePlatforms(store)[0], store, 0);
       try {
         await this.syncAll(store, AUTO_MAX_DROP);
@@ -101,6 +103,7 @@ export class PlatformMatchService {
   /** Mağazanın tüm pazaryerlerinde fiyatı farklı ilanları Trendyol fiyatına getirir */
   async applyAllPrices(storeValue?: string) {
     const store = normalizeStoreCode(storeValue);
+    if (store === 'FLORA') await assertFloraOpen(this.prisma);
     this.start('PRICE', this.storePlatforms(store)[0], store, 0);
     this.background(() => this.syncAll(store));
     return { started: true };
@@ -208,6 +211,7 @@ export class PlatformMatchService {
 
   private async applyValues(kind: ListingChangeKind, platform: MatchPlatform, store: StoreCode, keys: string[]) {
     if (!Array.isArray(keys) || !keys.length) throw new BadRequestException('Ürün seçilmedi.');
+    if (store === 'FLORA') await assertFloraOpen(this.prisma);
     this.start(kind, platform, store, keys.length);
     try {
       // Ekrandaki liste eskimiş olabilir: fark platformdan yeniden okunur, artık aynı olanlar gönderilmez
@@ -228,6 +232,7 @@ export class PlatformMatchService {
   async undoPrices(platformValue: string, storeValue?: string) {
     const platform = this.platform(platformValue);
     const store = normalizeStoreCode(storeValue);
+    if (store === 'FLORA') await assertFloraOpen(this.prisma);
     const undo = await this.readUndo(platform, store);
     if (!undo?.items.length) throw new BadRequestException('Geri alınacak fiyat işlemi yok.');
     this.start('UNDO', platform, undo.store, undo.items.length);
