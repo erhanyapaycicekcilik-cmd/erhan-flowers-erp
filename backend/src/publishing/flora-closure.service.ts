@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { FLORA_CLOSURE_KEY, FloraClosureState, FloraListing, FloraPlatform, FloraPlatformResult, readFloraClosure } from '../common/flora-closure';
 import { FLORA_PLATFORMS, SITE_VISIBLE_STORE_WHERE } from '../common/store';
@@ -15,12 +15,15 @@ type Job = { running: boolean; kind: 'CHECK' | 'CLOSE' | 'REOPEN' | null; steps:
 
 const LABEL: Record<FloraPlatform, string> = { TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'n11', TRENDRUM: 'Trendrum' };
 const CHUNK = 500;
+// Fotoğrafsız Flora bambu paketleri siteden bir kez kaldırıldı (kullanıcı kararı, 31.12.2026); değer = pasife alınan kayıtlar
+const BAMBOO_REMOVED_KEY = 'flora_bamboo_site_removed_v1';
+const BAMBOO_PREFIX = 'FL-BMB-';
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const keyOf = (l: { listingId: string; stockCode: string }) => `${l.listingId}|${l.stockCode}`;
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 @Injectable()
-export class FloraClosureService {
+export class FloraClosureService implements OnApplicationBootstrap {
   private readonly logger = new Logger(FloraClosureService.name);
   private job: Job = { running: false, kind: null, steps: {}, errors: [], finishedAt: null };
   /** İlan listesinin yeniden okunma aralıkları (platformlar asenkron işler) */
@@ -30,6 +33,31 @@ export class FloraClosureService {
     private readonly prisma: PrismaService,
     private readonly integrations: IntegrationsService,
   ) {}
+
+  async onApplicationBootstrap() {
+    try {
+      await this.removeBambooFromSite();
+    } catch (error) {
+      this.logger.error(`Flora bambu paketleri siteden kaldırılamadı: ${text(error)}`);
+    }
+  }
+
+  /** Bir kez çalışır: FL-BMB ürün kartları pasif olur (silinmez); pazaryerine bir şey göndermez */
+  async removeBambooFromSite() {
+    if (await this.prisma.appSetting.findUnique({ where: { key: BAMBOO_REMOVED_KEY } })) return;
+    const [variants, products] = await Promise.all([
+      this.prisma.trendyolProductVariant.findMany({ where: { storeCode: 'FLORA', status: 'ACTIVE', currentModelCode: { startsWith: BAMBOO_PREFIX } }, select: { id: true } }),
+      this.prisma.product.findMany({ where: { storeCode: 'FLORA', status: 'ACTIVE', modelCode: { startsWith: BAMBOO_PREFIX } }, select: { id: true } }),
+    ]);
+    const variantIds = variants.map((v) => v.id);
+    const productIds = products.map((p) => p.id);
+    await this.prisma.$transaction([
+      this.prisma.trendyolProductVariant.updateMany({ where: { id: { in: variantIds } }, data: { status: 'PASSIVE' } }),
+      this.prisma.product.updateMany({ where: { id: { in: productIds } }, data: { status: 'PASSIVE' } }),
+      this.prisma.appSetting.create({ data: { key: BAMBOO_REMOVED_KEY, value: JSON.stringify({ at: new Date().toISOString(), variantIds, productIds }) } }),
+    ]);
+    this.logger.log(`Flora bambu paketleri siteden kaldırıldı: ${variantIds.length} ilan, ${productIds.length} ürün kartı`);
+  }
 
   async status() {
     const [state, siteProducts] = await Promise.all([

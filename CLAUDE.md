@@ -128,7 +128,7 @@ Sonra tarayıcıda: **http://localhost:3200**
 - **Karar (31.12.2026): Flora Yapay Çiçek ticari faaliyeti bitiyor, sadece Erhan Flowers devam eder.** Yeni Flora özelliği/ürünü önerme. florayapaycicek.com → erhanflowers.com yönlendirmesi kalır
 - Backend `publishing/flora-closure.*` + `common/flora-closure.ts`: `GET /flora-closure/status`, `POST …/check` (sadece okur), `…/close`, `…/reopen`, `…/site/remove`, `…/site/restore`. Kapatma = Trendyol, HB, n11, Trendrum'daki **canlı ilan listesindeki** stoklu ilanların stoğu 0 (silme yok), liste yeniden okunarak doğrulanır; eski stoklar `app_settings.flora_closure.snapshot`
 - `flora_closure.closed=true` iken: `pushPriceForStore('FLORA')` atlar, `/publishing/send`, yeni Flora ürünü, saksısız kopya, Flora bambu serisi, Flora eşitleme reddedilir; her sabah 06:10 açık kalan/yeni onaylanan ilan tekrar kapatılır. Sipariş/iade/fatura/hakediş senkronları **sürer**
-- Site ayrı adım: Flora varyant + ürün kartları PASSIVE. Sitede Flora'nın 41 bambu paketi (FL-BMB) ve 2 saksısız yukası vardı, Erhan karşılıkları (ERH-BMB) açılmadan kaldırılmamalı
+- Site ayrı adım: Flora varyant + ürün kartları PASSIVE. 41 fotoğrafsız Flora bambu paketi (FL-BMB) kullanıcı isteğiyle siteden kaldırıldı (açılışta bir kez, PASSIVE, kayıtlar `app_settings.flora_bamboo_site_removed_v1`); kullanıcı görselli hallerini **Erhan Flowers** olarak yükleyecek. 2 saksısız yuka (FL-10001/10002, fotoğraflı) sitede duruyor
 
 ## Siparişler Menüsü (tek giriş + sekmeler)
 
