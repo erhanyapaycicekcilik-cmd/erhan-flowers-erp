@@ -445,7 +445,7 @@ export class PublicCatalogService {
       stockQuantity: { gt: 0 },
       trendyolSalePrice: { gt: 0 },
       status: 'ACTIVE', // sadece Trendyol'da satışta olanlar
-      // Erhan ürünleri + sadece Flora'nın saksısız ağaçları (diğer Flora ürünleri bu sitede yok)
+      // Sadece Erhan ürünleri
       AND: [SITE_VISIBLE_STORE_WHERE],
       // ERP ürün kaydıyla eşleşen Trendyol ürünü, ERP kaydı üzerinden listelenir (çift görünmesin)
       id: { notIn: tyIndex.shadowedVariantIds },
@@ -555,7 +555,7 @@ export class PublicCatalogService {
       const candidates = [segment, segment.replace(/-/g, '.')];
       for (const modelCode of candidates) {
         const product = await this.prisma.product.findFirst({
-          where: { modelCode: { equals: modelCode, mode: 'insensitive' }, status: 'ACTIVE' },
+          where: { modelCode: { equals: modelCode, mode: 'insensitive' }, status: 'ACTIVE', ...SITE_VISIBLE_STORE_WHERE },
           select: SAFE_SELECT,
         });
         if (product) return this.toPublicProduct((await this.withTrendyolMatch([product]))[0]);
@@ -574,6 +574,7 @@ export class PublicCatalogService {
               { barcode: { equals: modelCode, mode: 'insensitive' } },
             ],
             catalogCategory: { not: null },
+            ...SITE_VISIBLE_STORE_WHERE,
           },
           select: {
             id: true, productName: true, currentModelCode: true, barcode: true,
@@ -594,7 +595,7 @@ export class PublicCatalogService {
       const norm = (col: Prisma.Sql) => Prisma.sql`regexp_replace(regexp_replace(lower(translate(${col}, 'ÇĞİIÖŞÜçğıöşü', 'cgiiosucgiosu')), '[^a-z0-9]+', '-', 'g'), '(^-+|-+$)', '', 'g')`;
       const hit = await this.prisma.$queryRaw<Array<{ id: number }>>`
         SELECT id FROM products
-        WHERE status = 'ACTIVE' AND model_code IS NOT NULL
+        WHERE status = 'ACTIVE' AND store_code = 'ERHAN' AND model_code IS NOT NULL
           AND ${norm(Prisma.sql`model_code`)} = ANY(${segments})
         ORDER BY length(model_code) DESC
         LIMIT 1
@@ -606,7 +607,7 @@ export class PublicCatalogService {
         if (nameParts.length) {
           const byName = await this.prisma.$queryRaw<Array<{ id: number }>>`
             SELECT id FROM products
-            WHERE status = 'ACTIVE' AND ${norm(Prisma.sql`product_name`)} = ANY(${nameParts})
+            WHERE status = 'ACTIVE' AND store_code = 'ERHAN' AND ${norm(Prisma.sql`product_name`)} = ANY(${nameParts})
             ORDER BY id DESC
             LIMIT 1
           `;
@@ -619,7 +620,7 @@ export class PublicCatalogService {
       }
       const vHit = await this.prisma.$queryRaw<Array<{ id: number }>>`
         SELECT id FROM trendyol_product_variants
-        WHERE catalog_category IS NOT NULL
+        WHERE catalog_category IS NOT NULL AND store_code = 'ERHAN'
           AND (${norm(Prisma.sql`current_model_code`)} = ANY(${segments}) OR ${norm(Prisma.sql`barcode`)} = ANY(${segments}))
         ORDER BY length(COALESCE(current_model_code, barcode)) DESC
         LIMIT 1
@@ -643,7 +644,7 @@ export class PublicCatalogService {
     if (id < 0) {
       // Negatif ID → TrendyolProductVariant
       const variant = await this.prisma.trendyolProductVariant.findFirst({
-        where: { id: Math.abs(id) },
+        where: { id: Math.abs(id), ...SITE_VISIBLE_STORE_WHERE },
         select: {
           id: true, productName: true, currentModelCode: true, barcode: true,
           trendyolSalePrice: true, stockQuantity: true, catalogCategory: true,
@@ -653,7 +654,7 @@ export class PublicCatalogService {
       return variant ? this.variantToPublicProduct(variant) : null;
     }
     const product = await this.prisma.product.findFirst({
-      where: { id, status: 'ACTIVE' },
+      where: { id, status: 'ACTIVE', ...SITE_VISIBLE_STORE_WHERE },
       select: SAFE_SELECT,
     });
     return product ? this.toPublicProduct((await this.withTrendyolMatch([product]))[0]) : null;

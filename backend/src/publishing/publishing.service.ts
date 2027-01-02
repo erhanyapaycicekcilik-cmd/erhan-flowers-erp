@@ -181,7 +181,7 @@ export class PublishingService {
     if (modelCode.toUpperCase().startsWith('WEB-')) return { visible: variant.status === 'ACTIVE', reasons: variant.status === 'ACTIVE' ? [] : ['Pasif'] };
     const reasons: string[] = [];
     const store = String(variant.storeCode ?? 'ERHAN').toUpperCase();
-    if (store === 'FLORA' && variant.catalogSubCategory !== 'Saksısız Ağaçlar') reasons.push('Flora ürünü (sitede sadece saksısız ağaçlar)');
+    if (store === 'FLORA') reasons.push('Flora ürünü (sitede satılmaz)');
     if (variant.status !== 'ACTIVE') reasons.push('Trendyol\'da satışta değil');
     if (!(Number(variant.trendyolSalePrice) > 0)) reasons.push('Trendyol fiyatı yok');
     if (!(Number(variant.stockQuantity) > 0)) reasons.push('Stok 0');
