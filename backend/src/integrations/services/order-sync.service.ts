@@ -8,6 +8,8 @@ import { AmazonAdapter } from '../adapters/amazon.adapter';
 import { CredentialVaultService } from './credential-vault.service';
 import { IntegrationsService } from '../integrations.service';
 import { KoctasAdapter } from '../adapters/koctas.adapter';
+import { TrendrumAdapter } from '../adapters/trendrum.adapter';
+import { orderLines, pazaramaStatus, stockLines, trendrumStatus } from '../marketplace-order-lines';
 
 interface TrendyolOrderLine {
   id?: unknown;
@@ -967,6 +969,21 @@ export class OrderSyncService {
     };
   }
 
+  /** Trendrum / Pazarama / İdefix siparişinin stoğu: hata olursa senkron durmaz, sonraki turda tekrar denenir */
+  private async applyOrderStock(platform: string, orderId: number, order: Record<string, unknown>, status: string | null, userId: number | null): Promise<void> {
+    if (!userId) return;
+    try {
+      const r = await this.integrations.applyMarketplaceOrderStock(orderId, stockLines(platform, order, status), userId);
+      if (r.deducted || r.restored) this.logger.log(`[${platform}] sipariş #${orderId} stok: ${r.deducted} düşüm, ${r.restored} geri ekleme`);
+    } catch (err) {
+      this.logger.error(`[${platform}] sipariş #${orderId} stok işlenemedi: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async ownerId(): Promise<number | null> {
+    return (await this.prisma.user.findFirst({ where: { role: 'OWNER' }, select: { id: true } }))?.id ?? null;
+  }
+
   private async deductProductStock(barcode: string, qty: number, orderPrefix: string, note: string): Promise<void> {
     const product = await this.prisma.product.findFirst({
       where: { barcode },
@@ -1414,64 +1431,77 @@ export class OrderSyncService {
       return { processed: 0, newOrders: 0 };
     }
 
-    const apiBase = (process.env.TRENDRUM_API_URL ?? 'https://api.trendruum.com/api/v1/integration').replace(/\/+$/, '');
-    const auth = Buffer.from(`${resolvedKey}:${resolvedSecret}`).toString('base64');
-    const headers = { Accept: 'application/json', Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' };
+    const adapter = new TrendrumAdapter({ API_KEY: resolvedKey, API_SECRET: resolvedSecret });
+    await this.integrations.marketplaceStockStart();
+    const userId = await this.ownerId();
     const lookback = Date.now() - this.lookbackDays * 24 * 60 * 60 * 1000;
-
-    const allOrders: Array<Record<string, unknown>> = [];
-    let page = 0;
-    while (page < 10) {
-      const url = `${apiBase}/orders?status=OPEN&page=${page}&size=50`;
-      const res = await fetch(url, { headers }).catch(() => null);
-      if (!res || !res.ok) break;
-      const data = await res.json() as { content?: Array<Record<string, unknown>>; orders?: Array<Record<string, unknown>> };
-      const items = data.content ?? data.orders ?? [];
-      if (!Array.isArray(items) || items.length === 0) break;
-      allOrders.push(...items);
-      if (items.length < 50) break;
-      page++;
-    }
-
+    const allOrders = await adapter.fetchRawOrders();
     this.logger.log(`Trendrum'dan ${allOrders.length} siparis cekildi.`);
-    let newOrders = 0;
 
-    for (const order of allOrders) {
-      const externalOrderId = String(order.id ?? order.orderId ?? order.orderNumber ?? '');
-      if (!externalOrderId) continue;
-      const rawDate = order.orderDate ?? order.createdAt;
-      const orderDate = rawDate ? new Date(String(rawDate)) : null;
-      if (orderDate && orderDate.getTime() < lookback) continue;
-
-      const existing = await this.prisma.marketplaceOrder.findUnique({
-        where: { platform_externalOrderId: { platform: 'TRENDRUM', externalOrderId } },
-      });
-      if (existing) {
-        const newStatus = String(order.status ?? '');
-        if (newStatus && existing.status !== newStatus) {
-          await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data: { status: newStatus } });
-        }
-        continue;
-      }
-
-      await this.prisma.marketplaceOrder.create({
-        data: {
-          platform: 'TRENDRUM',
-          externalOrderId,
-          orderNumber: String(order.orderNumber ?? externalOrderId),
-          status: String(order.status ?? 'NEW'),
-          customerName: String((order.shippingAddress as Record<string,unknown>)?.fullName ?? order.customerName ?? ''),
-          totalAmount: Number(order.totalAmount ?? order.total ?? 0),
-          cargoAmount: 0,
-          currency: 'TRY',
-          orderDate,
-          rawPayload: order as object,
-        },
-      });
-      newOrders++;
+    // Listede görünmeyen açık siparişler tek tek sorulur (iptal / kargo / teslim bilgisi kaçmasın)
+    const idOf = (o: Record<string, unknown>) => String(o.ogid ?? o.id ?? o.orderId ?? o.orderNumber ?? '').trim();
+    const listed = new Set(allOrders.map(idOf));
+    const open = await this.prisma.marketplaceOrder.findMany({
+      where: {
+        platform: 'TRENDRUM', externalOrderId: { notIn: [...listed], not: { startsWith: 'FLORA_' } },
+        status: { notIn: ['DELIVERED', 'Delivered', 'CANCELLED', 'RETURNED'] }, createdAt: { gte: new Date(lookback) },
+      },
+      orderBy: { updatedAt: 'asc' }, take: 30, select: { externalOrderId: true },
+    });
+    for (const o of open) {
+      const detail = await adapter.fetchRawOrder(o.externalOrderId);
+      if (detail) allOrders.push({ ...detail, ogid: o.externalOrderId });
     }
 
-    await this.markMissingAsDelivered('TRENDRUM', this.candidateIds(allOrders));
+    let newOrders = 0;
+    for (const order of allOrders) {
+      const externalOrderId = idOf(order);
+      if (!externalOrderId) continue;
+      const orderDate = this.parseDate(order.orderDate ?? order.order_date ?? order.created_at ?? order.createdAt);
+      if (orderDate && orderDate.getTime() < lookback) continue;
+      const status = trendrumStatus(order);
+
+      let saved = await this.prisma.marketplaceOrder.findUnique({
+        where: { platform_externalOrderId: { platform: 'TRENDRUM', externalOrderId } },
+        select: { id: true, status: true },
+      });
+      if (saved) {
+        if (status && saved.status !== status) await this.prisma.marketplaceOrder.update({ where: { id: saved.id }, data: { status, rawPayload: order as object } });
+      } else {
+        const addr = (order.shipment_address ?? order.shippingAddress ?? order.deliveryAddress ?? {}) as Record<string, unknown>;
+        const lines = stockLines('TRENDRUM', order, status);
+        const rawLines = orderLines(order);
+        saved = await this.prisma.marketplaceOrder.create({
+          data: {
+            platform: 'TRENDRUM',
+            externalOrderId,
+            orderNumber: this.text(order.orderNumber ?? order.order_number ?? externalOrderId),
+            status: status ?? 'CONFIRMED',
+            customerName: this.text(order.customerName ?? addr.fullName)
+              || [addr.firstname ?? addr.firstName, addr.lastname ?? addr.lastName].map((x) => this.text(x)).filter(Boolean).join(' '),
+            totalAmount: Number(order.totalAmount ?? order.total_amount ?? order.total ?? 0) || 0,
+            cargoAmount: 0,
+            currency: 'TRY',
+            orderDate,
+            rawPayload: order as object,
+            items: {
+              create: lines.map((line, i) => {
+                const unitPrice = Number(rawLines[i].price ?? rawLines[i].salePrice ?? rawLines[i].unitPrice ?? 0) || 0;
+                const image = this.text(rawLines[i].image ?? rawLines[i].imageUrl);
+                return {
+                  productName: line.productName, sku: line.sku ?? null, barcode: line.barcode ?? null,
+                  quantity: line.quantity, unitPrice, totalPrice: unitPrice * line.quantity,
+                  productImageUrl: /^https?:/.test(image) ? image : null,
+                };
+              }),
+            },
+          },
+          select: { id: true, status: true },
+        });
+        newOrders++;
+      }
+      await this.applyOrderStock('TRENDRUM', saved.id, order, status ?? saved.status, userId);
+    }
 
     this.logger.log(`Trendrum sync tamamlandi: ${newOrders} yeni siparis.`);
     return { processed: allOrders.length, newOrders };
@@ -1590,8 +1620,9 @@ export class OrderSyncService {
       }
     }
 
-    // Pazarama sipariş listesi resmi olarak POST + tarih aralığı ile çalışır; GET boş/hatalı dönerse bu yol denenir
-    if (allOrders.length === 0) {
+    // Pazarama sipariş listesi resmi olarak POST + tarih aralığı ile çalışır ve tüm durumları getirir (GET eksik kalabilir).
+    // Aynı sipariş iki yoldan da gelirse bir kez işlenir.
+    {
       const fmt = (d: Date) => d.toISOString().slice(0, 10);
       let lastErr = '';
       for (let end = Date.now(); end > lookback; end -= 14 * 24 * 60 * 60 * 1000) {
@@ -1622,6 +1653,12 @@ export class OrderSyncService {
       if (allOrders.length === 0 && lastErr) this.logger.warn(`Pazarama sipariş listesi alınamadı: ${lastErr}`);
     }
 
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const o of allOrders) byId.set(String(o.orderId ?? o.id ?? o.orderNumber ?? o.orderCode ?? ''), o);
+    allOrders.splice(0, allOrders.length, ...byId.values());
+    await this.integrations.marketplaceStockStart();
+    const userId = await this.ownerId();
+
     this.logger.log(`Pazarama'dan ${allOrders.length} siparis cekildi.`);
     diag.fetched = allOrders.length;
     if (allOrders[0]) diag.sampleKeys = Object.keys(allOrders[0]).slice(0, 40);
@@ -1647,18 +1684,14 @@ export class OrderSyncService {
         where: { platform_externalOrderId: { platform: 'PAZARAMA', externalOrderId } },
         include: { items: { take: 1 } },
       });
-      const pazaramaStatusMap: Record<string, string> = {
-        '1': 'CONFIRMED', '2': 'PREPARING', '3': 'OUT_FOR_DELIVERY', '4': 'DELIVERED', '5': 'CANCELLED',
-      };
-      const rawStatusCode = String(order.orderStatus ?? order.status ?? '');
-      const erpStatus = pazaramaStatusMap[rawStatusCode] ?? 'CONFIRMED';
+      const status = pazaramaStatus(order);
 
       if (existing) {
         const needsRebuild = Number(existing.totalAmount) === 0 && existing.items.length === 0;
         if (!needsRebuild) {
           const fixedTotal = amt(order.orderAmount, order.totalAmount, order.totalPrice, order.total, order.netTotal);
           const data: Record<string, unknown> = {};
-          if (erpStatus && existing.status !== erpStatus) data.status = erpStatus;
+          if (status && existing.status !== status) data.status = status;
           // Eskiden tutarı 0 kaydedilen siparişler (tutar nesne olarak geliyordu) düzeltilir → fatura listesine düşer
           if (Number(existing.totalAmount) === 0 && fixedTotal > 0) { data.totalAmount = fixedTotal; data.rawPayload = order as object; }
           // Ham sipariş güncel tutulur (fatura tutarı/indirimler buradan okunur)
@@ -1666,6 +1699,7 @@ export class OrderSyncService {
           if (Object.keys(data).length) {
             await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data });
           }
+          await this.applyOrderStock('PAZARAMA', existing.id, order, status ?? existing.status, userId);
           continue;
         }
         await this.prisma.marketplaceOrder.delete({ where: { id: existing.id } });
@@ -1678,18 +1712,16 @@ export class OrderSyncService {
         [shipAddr.firstName, shipAddr.lastName].filter(Boolean).join(' ') ?? ''
       );
 
-      const pazaramaLines = Array.isArray(order.items) ? order.items as Array<Record<string, unknown>>
-        : Array.isArray(order.orderLines) ? order.orderLines as Array<Record<string, unknown>>
-        : Array.isArray(order.lines) ? order.lines as Array<Record<string, unknown>>
-        : Array.isArray(order.products) ? order.products as Array<Record<string, unknown>>
-        : [];
+      const pazaramaLines = orderLines(order);
+      const parsedLines = stockLines('PAZARAMA', order, status);
 
       const savedPazaramaOrder = await this.prisma.marketplaceOrder.create({
         data: {
           platform: 'PAZARAMA',
           externalOrderId,
           orderNumber: String(order.orderNumber ?? order.orderCode ?? externalOrderId),
-          status: erpStatus,
+          status: status ?? 'CONFIRMED',
+          ...(existing ? { createdAt: existing.createdAt } : {}),
           customerName,
           totalAmount: amt(order.orderAmount, order.totalAmount, order.totalPrice, order.total, order.netTotal),
           cargoAmount: amt(order.shippingAmount, order.cargoAmount),
@@ -1700,10 +1732,8 @@ export class OrderSyncService {
       });
       newOrders++;
 
-      for (const line of pazaramaLines) {
-        const sku = line.sku ?? line.productCode ?? line.barcode ?? null;
-        const barcode = line.barcode ?? line.productCode ?? null;
-        const qty = Number(line.quantity ?? line.count ?? 1);
+      for (const [i, line] of pazaramaLines.entries()) {
+        const { sku, barcode, quantity: qty } = parsedLines[i];
         const unitPrice = amt(line.salePrice, line.price, line.unitPrice, line.listPrice);
 
         let stockCard: { id: number; imagePath: string | null } | null = null;
@@ -1724,9 +1754,8 @@ export class OrderSyncService {
           },
         });
       }
+      await this.applyOrderStock('PAZARAMA', savedPazaramaOrder.id, order, status, userId);
     }
-
-    await this.markMissingAsDelivered('PAZARAMA', this.candidateIds(allOrders));
 
     this.logger.log(`Pazarama sync tamamlandi: ${newOrders} yeni siparis.`);
     return { processed: allOrders.length, newOrders };
@@ -1781,6 +1810,8 @@ export class OrderSyncService {
       pageIndex++;
     }
 
+    await this.integrations.marketplaceStockStart();
+    const userId = await this.ownerId();
     this.logger.log(`Idefix'ten ${allOrders.length} siparis cekildi.`);
     let newOrders = 0;
 
@@ -1802,6 +1833,7 @@ export class OrderSyncService {
           if (newStatus && existing.status !== newStatus) {
             await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data: { status: newStatus } });
           }
+          await this.applyOrderStock('IDEFIX', existing.id, order, newStatus || existing.status, userId);
           continue;
         }
         // Tutar 0 ve ürün yok → sil ve yeniden oluştur
@@ -1832,6 +1864,7 @@ export class OrderSyncService {
           externalOrderId,
           orderNumber: String(order.orderNumber ?? externalOrderId),
           status: String(order.status ?? 'New'),
+          ...(existing ? { createdAt: existing.createdAt } : {}),
           customerName,
           totalAmount: idefixTotal,
           cargoAmount: Number(order.shippingAmount ?? order.cargoAmount ?? 0),
@@ -1866,9 +1899,8 @@ export class OrderSyncService {
           },
         });
       }
+      await this.applyOrderStock('IDEFIX', savedIdefixOrder.id, order, String(order.status ?? ''), userId);
     }
-
-    await this.markMissingAsDelivered('IDEFIX', this.candidateIds(allOrders));
 
     this.logger.log(`Idefix sync tamamlandi: ${newOrders} yeni siparis.`);
     return { processed: allOrders.length, newOrders };

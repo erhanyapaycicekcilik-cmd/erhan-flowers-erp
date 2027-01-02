@@ -275,6 +275,47 @@ export class TrendrumAdapter extends BaseIntegrationAdapter implements ListingAd
     }
   }
 
+  /**
+   * Ham siparişler (stok düşümü + sipariş kaydı). Durum başına ayrı liste istenir; platformun tanımadığı durum atlanır.
+   * Giriş ürün gönderimiyle aynı (Bearer); eski senkron Basic + status=OPEN kullanıyordu.
+   */
+  async fetchRawOrders(): Promise<Record<string, unknown>[]> {
+    const headers = await this.bearerHeaders();
+    if (!headers) throw new Error('Trendrum girişi başarısız (API anahtarı / şifresi kabul edilmedi).');
+    const out = new Map<string, Record<string, unknown>>();
+    const errors: string[] = [];
+    let ok = 0;
+    for (const status of ['new', 'approved', 'preparing', 'shipped', 'delivered', 'cancelled', 'returned']) {
+      for (let page = 1; page <= 5; page++) {
+        const res = await fetch(`${TRENDRUM_API}/orders?status=${status}&page=${page}&limit=50`, { headers, signal: AbortSignal.timeout(15000) }).catch(() => null);
+        if (!res?.ok) { errors.push(`${status}: ${res ? `HTTP ${res.status}` : 'bağlantı yok'}`); break; }
+        ok++;
+        const body = await res.json().catch(() => ({})) as Record<string, unknown>;
+        const inner = (body.data ?? body) as unknown;
+        const list = Array.isArray(inner) ? inner
+          : ['data', 'orders', 'content', 'items'].map((k) => (inner as Record<string, unknown>)?.[k] ?? body[k]).find(Array.isArray) as unknown[] | undefined ?? [];
+        const before = out.size;
+        for (const o of list as Record<string, unknown>[]) {
+          const id = String(o?.ogid ?? o?.id ?? o?.orderId ?? o?.orderNumber ?? '').trim();
+          if (id && !out.has(id)) out.set(id, o);
+        }
+        if (list.length < 50 || out.size === before) break; // son sayfa ya da sayfa/durum filtresi yok sayılıyor
+      }
+    }
+    if (!ok) throw new Error(`Trendrum sipariş listesi alınamadı (${errors.join(', ')})`);
+    return [...out.values()];
+  }
+
+  async fetchRawOrder(orderId: string): Promise<Record<string, unknown> | null> {
+    const headers = await this.bearerHeaders();
+    if (!headers) return null;
+    const res = await fetch(`${TRENDRUM_API}/orders/${encodeURIComponent(orderId)}`, { headers, signal: AbortSignal.timeout(8000) }).catch(() => null);
+    if (!res?.ok) return null;
+    const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+    const o = (body?.data ?? body) as Record<string, unknown> | null;
+    return o && typeof o === 'object' && !Array.isArray(o) && o.status !== undefined && typeof o.status !== 'boolean' ? o : null;
+  }
+
   override async fetchOrderDetail(_externalOrderId?: string): Promise<ExternalOrder | null> {
     if (!_externalOrderId) return null;
     const headers = await this.bearerHeaders();

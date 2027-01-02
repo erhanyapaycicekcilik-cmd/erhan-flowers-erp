@@ -15,6 +15,7 @@ import { ListingAdapter, MatchPlatform } from './adapters/platform-listing';
 import { TicimaxAdapter } from './adapters/ticimax.adapter';
 import { TrendyolAdapter } from './adapters/trendyol.adapter';
 import { TrendrumAdapter } from './adapters/trendrum.adapter';
+import { isStockEligible, MarketplaceStockLine } from './marketplace-order-lines';
 import { PazaramaAdapter } from './adapters/pazarama.adapter';
 import { IdefixAdapter } from './adapters/idefix.adapter';
 import { KoctasAdapter } from './adapters/koctas.adapter';
@@ -1830,13 +1831,14 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   private async deductStockForOrderItem(
     tx: Prisma.TransactionClient,
     stockCardId: number,
-    saleId: number,
-    saleItemId: number,
+    saleId: number | string,
+    saleItemId: number | string,
     quantity: number,
     unit: string,
     userId: number,
     platform: IntegrationPlatform,
     platformOrderNumber: string,
+    refType = 'RETAIL_SALE',
   ) {
     const eventKey = `ORDER_STOCK_OUT:${saleId}:${saleItemId}`;
     const existing = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM stock_movements WHERE event_key = ${eventKey} LIMIT 1`;
@@ -1857,7 +1859,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       )
       VALUES (
         ${stockCardId}, 'OUT', ${quantity}, ${unit}, ${previousStock}, ${nextStock},
-        ${`${this.displayName(platform)} siparişi ${platformOrderNumber}`}, 'RETAIL_SALE', ${String(saleId)}, ${eventKey}, ${userId}, NOW()
+        ${`${this.displayName(platform)} siparişi ${platformOrderNumber}`}, ${refType}, ${String(saleId)}, ${eventKey}, ${userId}, NOW()
       )
       ON CONFLICT (event_key) DO NOTHING
     `;
@@ -1868,13 +1870,14 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   private async deductStockForOrderProduct(
     tx: Prisma.TransactionClient,
     productId: number,
-    saleId: number,
-    saleItemId: number,
+    saleId: number | string,
+    saleItemId: number | string,
     variantId: number | null,
     quantity: number,
     userId: number,
     platform: IntegrationPlatform,
     platformOrderNumber: string,
+    refType = 'RETAIL_SALE',
   ) {
     const eventKey = `ORDER_STOCK_OUT:${saleId}:${saleItemId}`;
     const existing = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM stock_movements WHERE event_key = ${eventKey} LIMIT 1`;
@@ -1891,11 +1894,11 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     }
     await tx.$executeRaw`
       INSERT INTO stock_movements (
-        product_id, type, quantity, unit, previous_stock, next_stock, reason, reference_type, reference_id, event_key, created_by_id, created_at
+        product_id, variant_id, type, quantity, unit, previous_stock, next_stock, reason, reference_type, reference_id, event_key, created_by_id, created_at
       )
       VALUES (
-        ${productId}, 'OUT', ${quantity}, 'Adet', ${previousStock}, ${nextStock},
-        ${`${this.displayName(platform)} siparişi ${platformOrderNumber}`}, 'RETAIL_SALE', ${String(saleId)}, ${eventKey}, ${userId}, NOW()
+        ${productId}, ${variantId}, 'OUT', ${quantity}, 'Adet', ${previousStock}, ${nextStock},
+        ${`${this.displayName(platform)} siparişi ${platformOrderNumber}`}, ${refType}, ${String(saleId)}, ${eventKey}, ${userId}, NOW()
       )
       ON CONFLICT (event_key) DO NOTHING
     `;
@@ -1907,12 +1910,13 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   private async deductStockForOrderVariant(
     tx: Prisma.TransactionClient,
     variantId: number,
-    saleId: number,
-    saleItemId: number,
+    saleId: number | string,
+    saleItemId: number | string,
     quantity: number,
     userId: number,
     platform: IntegrationPlatform,
     platformOrderNumber: string,
+    refType = 'RETAIL_SALE',
   ) {
     const eventKey = `ORDER_STOCK_OUT:${saleId}:${saleItemId}`;
     const existing = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM stock_movements WHERE event_key = ${eventKey} LIMIT 1`;
@@ -1930,7 +1934,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       )
       VALUES (
         ${variantId}, 'OUT', ${quantity}, 'Adet', ${previousStock}, ${nextStock},
-        ${`${this.displayName(platform)} siparişi ${platformOrderNumber}`}, 'RETAIL_SALE', ${String(saleId)}, ${eventKey}, ${userId}, NOW()
+        ${`${this.displayName(platform)} siparişi ${platformOrderNumber}`}, ${refType}, ${String(saleId)}, ${eventKey}, ${userId}, NOW()
       )
       ON CONFLICT (event_key) DO NOTHING
     `;
@@ -1951,7 +1955,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     order: ExternalOrder,
     item: ExternalOrder['items'][number],
     match: { variantId: number | null; productId: number | null },
-    ctx: { saleId: number; saleItemId: number; stockCardId: number | null; unit: string; userId: number },
+    ctx: { saleId: number | string; saleItemId: number | string; refType?: string; stockCardId: number | null; unit: string; userId: number },
   ) {
     const sku = this.text(item.modelCode);
     const components = sku
@@ -1968,12 +1972,12 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       if (ctx.stockCardId) {
         // Kalemin kartı zaten malzeme listesindeyse oradan düşer
         if (!materials.has(ctx.stockCardId)) {
-          await this.deductStockForOrderItem(tx, ctx.stockCardId, ctx.saleId, ctx.saleItemId, item.quantity, ctx.unit, ctx.userId, order.platform, order.platformOrderNumber);
+          await this.deductStockForOrderItem(tx, ctx.stockCardId, ctx.saleId, ctx.saleItemId, item.quantity, ctx.unit, ctx.userId, order.platform, order.platformOrderNumber, ctx.refType);
         }
       } else if (match.productId) {
-        await this.deductStockForOrderProduct(tx, match.productId, ctx.saleId, ctx.saleItemId, match.variantId, item.quantity, ctx.userId, order.platform, order.platformOrderNumber);
+        await this.deductStockForOrderProduct(tx, match.productId, ctx.saleId, ctx.saleItemId, match.variantId, item.quantity, ctx.userId, order.platform, order.platformOrderNumber, ctx.refType);
       } else if (match.variantId) {
-        await this.deductStockForOrderVariant(tx, match.variantId, ctx.saleId, ctx.saleItemId, item.quantity, ctx.userId, order.platform, order.platformOrderNumber);
+        await this.deductStockForOrderVariant(tx, match.variantId, ctx.saleId, ctx.saleItemId, item.quantity, ctx.userId, order.platform, order.platformOrderNumber, ctx.refType);
       }
     }
     // Stok kartından/bileşenden düşen satırda ürün kaydındaki adet de azalır (sitede/ilanlarda fazla stok görünmesin)
@@ -2023,7 +2027,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     tx: Prisma.TransactionClient,
     materials: Map<number, number>,
     variantId: number | null,
-    ctx: { saleId: number; saleItemId: number; userId: number },
+    ctx: { saleId: number | string; saleItemId: number | string; refType?: string; userId: number },
     orderQuantity: number,
     order: ExternalOrder,
   ) {
@@ -2047,7 +2051,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
         data: {
           stockCardId, variantId, type: 'OUT', quantity, unit: card.unit, previousStock, nextStock,
           reason: `${this.displayName(order.platform)} siparişi ${order.platformOrderNumber} (reçete)`,
-          referenceType: 'RETAIL_SALE', referenceId: String(ctx.saleId), eventKey, createdById: ctx.userId,
+          referenceType: ctx.refType ?? 'RETAIL_SALE', referenceId: String(ctx.saleId), eventKey, createdById: ctx.userId,
         },
       });
     }
@@ -2056,7 +2060,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   private async deductProductQuantityForOrder(
     tx: Prisma.TransactionClient,
     barcode: string,
-    ctx: { saleId: number; saleItemId: number; userId: number },
+    ctx: { saleId: number | string; saleItemId: number | string; refType?: string; userId: number },
     quantity: number,
     order: ExternalOrder,
   ) {
@@ -2074,7 +2078,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       data: {
         productId: rows[0].id, type: 'OUT', quantity: previousStock - nextStock, unit: 'Adet', previousStock, nextStock,
         reason: `${this.displayName(order.platform)} siparişi ${order.platformOrderNumber}`,
-        referenceType: 'RETAIL_SALE', referenceId: String(ctx.saleId), eventKey, createdById: ctx.userId,
+        referenceType: ctx.refType ?? 'RETAIL_SALE', referenceId: String(ctx.saleId), eventKey, createdById: ctx.userId,
       },
     });
   }
@@ -2166,17 +2170,18 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** İptal/iade: siparişin düştüğü stoğu (kart, reçete malzemesi, ürün adedi) aynen ve bir kez geri ekler. */
-  private async restoreOrderStockTx(tx: Prisma.TransactionClient, saleId: number, userId: number) {
-    const movements = await tx.stockMovement.findMany({
-      where: { referenceType: 'RETAIL_SALE', referenceId: String(saleId), type: 'OUT', eventKey: { startsWith: 'ORDER_' } },
+  private async restoreOrderStockTx(tx: Prisma.TransactionClient, saleId: number | string, userId: number, refType = 'RETAIL_SALE', lineKey?: string) {
+    const ofLine = (key: string | null) => !lineKey || String(key).split(':')[2] === lineKey;
+    const movements = (await tx.stockMovement.findMany({
+      where: { referenceType: refType, referenceId: String(saleId), type: 'OUT', eventKey: { startsWith: 'ORDER_' } },
       select: { eventKey: true, stockCardId: true, productId: true, variantId: true, quantity: true, unit: true },
-    });
+    })).filter((m) => ofLine(m.eventKey));
     const seen = new Set(movements.map((m) => m.eventKey));
     // Eski siparişlerde reçete düşümü sadece stock_usage_logs'ta tutuluyordu
     const usage = (await tx.stockUsageLog.findMany({
       where: { eventKey: { startsWith: `ORDER_RECIPE_STOCK_OUT:${saleId}:` } },
       select: { eventKey: true, stockCardId: true, quantity: true, unit: true },
-    })).filter((u) => !seen.has(u.eventKey));
+    })).filter((u) => !seen.has(u.eventKey) && ofLine(u.eventKey));
     const rows = [...movements, ...usage.map((u) => ({ ...u, productId: null, variantId: null }))]
       .sort((a, b) => Number(a.stockCardId ?? 0) - Number(b.stockCardId ?? 0));
 
@@ -2204,7 +2209,9 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
         previousStock = Number(products[0].q);
         await tx.product.update({ where: { id: row.productId }, data: { stockQuantity: nextOf() } });
         // Düşümde bağlı varyantın adedi de eşitlenmişti
-        if (sourceKey.startsWith('ORDER_STOCK_OUT:') && saleItemId) {
+        if (sourceKey.startsWith('ORDER_STOCK_OUT:') && row.variantId) {
+          await tx.$executeRaw`UPDATE trendyol_product_variants SET stock_quantity = ${nextOf()}, updated_at = NOW() WHERE id = ${row.variantId}`;
+        } else if (sourceKey.startsWith('ORDER_STOCK_OUT:') && saleItemId) {
           await tx.$executeRaw`
             UPDATE trendyol_product_variants SET stock_quantity = ${nextOf()}, updated_at = NOW()
             WHERE id = (SELECT variant_id FROM retail_sale_items WHERE id = ${saleItemId})
@@ -2221,10 +2228,81 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
         data: {
           stockCardId: row.stockCardId, productId: row.productId, variantId: row.variantId,
           type: 'IN', quantity, unit: row.unit, previousStock, nextStock: nextOf(),
-          reason: 'Pazaryeri siparişi iptal/iade', referenceType: 'RETAIL_SALE', referenceId: String(saleId), eventKey, createdById: userId,
+          reason: 'Pazaryeri siparişi iptal/iade', referenceType: refType, referenceId: String(saleId), eventKey, createdById: userId,
         },
       });
     }
+  }
+
+  /** Stok düşümünün devreye girdiği an: ilk senkronda bir kez yazılır, daha eski siparişler stoktan düşmez */
+  async marketplaceStockStart(): Promise<Date> {
+    const key = 'marketplace_order_stock_start';
+    await this.prisma.$executeRaw`
+      INSERT INTO app_settings (key, value, updated_at) VALUES (${key}, ${new Date().toISOString()}, NOW()) ON CONFLICT (key) DO NOTHING
+    `;
+    return new Date((await this.prisma.appSetting.findUniqueOrThrow({ where: { key } })).value);
+  }
+
+  /**
+   * Trendrum / Pazarama / İdefix: sadece marketplace_orders'ta tutulan siparişin stoğunu eşitler (her senkronda çağrılır).
+   * Açık satır bir kez düşer, iptal/iade satırın düşümü bir kez geri eklenir. Sistem devreye girmeden önceki siparişe dokunmaz.
+   */
+  async applyMarketplaceOrderStock(orderId: number, lines: MarketplaceStockLine[], userId: number): Promise<{ deducted: number; restored: number; unmatched: string[] }> {
+    const out = { deducted: 0, restored: 0, unmatched: [] as string[] };
+    const start = await this.marketplaceStockStart();
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM marketplace_orders WHERE id = ${orderId} FOR UPDATE`;
+      const order = await tx.marketplaceOrder.findUnique({
+        where: { id: orderId },
+        select: { platform: true, orderNumber: true, externalOrderId: true, orderDate: true, createdAt: true, stockDeducted: true },
+      });
+      if (!order) return;
+      const saleId = `MP${orderId}`;
+      const refType = 'MARKETPLACE_ORDER';
+      const external = { platform: order.platform, platformOrderNumber: order.orderNumber } as ExternalOrder;
+
+      for (const line of lines.filter((l) => l.closed)) {
+        const before = await tx.stockMovement.count({ where: { referenceType: refType, referenceId: saleId, type: 'IN' } });
+        await this.restoreOrderStockTx(tx, saleId, userId, refType, line.key);
+        out.restored += (await tx.stockMovement.count({ where: { referenceType: refType, referenceId: saleId, type: 'IN' } })) - before;
+      }
+      if (order.stockDeducted || !isStockEligible(order, start)) return;
+
+      const doneLines = new Set((await tx.stockMovement.findMany({
+        where: { referenceType: refType, referenceId: saleId, type: 'OUT' }, select: { eventKey: true },
+      })).map((m) => String(m.eventKey).split(':')[2]));
+      for (const line of lines) {
+        if (line.closed || !(line.quantity > 0)) continue;
+        if (doneLines.has(line.key)) continue;
+        const match = await this.matchItem(tx, line.barcode, line.sku);
+        const card = match.stockCardId
+          ? await tx.stockCard.findUnique({ where: { id: match.stockCardId }, select: { unit: true } })
+          : null;
+        const count = () => tx.stockMovement.count({ where: { referenceType: refType, referenceId: saleId, type: 'OUT' } });
+        const before = await count();
+        await this.deductStockForOrderLine(tx, external, { productName: line.productName, barcode: line.barcode, modelCode: line.sku, quantity: line.quantity, unitPrice: 0 }, match, {
+          saleId, saleItemId: line.key, refType, stockCardId: match.stockCardId, unit: card?.unit ?? 'Adet', userId,
+        });
+        const added = (await count()) - before;
+        if (added) out.deducted += added;
+        else out.unmatched.push(line.sku || line.barcode || line.productName);
+      }
+      // Eşleşmeyen satır varsa sipariş açık kalır: SKU eşleştirilince sonraki senkronda düşer
+      if (lines.length && !out.unmatched.length) await tx.marketplaceOrder.update({ where: { id: orderId }, data: { stockDeducted: true } });
+      if (out.unmatched.length) {
+        const logged = await tx.$queryRaw<Array<{ id: number }>>`
+          SELECT id FROM integration_sync_logs WHERE platform = ${order.platform} AND action = 'ORDER_STOCK' AND external_order_id = ${order.externalOrderId} LIMIT 1
+        `;
+        if (!logged[0]) {
+          await tx.$executeRaw`
+            INSERT INTO integration_sync_logs (platform, action, status, message, external_order_id, completed_at)
+            VALUES (${order.platform}, 'ORDER_STOCK', 'FAILED', ${`Stok düşülemedi, ürün bulunamadı: ${out.unmatched.join(', ')}`.slice(0, 500)}, ${order.externalOrderId}, NOW())
+          `;
+        }
+      }
+    }, { timeout: 30000, maxWait: 10000 });
+    return out;
   }
 
   private async ensureCustomer(tx: Prisma.TransactionClient, order: ExternalOrder, userId: number) {
