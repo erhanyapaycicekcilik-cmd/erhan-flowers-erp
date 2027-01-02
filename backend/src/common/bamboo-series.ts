@@ -32,6 +32,9 @@ export function parsePackCount(name: string): number {
 
 const BAMBOO = /bambu/i;
 const NOT_BAMBOO_STEM = /(paravan|seperat|separat|çit|cit\b|duvar|takım|takim|kafes|çerçeve)/i;
+// Saksısız bambu paketi, adında kullanım yeri olarak paravan/seperatör geçse de (ör. "Bambu Çubuk 150 cm 10 Adet … Seperatör ve Paravan")
+const LOOSE_PACK = /(çubu|cubu|(?<!\p{L})dal[ıi](?!\p{L})|[ıiIİ]slak\s*doku)/iu;
+const HAS_BASE = /(saks|mdf|kasa|ayakl|çerçeve|kafes|çit|duvar|tak[ıi]m)/i;
 // Gövdesi + yaprağı bambu olmayanlar: areka / palmiye (adında "bambu" geçse de) ve sadece yaprak / tek dal
 const NOT_REAL_BAMBOO = /(areka|areca|palmiye|\bpalm)/i;
 const LEAF_ONLY = /(tek\s*dal|\byaprak\b)/i;
@@ -41,7 +44,7 @@ export function classifyBambooName(name: string): { ok: boolean; pack: number; r
   const text = String(name ?? '');
   const pack = parsePackCount(text);
   if (!BAMBOO.test(text)) return { ok: false, pack, reason: 'Adında bambu yok' };
-  if (NOT_BAMBOO_STEM.test(text)) return { ok: false, pack, reason: 'Paravan / duvar / set' };
+  if (NOT_BAMBOO_STEM.test(text) && !(pack > 1 && LOOSE_PACK.test(text) && !HAS_BASE.test(text))) return { ok: false, pack, reason: 'Paravan / duvar / set' };
   if (NOT_REAL_BAMBOO.test(text)) return { ok: false, pack, reason: 'Areka / palmiye (bambu değil)' };
   if (LEAF_ONLY.test(text) && !/çubu|cubu|gövde|govde/i.test(text)) return { ok: false, pack, reason: 'Sadece yaprak / tek dal' };
   if (/saks[ıiIİ]/i.test(text) && !isPotlessName(text)) return { ok: false, pack, reason: 'Saksılı' };
