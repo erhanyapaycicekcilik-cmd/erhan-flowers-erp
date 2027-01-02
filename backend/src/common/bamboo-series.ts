@@ -136,7 +136,7 @@ export const DEFAULT_BAMBOO_PRICING: BambooPricingSettings = {
   costBasis: 'PACK',
   packs: DEFAULT_BAMBOO_PACKS,
   boxExtraCm: 5,
-  commissionPercent: 25,
+  commissionPercent: 35,
   shippingCost: 0,
   shippingSource: 'TRENDYOL',
   cargoTable: {},
@@ -301,25 +301,28 @@ export function referenceCurve(samples: Array<{ size: number; price: number }>, 
 
 /**
  * Fiyat zinciri (bu seriye özel):
- *   dükkan = maliyet × (1 + kâr) × (1 + KDV)
- *   site   = (dükkan ÷ (1 + KDV) + kargo) × (1 + KDV)
- *   e-ticaret = site ÷ (1 + KDV) × (1 + komisyon) × (1 + KDV)  → …9'a yuvarlanır, pazaryerine bu gider
+ *   dükkan     = maliyet × (1 + kâr)          — KDV hariç, dükkan/tezgâh fiyatı
+ *   site       = dükkan × (1 + KDV)           — KDV dahil, kargo 1.500 TL altı karşı ödemeli
+ *   pazaryeri  = dükkan × (1 + komisyon%)     — …9'a yuvarlanır, pazaryerine giden
  */
 export function bambooChannelPrices(cost: number, shipping: number, s: Pick<BambooPricingSettings, 'vatPercent' | 'commissionPercent'>, marginPercent: number) {
-  const vat = 1 + s.vatPercent / 100;
   if (!(cost > 0)) return { shop: 0, site: 0, marketplace: 0 };
-  const shop = r2(cost * (1 + marginPercent / 100) * vat);
-  const site = r2((shop / vat + shipping) * vat);
-  const marketplace = psychRound((site / vat) * (1 + s.commissionPercent / 100) * vat);
+  const vat = 1 + s.vatPercent / 100;
+  // dükkan: KDV hariç net fiyat
+  const shop = r2(cost * (1 + marginPercent / 100));
+  // site: dükkan + KDV (kargo ayrıca karşı ödemeli politikasıyla)
+  const site = r2(shop * vat);
+  // pazaryeri: dükkan × (1 + komisyon), …9'a yuvarlanır
+  const marketplace = psychRound(shop * (1 + s.commissionPercent / 100));
   return { shop, site, marketplace };
 }
 
 /** Fiyattan geri hesap (zincirin tersi) → maliyet üstü kâr %. */
 export function marginFromPrice(price: number, cost: number, s: Pick<BambooPricingSettings, 'vatPercent' | 'commissionPercent'> & { shippingCost: number }) {
   if (!(price > 0) || !(cost > 0)) return null;
-  const vat = 1 + s.vatPercent / 100;
-  const shopNet = price / vat / (1 + s.commissionPercent / 100) - s.shippingCost;
-  return Math.round(((shopNet / cost) - 1) * 1000) / 10;
+  // pazaryeri = dükkan × (1 + komisyon%) → dükkan = pazaryeri / (1 + komisyon%)
+  const shop = price / (1 + s.commissionPercent / 100);
+  return Math.round(((shop / cost) - 1) * 1000) / 10;
 }
 
 export type BambooPriceRow = {
