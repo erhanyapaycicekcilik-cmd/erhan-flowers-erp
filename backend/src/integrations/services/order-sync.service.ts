@@ -45,6 +45,8 @@ interface TrendyolOrder {
 @Injectable()
 export class OrderSyncService {
   private readonly logger = new Logger(OrderSyncService.name);
+  /** Son Pazarama senkronunun adım adım sonucu (e-Dönüşüm'deki "Pazarama tanı" için) */
+  private pazaramaDiag: Record<string, unknown> = {};
   private readonly platform = 'TRENDYOL';
   private readonly lookbackDays = 30;
 
@@ -1703,69 +1705,96 @@ export class OrderSyncService {
   }
 
   async runPazaramaSync(): Promise<{ processed: number; newOrders: number }> {
-    let apiKey = process.env.PAZARAMA_API_KEY ?? '';
-    let apiSecret = process.env.PAZARAMA_API_SECRET ?? '';
-
-    if (!apiKey || !apiSecret) {
-      try {
-        const rows = await this.prisma.$queryRaw<Array<{ credentialType: string; encryptedValue: string }>>`
-          SELECT cc.credential_type AS "credentialType", cc.encrypted_value AS "encryptedValue"
-          FROM channel_credentials cc
-          JOIN channel_accounts ca ON cc.channel_account_id = ca.id
-          JOIN sales_channels sc ON ca.sales_channel_id = sc.id
-          JOIN companies co ON ca.company_id = co.id
-          WHERE sc.code = 'PAZARAMA' AND co.code = 'ERHAN' AND ca.is_active = true AND cc.is_active = true
-        `;
-        const vals: Record<string, string> = {};
-        for (const row of rows) {
-          try { vals[row.credentialType] = this.credentialVault.decrypt(row.encryptedValue); } catch { /* skip */ }
-        }
-        apiKey = vals['API_KEY'] || apiKey;
-        apiSecret = vals['API_SECRET'] || apiSecret;
-      } catch { /* skip */ }
+    const diag: Record<string, unknown> = { at: new Date().toISOString(), get: [] as string[], post: [] as string[] };
+    this.pazaramaDiag = diag;
+    // Bilgiler: önce Entegrasyon Merkezi (veritabanı), sonra .env — ikisi farklıysa ikisi de denenir
+    const sources: Array<{ name: string; key: string; secret: string }> = [];
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ credentialType: string; encryptedValue: string }>>`
+        SELECT cc.credential_type AS "credentialType", cc.encrypted_value AS "encryptedValue"
+        FROM channel_credentials cc
+        JOIN channel_accounts ca ON cc.channel_account_id = ca.id
+        JOIN sales_channels sc ON ca.sales_channel_id = sc.id
+        JOIN companies co ON ca.company_id = co.id
+        WHERE sc.code = 'PAZARAMA' AND co.code = 'ERHAN' AND ca.is_active = true AND cc.is_active = true
+      `;
+      const vals: Record<string, string> = {};
+      for (const row of rows) {
+        try { vals[row.credentialType] = this.credentialVault.decrypt(row.encryptedValue).trim(); } catch { /* skip */ }
+      }
+      diag.dbFields = Object.keys(vals);
+      const k = vals['API_KEY'] || vals['PAZARAMA_API_KEY'] || vals['CLIENT_ID'] || '';
+      const sec = vals['API_SECRET'] || vals['PAZARAMA_API_SECRET'] || vals['CLIENT_SECRET'] || '';
+      if (k && sec) sources.push({ name: 'Entegrasyon Merkezi', key: k, secret: sec });
+    } catch (err) { diag.dbError = err instanceof Error ? err.message : String(err); }
+    const envKey = (process.env.PAZARAMA_API_KEY ?? '').trim();
+    const envSecret = (process.env.PAZARAMA_API_SECRET ?? '').trim();
+    if (envKey && envSecret && !sources.some((x) => x.key === envKey && x.secret === envSecret)) {
+      sources.push({ name: '.env', key: envKey, secret: envSecret });
     }
 
-    if (!apiKey || !apiSecret) {
+    if (!sources.length) {
       this.logger.warn('Pazarama credentials bulunamadi, sync atlanıyor.');
+      diag.error = 'Pazarama API anahtarı/şifresi bulunamadı (Entegrasyon Merkezi → Pazarama: API_KEY + API_SECRET)';
       return { processed: 0, newOrders: 0 };
     }
 
-    // Get Bearer token (OAuth2 Basic Auth — adapter ile aynı yöntem)
     const PAZARAMA_AUTH_URL = 'https://isortagimgiris.pazarama.com/connect/token';
     const PAZARAMA_API = 'https://isortagimapi.pazarama.com';
     let token: string | null = null;
-    try {
-      const tokenBody = new URLSearchParams({
-        grant_type: 'client_credentials',
-        scope: 'merchantgatewayapi.fullaccess',
-      });
-      const basicAuth = Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
-      const tokenRes = await fetch(PAZARAMA_AUTH_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Authorization': `Basic ${basicAuth}`,
-        },
-        body: tokenBody.toString(),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (tokenRes.ok) {
-        const tokenData = await tokenRes.json() as Record<string, unknown>;
-        const inner = (tokenData?.data ?? tokenData) as Record<string, unknown>;
-        token = String(inner?.accessToken ?? inner?.access_token ?? tokenData?.access_token ?? tokenData?.token ?? '') || null;
-      } else {
-        const errText = await tokenRes.text().catch(() => '');
-        this.logger.warn(`Pazarama token HTTP ${tokenRes.status}: ${errText.slice(0, 200)}`);
+    const tokenTries: string[] = [];
+    const mask = (v: string) => `${v.length} karakter, ${v.slice(0, 2)}…${v.slice(-2)}`;
+    // Pazarama'nın resmi yöntemi Basic Auth; bazı hesaplarda bilgiler form gövdesinde istenebiliyor → ikisi de denenir
+    const methods: Array<{ name: string; build: (k: string, sec: string) => { headers: Record<string, string>; body: string } }> = [
+      {
+        name: 'Basic',
+        build: (k, sec) => ({
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${Buffer.from(`${k}:${sec}`).toString('base64')}` },
+          body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'merchantgatewayapi.fullaccess' }).toString(),
+        }),
+      },
+      {
+        name: 'form',
+        build: (k, sec) => ({
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'merchantgatewayapi.fullaccess', client_id: k, client_secret: sec }).toString(),
+        }),
+      },
+    ];
+    outer: for (const src of sources) {
+      for (const m of methods) {
+        const label = `${src.name} / ${m.name} (anahtar ${mask(src.key)}, şifre ${mask(src.secret)})`;
+        try {
+          const req = m.build(src.key, src.secret);
+          const tokenRes = await fetch(PAZARAMA_AUTH_URL, { method: 'POST', headers: { Accept: 'application/json', ...req.headers }, body: req.body, signal: AbortSignal.timeout(15000) });
+          const text = await tokenRes.text().catch(() => '');
+          if (tokenRes.ok) {
+            let tokenData: Record<string, unknown> = {};
+            try { tokenData = JSON.parse(text) as Record<string, unknown>; } catch { /* boş */ }
+            const inner = (tokenData?.data ?? tokenData) as Record<string, unknown>;
+            token = String(inner?.accessToken ?? inner?.access_token ?? tokenData?.access_token ?? tokenData?.token ?? '') || null;
+            tokenTries.push(`${label}: HTTP 200${token ? ', giriş başarılı' : `, cevapta token yok: ${text.slice(0, 200)}`}`);
+          } else {
+            tokenTries.push(`${label}: HTTP ${tokenRes.status} ${text.slice(0, 200)}`);
+            this.logger.warn(`Pazarama token HTTP ${tokenRes.status}: ${text.slice(0, 200)}`);
+          }
+        } catch (err) {
+          tokenTries.push(`${label}: bağlantı hatası ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (token) break outer;
       }
-    } catch (err) { this.logger.warn(`Pazarama token hatası: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+    diag.token = tokenTries;
 
     if (!token) {
       this.logger.warn('Pazarama token alınamadı, sync atlanıyor.');
+      diag.error = 'Pazarama giriş (token) alınamadı — ayrıntı "token" satırlarında';
       return { processed: 0, newOrders: 0 };
     }
 
     const headers = { Accept: 'application/json', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-    const lookback = Date.now() - this.lookbackDays * 24 * 60 * 60 * 1000;
+    // Pazarama: fatura için 90 gün geri (30 gün, kasım siparişlerini dışarıda bırakıyordu)
+    const lookback = Date.now() - 90 * 24 * 60 * 60 * 1000;
 
     const allOrders: Array<Record<string, unknown>> = [];
     // Tüm durumları çek: 1=Alındı, 2=Hazırlanıyor, 3=Kargoya Verildi, 4=Teslim Edildi, 5=İptal
@@ -1773,9 +1802,11 @@ export class OrderSyncService {
       let page = 0;
       while (page < 10) {
         const url = `${PAZARAMA_API}/order/getOrdersForApi?status=${statusCode}&pageSize=50&pageIndex=${page}`;
-        const res = await fetch(url, { headers }).catch(() => null);
-        if (!res || !res.ok) break;
-        const data = await res.json() as { data?: { orderList?: Array<Record<string, unknown>> } | Array<Record<string, unknown>> };
+        const res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) }).catch((e) => { (diag.get as string[]).push(`durum ${statusCode}: ${e instanceof Error ? e.message : e}`); return null; });
+        if (!res) break;
+        if (!res.ok) { (diag.get as string[]).push(`durum ${statusCode}: HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 150)}`); break; }
+        const data = await res.json().catch(() => ({})) as { data?: { orderList?: Array<Record<string, unknown>> } | Array<Record<string, unknown>> };
+        if (page === 0) (diag.get as string[]).push(`durum ${statusCode}: HTTP 200, ${Array.isArray(data.data) ? data.data.length : ((data.data as any)?.orderList?.length ?? 'liste yok: ' + JSON.stringify(data).slice(0, 120))}`);
         const items: Array<Record<string, unknown>> = Array.isArray(data.data)
           ? data.data
           : (data.data as any)?.orderList ?? [];
@@ -1786,11 +1817,54 @@ export class OrderSyncService {
       }
     }
 
+    // Pazarama sipariş listesi resmi olarak POST + tarih aralığı ile çalışır; GET boş/hatalı dönerse bu yol denenir
+    if (allOrders.length === 0) {
+      const fmt = (d: Date) => d.toISOString().slice(0, 10);
+      let lastErr = '';
+      for (let end = Date.now(); end > lookback; end -= 14 * 24 * 60 * 60 * 1000) {
+        const start = Math.max(lookback, end - 14 * 24 * 60 * 60 * 1000);
+        for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
+          const res = await fetch(`${PAZARAMA_API}/order/getOrdersForApi`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ pageSize: 100, pageNumber, startDate: fmt(new Date(start)), endDate: fmt(new Date(end + 24 * 60 * 60 * 1000)) }),
+            signal: AbortSignal.timeout(20000),
+          }).catch((e) => { lastErr = e instanceof Error ? e.message : String(e); return null; });
+          if (!res || !res.ok) {
+            if (res) lastErr = `HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`;
+            (diag.post as string[]).push(`${fmt(new Date(start))}: ${lastErr}`);
+            break;
+          }
+          const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+          if (pageNumber === 1) (diag.post as string[]).push(`${fmt(new Date(start))}: HTTP 200, ${JSON.stringify(data).slice(0, 120)}`);
+          const d = data.data as unknown;
+          const items: Array<Record<string, unknown>> = Array.isArray(d) ? d as Array<Record<string, unknown>>
+            : Array.isArray((d as any)?.orderList) ? (d as any).orderList
+            : Array.isArray((d as any)?.items) ? (d as any).items : [];
+          if (items.length === 0) break;
+          allOrders.push(...items);
+          if (items.length < 100) break;
+        }
+      }
+      if (allOrders.length === 0 && lastErr) this.logger.warn(`Pazarama sipariş listesi alınamadı: ${lastErr}`);
+    }
+
     this.logger.log(`Pazarama'dan ${allOrders.length} siparis cekildi.`);
+    diag.fetched = allOrders.length;
+    if (allOrders[0]) diag.sampleKeys = Object.keys(allOrders[0]).slice(0, 40);
+    // Tutarlar sayı ya da { value } nesnesi olarak gelebilir
+    const amt = (...vals: unknown[]): number => {
+      for (const v of vals) {
+        const x = v && typeof v === 'object' ? ((v as any).value ?? (v as any).amount) : v;
+        const n = Number(typeof x === 'string' ? x.replace(',', '.') : x);
+        if (x != null && x !== '' && Number.isFinite(n)) return n;
+      }
+      return 0;
+    };
     let newOrders = 0;
 
     for (const order of allOrders) {
-      const externalOrderId = String(order.id ?? order.orderId ?? order.orderNumber ?? order.orderCode ?? '');
+      const externalOrderId = String(order.orderId ?? order.id ?? order.orderNumber ?? order.orderCode ?? '');
       if (!externalOrderId) continue;
       const rawDate = order.orderDate ?? order.createdAt;
       const orderDate = rawDate ? new Date(String(rawDate)) : null;
@@ -1803,14 +1877,21 @@ export class OrderSyncService {
       const pazaramaStatusMap: Record<string, string> = {
         '1': 'CONFIRMED', '2': 'PREPARING', '3': 'OUT_FOR_DELIVERY', '4': 'DELIVERED', '5': 'CANCELLED',
       };
-      const rawStatusCode = String(order.status ?? '');
+      const rawStatusCode = String(order.orderStatus ?? order.status ?? '');
       const erpStatus = pazaramaStatusMap[rawStatusCode] ?? 'CONFIRMED';
 
       if (existing) {
         const needsRebuild = Number(existing.totalAmount) === 0 && existing.items.length === 0;
         if (!needsRebuild) {
-          if (erpStatus && existing.status !== erpStatus) {
-            await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data: { status: erpStatus } });
+          const fixedTotal = amt(order.orderAmount, order.totalAmount, order.totalPrice, order.total, order.netTotal);
+          const data: Record<string, unknown> = {};
+          if (erpStatus && existing.status !== erpStatus) data.status = erpStatus;
+          // Eskiden tutarı 0 kaydedilen siparişler (tutar nesne olarak geliyordu) düzeltilir → fatura listesine düşer
+          if (Number(existing.totalAmount) === 0 && fixedTotal > 0) { data.totalAmount = fixedTotal; data.rawPayload = order as object; }
+          // Ham sipariş güncel tutulur (fatura tutarı/indirimler buradan okunur)
+          if (!data.rawPayload && JSON.stringify(existing.rawPayload ?? null) !== JSON.stringify(order)) data.rawPayload = order as object;
+          if (Object.keys(data).length) {
+            await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data });
           }
           continue;
         }
@@ -1837,8 +1918,8 @@ export class OrderSyncService {
           orderNumber: String(order.orderNumber ?? order.orderCode ?? externalOrderId),
           status: erpStatus,
           customerName,
-          totalAmount: Number(order.totalAmount ?? order.totalPrice ?? order.total ?? order.netTotal ?? 0),
-          cargoAmount: Number(order.shippingAmount ?? order.cargoAmount ?? 0),
+          totalAmount: amt(order.orderAmount, order.totalAmount, order.totalPrice, order.total, order.netTotal),
+          cargoAmount: amt(order.shippingAmount, order.cargoAmount),
           currency: 'TRY',
           orderDate,
           rawPayload: order as object,
@@ -1850,7 +1931,7 @@ export class OrderSyncService {
         const sku = line.sku ?? line.productCode ?? line.barcode ?? null;
         const barcode = line.barcode ?? line.productCode ?? null;
         const qty = Number(line.quantity ?? line.count ?? 1);
-        const unitPrice = Number(line.price ?? line.salePrice ?? line.unitPrice ?? 0);
+        const unitPrice = amt(line.salePrice, line.price, line.unitPrice, line.listPrice);
 
         let stockCard: { id: number; imagePath: string | null } | null = null;
         if (barcode) stockCard = await this.prisma.stockCard.findFirst({ where: { barcode: String(barcode), status: 'ACTIVE' }, select: { id: true, imagePath: true } });
@@ -1859,7 +1940,7 @@ export class OrderSyncService {
         await this.prisma.marketplaceOrderItem.create({
           data: {
             orderId: savedPazaramaOrder.id,
-            productName: String(line.productName ?? line.name ?? line.title ?? 'Bilinmeyen Ürün'),
+            productName: String(line.productName ?? line.name ?? line.title ?? (line.product as any)?.name ?? 'Bilinmeyen Ürün'),
             sku: sku ? String(sku) : null,
             barcode: barcode ? String(barcode) : null,
             quantity: qty,
@@ -2025,6 +2106,25 @@ export class OrderSyncService {
       where: { platform: 'IDEFIX' },
       select: { externalOrderId: true, totalAmount: true, rawPayload: true },
     });
+  }
+
+  /** Pazarama siparişleri neden gelmiyor: senkronu çalıştırır, adımları + veritabanındaki durumu döndürür */
+  async diagnosePazarama(): Promise<Record<string, unknown>> {
+    let result: unknown = null;
+    try { result = await this.runPazaramaSync(); } catch (err) { this.pazaramaDiag.error = err instanceof Error ? err.message : String(err); }
+    const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    const [total, zeroAmount, noDate, recent, byStatus] = await Promise.all([
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA' } }),
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA', totalAmount: { lte: 0 } } }),
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA', orderDate: null } }),
+      this.prisma.marketplaceOrder.count({ where: { platform: 'PAZARAMA', OR: [{ orderDate: { gte: since } }, { orderDate: null, createdAt: { gte: since } }] } }),
+      this.prisma.marketplaceOrder.groupBy({ by: ['status'], where: { platform: 'PAZARAMA' }, _count: { _all: true } }),
+    ]);
+    return {
+      sync: result,
+      steps: this.pazaramaDiag,
+      database: { total, zeroAmount, noDate, last90Days: recent, byStatus: byStatus.map((b) => `${b.status}: ${b._count._all}`) },
+    };
   }
 
   async getPazaramaDebugRaw(): Promise<unknown> {

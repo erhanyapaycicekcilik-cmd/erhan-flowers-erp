@@ -1,4 +1,6 @@
 import { SharedStockService } from './shared-stock.service';
+import { StockMeltController } from './stock-melt.controller';
+import { StockMeltService } from './stock-melt.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { IntegrationsModule } from '../integrations/integrations.module';
@@ -13,8 +15,8 @@ import { BulkPriceService } from './bulk-price.service';
 
 @Module({
   imports: [AuthModule, IntegrationsModule, PublicCatalogModule],
-  controllers: [ProductsController, ModelCodesController, DriveSyncController],
-  providers: [ProductsService, ModelCodesService, GeminiContentService, BulkPriceService, SharedStockService],
+  controllers: [ProductsController, ModelCodesController, DriveSyncController, StockMeltController],
+  providers: [ProductsService, ModelCodesService, GeminiContentService, BulkPriceService, SharedStockService, StockMeltService],
   exports: [ProductsService, ModelCodesService, BulkPriceService],
 })
 export class ProductsModule {}

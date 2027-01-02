@@ -1,3 +1,4 @@
+import { assertFloraOpen } from '../common/flora-closure';
 import { ModelCodesService } from '../products/model-codes.service';
 import { GeminiContentService } from '../products/gemini-content.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -180,7 +181,7 @@ export class PublishingService {
     if (modelCode.toUpperCase().startsWith('WEB-')) return { visible: variant.status === 'ACTIVE', reasons: variant.status === 'ACTIVE' ? [] : ['Pasif'] };
     const reasons: string[] = [];
     const store = String(variant.storeCode ?? 'ERHAN').toUpperCase();
-    if (store === 'FLORA' && variant.catalogSubCategory !== 'Saksısız Ağaçlar') reasons.push('Flora ürünü (sitede sadece saksısız ağaçlar)');
+    if (store === 'FLORA') reasons.push('Flora ürünü (sitede satılmaz)');
     if (variant.status !== 'ACTIVE') reasons.push('Trendyol\'da satışta değil');
     if (!(Number(variant.trendyolSalePrice) > 0)) reasons.push('Trendyol fiyatı yok');
     if (!(Number(variant.stockQuantity) > 0)) reasons.push('Stok 0');
@@ -460,11 +461,9 @@ export class PublishingService {
   }
 
   private async sendToPlatform(platform: IntegrationPlatform, variantId: number, userId: number, actionType: PublishingActionType, payload: Record<string, unknown>, missingFields: string[], allowIncomplete: boolean, companyCode = 'ERHAN') {
-    const noCommissionPrice = payload.salePrice ? Math.round(Number(payload.salePrice) * 0.8 * 100) / 100 : payload.salePrice;
-    const platformPrice = platform === 'N11' ? (payload.n11SalePrice ?? payload.salePrice)
-      : platform === 'HEPSIBURADA' ? (payload.hepsiburadaSalePrice ?? payload.salePrice)
-      : (platform === 'TRENDRUM' || platform === 'PAZARAMA') ? noCommissionPrice
-      : payload.salePrice;
+    if (companyCode === 'FLORA') await assertFloraOpen(this.prisma);
+    // Tek fiyat: ürün her pazaryerine Trendyol fiyatıyla gider (kullanıcı kararı, 30.12.2026)
+    const platformPrice = payload.salePrice;
     const platformPayload: Record<string, unknown> = { ...payload, salePrice: platformPrice, listPrice: platformPrice, platform, allowIncomplete, companyCode };
     if (platform === 'TRENDRUM' && !platformPayload.imageUrls) platformPayload.imageUrls = this.imageUrls(payload.images);
     if (platform === 'TRENDYOL' && companyCode === 'ERHAN' && this.useLegacyTrendyolPublisher()) {

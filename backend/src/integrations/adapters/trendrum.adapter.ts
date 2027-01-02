@@ -1,13 +1,16 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { BaseIntegrationAdapter } from './base-adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingNumber, ListingReason, money2, PlatformListing } from './platform-listing';
 
 // Trendrum Entegrasyon API — https://api.trendruum.com/api/v1/integration
 // Auth: POST /auth/login { client_id, client_secret } → data.token (Bearer)
 const TRENDRUM_API = 'https://api.trendruum.com/api/v1/integration';
 
 @Injectable()
-export class TrendrumAdapter extends BaseIntegrationAdapter {
+export class TrendrumAdapter extends BaseIntegrationAdapter implements ListingAdapter {
+  private static readonly listingCache = new ListingCache();
+
   platform = 'TRENDRUM' as const;
 
   private credentials: Record<string, string>;
@@ -284,6 +287,79 @@ export class TrendrumAdapter extends BaseIntegrationAdapter {
     } catch {
       return null;
     }
+  }
+
+  // ── Canlı ilanlar ─────────────────────────────────────────────
+  // Trendrum'un herkese açık API dokümanı yok: liste, ürün açma adresinin GET hali (/products) ile okunur ve alan adları
+  // esnek aranır. Beklenen alanlar bulunamazsa boş liste değil, gelen alan adlarını gösteren hata döner.
+  async fetchListings(maxAgeMs = 0): Promise<PlatformListing[]> {
+    return TrendrumAdapter.listingCache.get(this.env('API_KEY'), maxAgeMs, () => this.loadListings());
+  }
+
+  private async loadListings(): Promise<PlatformListing[]> {
+    const headers = await this.bearerHeaders();
+    if (!headers) throw new Error('Trendrum\'a giriş yapılamadı. Entegrasyon Merkezi\'ndeki API bilgilerini kontrol edin.');
+    const out = new Map<string, PlatformListing>();
+    const seen = new Set<string>();
+    let total: number | null = null;
+    let lastPage: number | null = null;
+    let ended = false;
+    for (let page = 1; page <= 400 && !ended; page += 1) {
+      const res = await fetch(`${TRENDRUM_API}/products?page=${page}&limit=100`, { headers, signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`Trendrum ürün listesi okunamadı (HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}).`);
+      const body = (await res.json().catch(() => null)) as Record<string, any> | null;
+      const rows = [body?.data?.data, body?.data?.products, body?.data?.items, body?.data, body?.products, body?.items, body].find(Array.isArray) as Array<Record<string, any>> | undefined;
+      if (!rows) throw new Error(`Trendrum ürün listesi beklenen biçimde gelmedi (alanlar: ${Object.keys(body ?? {}).join(', ') || '-'}).`);
+      const info = { ...(body?.data && !Array.isArray(body.data) ? body.data : {}), ...body, ...body?.meta, ...body?.meta?.pagination, ...body?.pagination } as Record<string, any>;
+      const count = Number(info.total ?? info.total_count ?? info.totalCount ?? info.total_items ?? info.totalItems);
+      if (count > 0) total = count;
+      const pages = Number(info.last_page ?? info.lastPage ?? info.total_pages ?? info.totalPages);
+      if (pages > 0) lastPage = pages;
+
+      const before = seen.size;
+      for (const row of rows) {
+        const nested = [row.children_products, row.children, row.variants, row.items].find((c) => Array.isArray(c) && c.length) as Array<Record<string, any>> | undefined;
+        seen.add(String(row._id ?? row.id ?? row.barcode ?? nested?.[0]?.barcode ?? JSON.stringify(row)));
+        for (const c of nested ?? [row]) {
+          const barcode = String(c.barcode ?? '').trim();
+          const price = c.price ?? c.sale_price ?? c.salePrice;
+          const stock = c.stock ?? c.quantity ?? c.stock_quantity;
+          if (!barcode || price == null || stock == null) {
+            throw new Error(`Trendrum ürün listesinde barkod, fiyat veya stok alanı bulunamadı (gelen alanlar: ${Object.keys(c).slice(0, 25).join(', ')}).`);
+          }
+          out.set(barcode, {
+            listingId: barcode,
+            stockCode: String(c.stock_code ?? c.stockCode ?? row.model_code ?? barcode).trim(),
+            barcode,
+            price: listingNumber(price),
+            listPrice: 0,
+            stock: listingNumber(stock),
+            stockLocked: false,
+          });
+        }
+      }
+      ended = !rows.length || seen.size === before || (lastPage !== null && page >= lastPage) || (total !== null && seen.size >= total);
+    }
+    if (!ended || (total !== null && seen.size < total)) throw new Error(`Trendrum ürün listesi eksik geldi (${seen.size} / ${total ?? '?'}).`);
+    return Array.from(out.values());
+  }
+
+  /** bulk-update: fiyat ve stok birlikte gider; değişmeyen alan listedeki mevcut değeriyle gönderilir. */
+  async uploadChanges(_kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
+    const headers = await this.bearerHeaders();
+    if (!headers) throw new Error('Trendrum: token alınamadı.');
+    const res = await fetch(`${TRENDRUM_API}/products/bulk-update`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ products: items.map((l) => ({ barcode: l.listingId, stock: Math.max(0, Math.trunc(l.stock)), ...(l.price > 0 ? { price: money2(l.price) } : {}) })) }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) throw new Error(`Trendrum HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`);
+    return null;
+  }
+
+  async uploadReasons(): Promise<ListingReason[]> {
+    return [];
   }
 
   override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {

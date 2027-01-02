@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { HttpMarketplaceOrderAdapter } from './http-marketplace-order.adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
 import { fillMandatoryHbAttributes } from './hepsiburada-attributes';
+import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingKey, listingNumber, ListingReason, money2, PlatformListing } from './platform-listing';
 
 const HB_ORDERS_URL = 'https://oms-external.hepsiburada.com';
 
@@ -37,8 +38,11 @@ export async function fetchHbPackagedIds(apiBase: string, merchantId: string, he
   }
 }
 
+const HB_LISTING_URL = 'https://listing-external.hepsiburada.com';
+const HB_UPLOAD_PATH: Record<ListingChangeKind, string> = { PRICE: 'price-uploads', STOCK: 'stock-uploads' };
+
 @Injectable()
-export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
+export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter implements ListingAdapter {
   constructor(@Optional() @Inject('HEPSIBURADA_RUNTIME_CREDENTIALS') runtimeCredentials?: Record<string, string>) {
     super({
       platform: 'HEPSIBURADA',
@@ -611,46 +615,184 @@ export class HepsiburadaAdapter extends HttpMarketplaceOrderAdapter {
     return out;
   }
 
-  // Tek ürün için fiyat + stok güncelleme
-  override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
+  // ── Listing API (canlı ilanlar, fiyat, stok) ──────────────────────
+  // Mağaza başına kısa süreli ilan listesi: toplu fiyat işlemlerinde her ürün için ayrı liste çekilmesin
+  private static readonly listingCache = new ListingCache();
+
+  private async listingRequest(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<unknown> {
     const merchantId = this.env('MERCHANT_ID');
     const username = this.env('USERNAME') || this.env('API_KEY') || merchantId;
     const password = this.env('PASSWORD') || this.env('API_SECRET');
-    if (!merchantId || !username || !password) return this.missing(['HEPSIBURADA_MERCHANT_ID', 'HEPSIBURADA_SECRET_KEY']);
+    const secretKey = this.env('SECRET_KEY');
+    if (!merchantId || !(password || secretKey)) throw new Error('Hepsiburada API bilgileri eksik (Merchant ID / şifre).');
+    // Bazı mağazalarda merchantId:secretKey, bazılarında kullanıcı:şifre ile çalışıyor
+    const logins = Array.from(new Set([
+      ...(password ? [`${username}:${password}`, `${merchantId}:${password}`] : []),
+      ...(secretKey ? [`${merchantId}:${secretKey}`] : []),
+    ]));
+    let last = '';
+    for (const login of logins) {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const res = await fetch(`${HB_LISTING_URL}/listings/merchantid/${encodeURIComponent(merchantId)}${path}`, {
+          method: init.method,
+          headers: {
+            Accept: 'application/json',
+            ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            Authorization: `Basic ${Buffer.from(login).toString('base64')}`,
+            'User-Agent': this.env('USER_AGENT') || 'ErhanFlowersERP-HB',
+          },
+          body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+          signal: AbortSignal.timeout(30000),
+        });
+        if (res.ok) return res.json().catch(() => null);
+        last = `HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`;
+        if (res.status === 429 && attempt < 3) { await new Promise((r) => setTimeout(r, 2000 * (attempt + 1))); continue; }
+        if (res.status === 401 || res.status === 403) break; // sıradaki giriş bilgisini dene
+        throw new Error(`Hepsiburada ${last}`);
+      }
+    }
+    throw new Error(`Hepsiburada ${last}`);
+  }
+
+  /** Mağazanın tüm ilanları. Liste eksik gelirse hata verir ("listede yok" kararı yanlış verilmesin). */
+  async fetchListings(maxAgeMs = 0): Promise<PlatformListing[]> {
+    return HepsiburadaAdapter.listingCache.get(this.env('MERCHANT_ID'), maxAgeMs, () => this.loadListings());
+  }
+
+  private async loadListings(): Promise<PlatformListing[]> {
+    const bySku = new Map<string, PlatformListing>();
+    let offset = 0;
+    let total: number | null = null;
+    for (let page = 0; page < 500; page += 1) {
+      const body = (await this.listingRequest(`?offset=${offset}&limit=100`, { method: 'GET' })) as Record<string, any> | null;
+      const rows = (body?.listings ?? body?.items) as Array<Record<string, any>> | undefined;
+      if (!Array.isArray(rows)) throw new Error('Hepsiburada ilan listesi beklenen biçimde gelmedi.');
+      const count = Number(body?.totalCount);
+      if (Number.isFinite(count) && body?.totalCount != null) total = count;
+      const before = bySku.size;
+      for (const r of rows) {
+        const hepsiburadaSku = String(r.hepsiburadaSku ?? '').trim();
+        const merchantSku = String(r.merchantSku ?? '').trim();
+        if (!hepsiburadaSku && !merchantSku) continue;
+        bySku.set(`${listingKey(hepsiburadaSku)}|${listingKey(merchantSku)}`, {
+          listingId: hepsiburadaSku,
+          stockCode: merchantSku,
+          barcode: '',
+          price: listingNumber(r.price),
+          listPrice: 0,
+          stock: listingNumber(r.availableStock),
+          stockLocked: r.isFulfilledByHB === true,
+        });
+      }
+      offset += rows.length;
+      if (!rows.length || bySku.size === before || (total !== null && offset >= total)) break;
+    }
+    if (total !== null && bySku.size < total) throw new Error(`Hepsiburada ilan listesi eksik geldi (${bySku.size} / ${total}). Biraz sonra tekrar deneyin.`);
+    return Array.from(bySku.values());
+  }
+
+  /** HB katalog kayıtları (onay bekleyenler dahil): merchantSku → barkod eşlemesi için. Alınamazsa null. */
+  async fetchCatalogCodes(): Promise<Array<{ merchantSku: string; barcode: string }> | null> {
+    const merchantId = this.env('MERCHANT_ID');
+    const username = this.env('USERNAME') || this.env('API_KEY') || merchantId;
+    const password = this.env('PASSWORD') || this.env('API_SECRET');
+    const secretKey = this.env('SECRET_KEY');
+    const base = (this.env('PRODUCT_API_URL') || 'https://mpop.hepsiburada.com').replace(/\/+$/, '');
+    const logins = Array.from(new Set([...(secretKey ? [`${merchantId}:${secretKey}`] : []), `${username}:${password}`, `${merchantId}:${password}`]));
+    for (const login of logins) {
+      const out: Array<{ merchantSku: string; barcode: string }> = [];
+      try {
+        for (let page = 0; page < 30; page += 1) {
+          const res = await fetch(`${base}/product/api/products/all-products-of-merchant/${encodeURIComponent(merchantId)}?page=${page}&size=1000`, {
+            headers: { Accept: 'application/json', Authorization: `Basic ${Buffer.from(login).toString('base64')}`, 'User-Agent': this.env('USER_AGENT') || 'ErhanFlowersERP-HB' },
+            signal: AbortSignal.timeout(20000),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = (await res.json()) as Record<string, any>;
+          const list = [json?.data, json?.content, json?.products, json?.items, json].find(Array.isArray) as Array<Record<string, any>> | undefined;
+          if (!list) throw new Error('liste yok');
+          for (const p of list) {
+            const attrs = p.attributes && typeof p.attributes === 'object' && !Array.isArray(p.attributes) ? p.attributes : {};
+            const merchantSku = String(p.merchantSku ?? p.merchantSKU ?? attrs.merchantSku ?? '').trim();
+            const barcode = String(p.barcode ?? attrs.Barcode ?? '').trim();
+            if (merchantSku || barcode) out.push({ merchantSku, barcode });
+          }
+          const totalPages = Number(json?.totalPages ?? 0);
+          if (json?.last === true || (totalPages > 0 ? page + 1 >= totalPages : list.length < 1000)) break;
+        }
+        return out;
+      } catch (error) {
+        HepsiburadaAdapter.hbLog.warn(`HB katalog kod listesi alınamadı: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return null;
+  }
+
+  /** Toplu fiyat / stok yükler, takip numarasını döndürür (HB asenkron işler: kabul ≠ uygulandı). */
+  async uploadChanges(kind: ListingChangeKind, items: ListingChange[]): Promise<string | null> {
+    const body = items.map((l) => ({
+      ...(l.listingId ? { hepsiburadaSku: l.listingId } : {}),
+      ...(l.stockCode ? { merchantSku: l.stockCode } : {}),
+      ...(kind === 'PRICE' ? { price: money2(l.price) } : { availableStock: Math.max(0, Math.trunc(l.stock)) }),
+    }));
+    const res = (await this.listingRequest(`/${HB_UPLOAD_PATH[kind]}`, { method: 'POST', body })) as Record<string, any> | null;
+    const id = res?.id ?? res?.uploadId ?? res?.data?.id;
+    return id ? String(id) : null;
+  }
+
+  /** Yükleme sonucundaki satır hataları (fiyat alt/üst sınırı, kilitli ilan vb.). */
+  async uploadReasons(kind: ListingChangeKind, uploadId: string): Promise<ListingReason[]> {
+    const raw = (await this.listingRequest(`/${HB_UPLOAD_PATH[kind]}/id/${encodeURIComponent(uploadId)}`, { method: 'GET' })) as Record<string, any> | null;
+    const data = (raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? { ...raw, ...raw.data } : raw ?? {}) as Record<string, any>;
+    const rows = [...(Array.isArray(data.errors) ? data.errors : []), ...(Array.isArray(data.priceValidations) ? data.priceValidations : [])] as Array<Record<string, any>>;
+    return rows.map((r) => ({
+      codes: [r?.hepsiburadaSku, r?.merchantSku].map((c) => String(c ?? '')).filter(Boolean),
+      message: String(r?.description ?? r?.message ?? (r?.errors ? JSON.stringify(r.errors) : JSON.stringify(r))).slice(0, 300),
+    }));
+  }
+
+  // Tek ürün için fiyat + stok güncelleme. İlan önce mağazanın gerçek ilan listesinde bulunur:
+  // HB'de ilan kodu (hepsiburadaSku = HBCV…) barkod DEĞİLDİR; eskiden barkod gönderiliyordu, HB isteği kabul edip
+  // ürünü bulamadığı için fiyat hiç değişmiyor, ERP ise "güncellendi" diyordu.
+  override async pushPrice(payload: unknown): Promise<AdapterConnectionResult> {
+    const merchantId = this.env('MERCHANT_ID');
+    if (!merchantId || !(this.env('PASSWORD') || this.env('API_SECRET') || this.env('SECRET_KEY'))) return this.missing(['HEPSIBURADA_MERCHANT_ID', 'HEPSIBURADA_SECRET_KEY']);
 
     const p = payload as Record<string, unknown>;
-    const hepsiburadaSku = String(p.hepsiburadaSku ?? p.barcode ?? p.modelCode ?? p.sku ?? '');
-    if (!hepsiburadaSku) return { ok: false, status: 'FAILED', message: 'hepsiburadaSku, barcode veya modelCode zorunludur.' };
+    const codes = Array.from(new Set(
+      [...(Array.isArray(p.listingCodes) ? p.listingCodes : [p.modelCode, p.barcode, p.sku]), p.hepsiburadaSku].map(listingKey).filter(Boolean),
+    ));
+    if (!codes.length) return { ok: false, status: 'FAILED', message: 'hepsiburadaSku, barcode veya modelCode zorunludur.' };
 
-    const auth = Buffer.from(`${username}:${password}`).toString('base64');
-    const userAgent = this.env('USER_AGENT') || 'ErhanFlowersERP-HB';
-    const headers = { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Basic ${auth}`, 'User-Agent': userAgent };
-    const listingBase = 'https://listing-external.hepsiburada.com';
+    try {
+      const find = (list: PlatformListing[]) => {
+        for (const code of codes) {
+          const hit = list.find((l) => listingKey(l.stockCode) === code || listingKey(l.listingId) === code);
+          if (hit) return hit;
+        }
+        return undefined;
+      };
+      // Bulunamazsa liste en fazla 2 dakikada bir yenilenir (yeni açılan ilan)
+      const listing = find(await this.fetchListings(10 * 60_000)) ?? find(await this.fetchListings(2 * 60_000));
+      if (!listing) return { ok: false, status: 'FAILED', message: `Hepsiburada'da bu ürünün ilanı bulunamadı (${codes.slice(0, 3).join(', ')}).` };
 
-    const results: string[] = [];
-
-    // Stok güncelleme
-    if (p.stockQuantity !== undefined) {
-      const stockRes = await fetch(`${listingBase}/listings/merchantid/${merchantId}/inventory-uploads`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify([{ hepsiburadaSku, availableStock: Math.max(0, Number(p.stockQuantity)) }]),
-      });
-      results.push(`Stok: HTTP ${stockRes.status}`);
+      const results: string[] = [];
+      if (p.stockQuantity !== undefined && p.stockQuantity !== null && !listing.stockLocked) {
+        const stock = Math.max(0, Math.trunc(Number(p.stockQuantity) || 0));
+        await this.uploadChanges('STOCK', [{ ...listing, stock }]);
+        listing.stock = stock;
+        results.push(`Stok: ${stock}`);
+      }
+      const price = Number(p.salePrice);
+      if (p.salePrice !== undefined && price > 0) {
+        await this.uploadChanges('PRICE', [{ ...listing, price }]);
+        listing.price = price;
+        results.push(`Fiyat: ${price} TL`);
+      }
+      return { ok: true, status: 'CONNECTED', message: `Hepsiburada'ya gönderildi (${listing.stockCode}). ${results.join(', ')}` };
+    } catch (error) {
+      return { ok: false, status: 'FAILED', message: error instanceof Error ? error.message : String(error) };
     }
-
-    // Fiyat güncelleme
-    if (p.salePrice !== undefined) {
-      const price = Number(p.salePrice).toFixed(2);
-      const priceRes = await fetch(`${listingBase}/listings/merchantid/${merchantId}/price-uploads`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify([{ hepsiburadaSku, price }]),
-      });
-      results.push(`Fiyat: HTTP ${priceRes.status}`);
-    }
-
-    return { ok: true, status: 'CONNECTED', message: `Hepsiburada güncellendi. ${results.join(', ')}` };
   }
 
   private extractHeight(...values: unknown[]): string {

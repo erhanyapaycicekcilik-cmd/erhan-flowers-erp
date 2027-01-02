@@ -298,7 +298,7 @@ export class BulkPriceService {
   private async connectedPlatforms(): Promise<string[]> {
     const rows = await this.prisma.$queryRaw<Array<{ platform: string }>>`
       SELECT platform FROM integration_connections
-      WHERE status = 'CONNECTED' AND platform IN ('TRENDYOL', 'N11', 'HEPSIBURADA', 'TRENDRUM', 'PAZARAMA', 'AMAZON', 'KOCTAS')
+      WHERE status = 'CONNECTED' AND platform IN ('TRENDYOL', 'N11', 'HEPSIBURADA', 'TRENDRUM', 'PAZARAMA', 'IDEFIX', 'AMAZON', 'KOCTAS')
     `.catch(() => [] as Array<{ platform: string }>);
     return rows.map((r) => r.platform);
   }

@@ -69,6 +69,8 @@ export type EInvoiceDraft = {
   } | null;
   lines: EInvoiceDraftLine[];
   totalInclVat: number;
+  /** Faturanın açıklama bölümüne eklenecek satırlar (indirim, pazaryeri zorunlu açıklaması) */
+  notes?: string[];
   /** Dükkan satışı kanalı: STORE, PHONE, WHATSAPP, INSTAGRAM vb. */
   retailChannel?: string | null;
 };
@@ -77,6 +79,8 @@ export type EInvoiceIssueResult = {
   invoiceNumber: string;
   providerRef?: string | null;
   pdfUrl?: string | null;
+  /** Sağlayıcının gerçekte kestiği tür (alıcı mükellef çıkarsa e-Arşiv taslağı e-Fatura olarak gider) */
+  invoiceType?: 'E_ARSIV' | 'E_FATURA';
 };
 
 export interface EInvoiceProvider {

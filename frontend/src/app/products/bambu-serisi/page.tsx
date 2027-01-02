@@ -7,6 +7,8 @@ import { AdminShell } from '@/components/AdminShell';
 import { api, apiFileUrl } from '@/lib/api';
 import { bambooCoverBlob, drawBambooPackCover } from '@/lib/bamboo-pack-cover';
 
+type SendStatusPlatform = { platform: string; ok: boolean; state: string; message?: string };
+type SendStatusRow = { variantId: number; key: string; modelCode: string | null; pack: number; size: number; platforms: SendStatusPlatform[] };
 type Listing = {
   variantId: number;
   barcode: string;
@@ -72,6 +74,13 @@ type Row = {
   priceUpdates: Array<{ variantId: number; modelCode: string | null; status: string; current: number; next: number; changePercent: number | null }>;
   currentPrice: number;
   changePercent: number | null;
+};
+
+/** 17.12.2026 piyasa araştırması: Trendyol fiyatı (site = %25 altı, Instagram = site −%20, kargo bizden). Sadece Erhan. */
+const CAMPAIGN_PRICES_2026_12: Record<string, number> = {
+  '10-50': 589, '10-60': 734, '10-70': 794, '10-80': 859, '10-90': 934, '10-100': 994, '10-110': 1059, '10-120': 1124,
+  '10-130': 1229, '10-140': 1379, '10-150': 1529, '10-160': 1569, '10-170': 1609, '10-180': 1649, '10-190': 1699, '10-200': 1749,
+  '5-100': 599, '5-200': 1049,
 };
 
 type Pack = { count: number; boxWidthCm: number; boxHeightCm: number; packLabor: number; packOverhead: number; packExpense: number };
@@ -229,12 +238,17 @@ async function apiRetry<T>(path: string, init: Parameters<typeof api>[1], onWait
 }
 
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
-function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; manualKeys: string[]; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+  const [onlyManual, setOnlyManual] = useState(true);
+  const manualCount = manualKeys.length;
+  const limitToList = onlyManual && manualCount > 0;
   const platforms = SEND_PLATFORMS[store];
   const [opened, setOpened] = useState<OpenedItem[]>([]);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
+  const [sendStatus, setSendStatus] = useState<SendStatusRow[] | null>(null);
+  const [skipPlats, setSkipPlats] = useState<string[]>([]);
   const [bulk, setBulk] = useState<BulkStatus | null>(null);
   const [info, setInfo] = useState<ImagesInfo | null>(null);
   const [pick, setPick] = useState<number[]>([]);
@@ -260,11 +274,12 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   useEffect(() => { void loadOpened(); void loadInfo(); }, []);
 
   async function openMissing() {
-    if (!window.confirm(`${STORE_NAME[store]}: ${missing} eksik ilan açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
+    const what = limitToList ? `Fiyat listesindeki ${manualCount} satırdan eksik olanlar` : `${missing} eksik ilan`;
+    if (!window.confirm(`${STORE_NAME[store]}: ${what} açılacak (sadece ERP'de, pazaryerine henüz gitmez). Devam edilsin mi?`)) return;
     setBusy('open'); setErrors([]); setNote('Fiyat ayarları kaydediliyor ve ilanlar açılıyor…');
     try {
       await saveSettings();
-      const r = await api<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { method: 'POST', json: { days, store } });
+      const r = await api<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { method: 'POST', json: { days, store, ...(limitToList ? { keys: manualKeys } : {}) } });
       setErrors(r.errors);
       setNote(`${r.created.length} ilan açıldı${r.errors.length ? `, ${r.errors.length} hata` : ''}. Sıradaki adım: Ölçülü kapakları yap.`);
       await loadOpened();
@@ -370,30 +385,44 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
     } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
   }
 
-  async function sendAll() {
-    const ids = Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
+  async function checkSendStatus() {
+    setBusy('status'); setNote('Pazaryeri sonuçları sorgulanıyor (Trendyol onayı dahil)…');
+    try {
+      const r = await api<{ rows: SendStatusRow[] }>('/product-center/bamboo-series/send-status', { method: 'POST', json: { store } });
+      setSendStatus(r.rows);
+      setNote('');
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(''); }
+  }
+
+  // only: sadece bu ilanlar; perItem: ilan başına sadece bu platformlar (tekrar gönderimde gidenlere tekrar gitmesin)
+  async function sendAll(only?: number[], perItem?: Record<number, string[]>) {
+    const ids = only ?? Array.from(new Set([...opened.map((o) => o.variantId), ...appliedIds]));
     if (!ids.length) return;
-    const noCover = opened.filter((o) => !o.hasCover).length;
+    const noCover = opened.filter((o) => ids.includes(o.variantId) && !o.hasCover).length;
     if (noCover && !window.confirm(`${noCover} ilanın ölçülü kapağı yok. Yine de gönderilsin mi?`)) return;
-    if (!noCover && !window.confirm(`${ids.length} ilan${appliedIds.length ? ` (görseli değişen var olan ilanlar dahil)` : ''} ${STORE_NAME[store]} hesaplarına (${platforms.join(', ')}) gönderilecek. Devam edilsin mi?`)) return;
+    const platSummary = perItem ? 'sadece gitmediği platformlar' : platforms.join(', ');
+    if (!noCover && !window.confirm(`${ids.length} ilan ${STORE_NAME[store]} hesaplarına (${platSummary}) gönderilecek. Devam edilsin mi?`)) return;
     setBusy('send'); setErrors([]);
     const all: SendResult[] = [];
-    const STEP = 2;
-    for (let i = 0; i < ids.length; i += STEP) {
-      const part = ids.slice(i, i + STEP);
-      setNote(`Gönderiliyor… ${Math.min(i + STEP, ids.length)} / ${ids.length}`);
+    // Tek tek gönderilir: 2'şerli istek 4 platformla Cloudflare'in 100 sn sınırını aşıp yarıda kalabiliyordu
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      const plats = perItem?.[id] ?? platforms;
+      if (!plats.length) continue;
+      setNote(`Gönderiliyor… ${i + 1} / ${ids.length}`);
       let results: SendResult[] | null = null;
       for (let attempt = 0; attempt < 2 && !results; attempt += 1) {
-        try { results = (await apiRetry<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: part, platforms } }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`))).results; }
-        catch (e) { if (attempt === 1) results = part.flatMap((id) => platforms.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` }))); }
+        try { results = (await apiRetry<{ results: SendResult[] }>('/publishing/send', { method: 'POST', json: { variantIds: [id], platforms: plats } }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`))).results; }
+        catch (e) { if (attempt === 1) results = plats.map((platform) => ({ id, platform, ok: false, errorMessage: `Bağlantı hatası: ${(e as Error).message}` })); }
       }
       all.push(...results!);
     }
     const bad = all.filter((r) => !r.ok);
     const code = new Map<number, string>([...(info?.existing ?? []).map((x) => [x.variantId, x.modelCode ?? `${x.pack}-${x.size}`] as [number, string]), ...opened.map((o) => [o.variantId, o.modelCode ?? o.key] as [number, string])]);
     setErrors(bad.map((r) => `${code.get(r.id) ?? r.id} · ${r.platform}: ${r.errorMessage ?? 'hata'}`));
-    setNote(`Gönderim bitti: ${all.length - bad.length} başarılı, ${bad.length} hatalı. Trendyol/HB onayı birkaç dakika sürebilir.`);
     setBusy('');
+    if (sendStatus) await checkSendStatus();
+    setNote(`Gönderim bitti: ${all.length - bad.length} başarılı, ${bad.length} hatalı. Trendyol/HB onayı birkaç dakika sürebilir; sonucu "Gönderim sonucunu kontrol et" ile görün.`);
   }
 
   async function makeCollage(fromUploads = false) {
@@ -449,11 +478,12 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
   }
 
   async function applyPrices() {
-    if (!window.confirm(`${priceUpdates} var olan ilanın fiyatı tablodaki "yeni fiyat"a çekilecek ve pazaryerlerine gönderilecek. Toplu Zam ekranından geri alınabilir. Devam edilsin mi?`)) return;
+    const scope = onlyManual && manualCount > 0 ? `Sadece elle fiyat yazılan ${manualCount} satırın ilanları` : `${priceUpdates} var olan ilanın tamamı`;
+    if (!window.confirm(`${scope} tablodaki "yeni fiyat"a çekilecek ve pazaryerlerine gönderilecek. Toplu Zam ekranından geri alınabilir. Devam edilsin mi?`)) return;
     setBusy('price'); setErrors([]); setNote('Fiyatlar güncelleniyor…');
     try {
       await saveSettings();
-      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store } });
+      await api('/product-center/bamboo-series/apply-prices', { method: 'POST', json: { days, store, onlyManual: limitToList } });
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         const st = await api<BulkStatus>('/products/bulk-price/status');
@@ -486,7 +516,10 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         <div className={step}>
           <div className="font-semibold">A) Eksik ilanları aç</div>
           <div className="my-1 text-xs text-slate-500">{missing} eksik boy × paket. Sadece ERP&apos;de açılır.</div>
-          <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || missing === 0} onClick={() => void openMissing()}>{busy === 'open' ? 'Açılıyor…' : `${missing} ilanı aç`}</button>
+          {manualCount > 0 && (
+            <label className="mb-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> Sadece fiyat listesindeki ({manualCount} satır) eksikler</label>
+          )}
+          <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || missing === 0} onClick={() => void openMissing()}>{busy === 'open' ? 'Açılıyor…' : limitToList ? 'Listedeki eksikleri aç' : `${missing} ilanı aç`}</button>
         </div>
         <div className={step}>
           <div className="font-semibold">B) Ölçülü kapakları yap</div>
@@ -497,10 +530,14 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
           <div className="font-semibold">D) Pazaryerlerine gönder</div>
           <div className="my-1 text-xs text-slate-500">Açılan {opened.length} ilan{appliedIds.length ? ' + görseli değişenler' : ''} → {platforms.join(', ')}.</div>
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void sendAll()}>{busy === 'send' ? 'Gönderiliyor…' : `${new Set([...opened.map((o) => o.variantId), ...appliedIds]).size} ilanı gönder`}</button>
+          <button type="button" className="btn mt-1 w-full !py-1 text-sm" disabled={!!busy || opened.length === 0} onClick={() => void checkSendStatus()}>{busy === 'status' ? 'Sorgulanıyor…' : 'Gönderim sonucunu kontrol et'}</button>
         </div>
         <div className={step}>
           <div className="font-semibold">E) Var olanların fiyatını düzelt</div>
           <div className="my-1 text-xs text-slate-500">{priceUpdates} aktif ilan yeni fiyata çekilir ve gönderilir (geri alınabilir).</div>
+          {manualCount > 0 && (
+            <label className="mb-1 flex items-center gap-1 text-xs"><input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> Sadece elle fiyat yazılan {manualCount} satır (A ve E adımları; diğer boy/paketlere dokunma)</label>
+          )}
           <button type="button" className="btn btn-primary w-full !py-1 text-sm" disabled={!!busy || priceUpdates === 0} onClick={() => void applyPrices()}>{busy === 'price' ? (bulk ? `${bulk.done} / ${bulk.total}` : 'Başlıyor…') : `${priceUpdates} fiyatı güncelle`}</button>
         </div>
       </div>
@@ -626,6 +663,53 @@ function ApplyPanel({ store, missing, priceUpdates, days, saveSettings, reload }
         )}
       </div>
       {note && <div className="mt-3 rounded-md bg-white p-2 font-medium">{note}</div>}
+      {sendStatus && (() => {
+        const failed = (st?: SendStatusPlatform) => !st || st.state === 'FAILED' || st.state === 'REJECTED';
+        const usePlats = platforms.filter((p) => !skipPlats.includes(p));
+        const perItem: Record<number, string[]> = {};
+        for (const r of sendStatus) {
+          const miss = usePlats.filter((p) => failed(r.platforms.find((x) => x.platform === p)));
+          if (miss.length) perItem[r.variantId] = miss;
+        }
+        const retry = Object.keys(perItem).map(Number);
+        const label: Record<string, string> = { DONE: 'tamam', PENDING: 'Trendyol işliyor', SENT: 'gönderildi', REJECTED: 'reddedildi', FAILED: 'hata' };
+        return (
+          <div className="mt-3 rounded-md border border-line p-2">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              <b>Gönderim sonucu</b>
+              <span className="text-xs text-slate-500">&quot;tamam&quot; = Trendyol kabul etti (onay/yayın birkaç saat sürebilir). Kırmızılar gitmedi; nedeni yanında.</span>
+              <button type="button" className="btn btn-primary !py-1 text-sm" disabled={!!busy || retry.length === 0} onClick={() => void sendAll(retry, perItem)}>Sadece gitmeyenleri tekrar gönder ({retry.length})</button>
+              <span className="text-xs">Dahil:</span>
+              {platforms.map((p) => (
+                <label key={p} className="flex items-center gap-1 text-xs">
+                  <input type="checkbox" checked={!skipPlats.includes(p)} onChange={(e) => setSkipPlats((x) => (e.target.checked ? x.filter((y) => y !== p) : [...x, p]))} />{p}
+                </label>
+              ))}
+            </div>
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full text-xs">
+                <thead><tr className="text-left text-slate-500"><th className="pr-2">İlan</th>{platforms.map((p) => <th key={p} className="pr-2">{p}</th>)}</tr></thead>
+                <tbody>
+                  {sendStatus.map((r) => (
+                    <tr key={r.variantId} className="border-t border-line align-top">
+                      <td className="pr-2 font-semibold">{r.modelCode ?? r.key}</td>
+                      {platforms.map((p) => {
+                        const st = r.platforms.find((x) => x.platform === p);
+                        return (
+                          <td key={p} className={`pr-2 ${!st ? 'text-slate-400' : failed(st) ? 'text-red-700' : st.state === 'PENDING' ? 'text-amber-700' : 'text-emerald-700'}`}>
+                            {!st ? 'gönderilmedi' : label[st.state] ?? st.state}
+                            {st && failed(st) && st.message ? <div className="max-w-xs text-[11px]">{st.message}</div> : null}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
       {errors.length > 0 && <ul className="mt-2 max-h-40 overflow-auto rounded-md bg-red-50 p-2 text-xs text-red-700">{errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}
       {opened.length > 0 && (
         <details className="mt-3" open>
@@ -936,7 +1020,14 @@ export default function BambooSeriesPage() {
 
       {message && <div className="mt-3 rounded-md border border-line bg-slate-50 p-3 text-sm">{message}</div>}
 
-      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
+      {store === 'ERHAN' && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+          <span><b>Aralık 2026 kampanya fiyatları</b> (piyasa araştırması, 50–200 cm 10&apos;lu + 5&apos;li 100/200): Trendyol fiyatı → site %25 altı → Instagram site −%20.</span>
+          <button type="button" className="btn !py-1 text-sm" onClick={() => { setPrices((m) => ({ ...m, ...Object.fromEntries(Object.entries(CAMPAIGN_PRICES_2026_12).map(([k, v]) => [k, String(v)])) })); setMessage('Kampanya fiyatları tabloya yazıldı. Kontrol et, sonra E) adımında "Sadece elle fiyat yazılan satırlar" işaretliyken fiyatları güncelle.'); }}>Fiyatları tabloya doldur</button>
+        </div>
+      )}
+
+      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} manualKeys={Object.entries(prices).filter(([, v]) => Number(v) > 0).map(([k]) => k)} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
 
       {s && (
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-5">

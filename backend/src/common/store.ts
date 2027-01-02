@@ -41,9 +41,7 @@ export function withFloraPrefix(code: string): string {
   return text.startsWith(FLORA_MODEL_PREFIX) ? text : `${FLORA_MODEL_PREFIX}${text}`;
 }
 
-// ── erhanflowers.com sitesinde satılan Flora ürünleri ──────────────────────
-// Flora ürünleri normalde sitede yoktur. İSTİSNA: Flora'nın saksısız ağaçları sitede
-// Ağaçlar → "Saksısız Ağaçlar" kategorisinde satılır (fiyat = sitenin normal kuralı).
+// Flora'nın saksısız ağaçlarının kategorisi (eskiden sitede de satılıyordu; artık sitede Flora ürünü yok)
 export const FLORA_SITE_CATEGORY = 'Ağaçlar'; // catalog_category etiket olarak saklanır
 export const FLORA_SITE_SUBCATEGORY = 'Saksısız Ağaçlar';
 
@@ -53,7 +51,6 @@ export function isFloraSiteTreeName(name?: string | null): boolean {
   return /saks[ıi]s[ıi]z/.test(text);
 }
 
-// Sitede görünebilecek ürünler (Prisma where parçası): sadece Erhan ürünleri
-export const SITE_VISIBLE_STORE_WHERE = {
-  storeCode: 'ERHAN',
-};
+// Sitede görünebilecek ürünler (Prisma where parçası): sadece Erhan. Flora kapandı (02.01.2027);
+// liste, arama, ürün sayfası ve sipariş bu kuralı kullanır.
+export const SITE_VISIBLE_STORE_WHERE = { storeCode: 'ERHAN' };

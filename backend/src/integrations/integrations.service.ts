@@ -1,3 +1,4 @@
+import { FLORA_CLOSED_MESSAGE, readFloraClosure } from '../common/flora-closure';
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
@@ -10,6 +11,7 @@ import { HepsiburadaAdapter } from './adapters/hepsiburada.adapter';
 import { ExternalOrder, ExternalOrderSummary, IntegrationAdapter, IntegrationPlatform } from './adapters/integration-adapter.interface';
 import { summarizeSettlements, SettlementSummary } from './settlements';
 import { N11Adapter } from './adapters/n11.adapter';
+import { ListingAdapter, MatchPlatform } from './adapters/platform-listing';
 import { TicimaxAdapter } from './adapters/ticimax.adapter';
 import { TrendyolAdapter } from './adapters/trendyol.adapter';
 import { TrendrumAdapter } from './adapters/trendrum.adapter';
@@ -36,6 +38,9 @@ const platforms: Array<{ platform: IntegrationPlatform; displayName: string; hid
   { platform: 'TEKLIKLE', displayName: 'Teklikle' },
   { platform: 'KOCTAS', displayName: 'Koçtaş' },
 ];
+
+// İlanı bizim model koduyla açılan platformlar: fiyat/stok, canlı ilan listesinde bulunan gerçek ilana gider
+const LISTING_CODE_PLATFORMS = new Set<IntegrationPlatform>(['HEPSIBURADA', 'N11']);
 
 const TICIMAX_PLATFORM: IntegrationPlatform = 'TICIMAX';
 const TICIMAX_DEFAULTS = {
@@ -824,9 +829,57 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     if (await this.isFloraPayload(rawPayload)) return { ok: false, message: FLORA_BLOCK_MESSAGE };
     const { payload, guardMessage } = await this.applyListingRules('ERHAN', platform, rawPayload);
     const adapter = await this.adapter(platform);
-    const result = await adapter.pushPrice(payload);
+    const listing = LISTING_CODE_PLATFORMS.has(platform) ? await this.listingCodes('ERHAN', payload) : null;
+    const result = await adapter.pushPrice(listing ? { ...payload, listingCodes: listing.codes } : payload);
+    if (listing && result.ok) await this.rememberPlatformPrice(platform, listing.variantId, payload.salePrice);
     await this.log(platform, 'PUSH_PRICE', result.ok ? 'SUCCESS' : 'FAILED', result.message, payload.barcode ?? null, null, { salePrice: payload.salePrice, stockQuantity: payload.stockQuantity });
     return guardMessage ? { ...result, priceGuarded: true, message: `${result.message} ${guardMessage}` } : result;
+  }
+
+  // Hepsiburada ilanı model koduyla (merchantSku) açılır; çağıran sadece barkod gönderse de ürünün tüm kodları denenir.
+  // Birden fazla ürünün ortak kullandığı model kodu alınmaz (başka ürünün ilanına fiyat yazılmasın). Ürün ERP'de yoksa null.
+  private async listingCodes(store: StoreCode, payload: PricePushPayload): Promise<{ variantId: number; codes: string[] } | null> {
+    const select = { id: true, barcode: true, proposedModelCode: true, currentModelCode: true, supplierStockCode: true, product: { select: { modelCode: true, trendyolBarcode: true } } };
+    const barcodes = [payload.barcode, payload.trendyolBarcode].map((v) => this.text(v)).filter(Boolean);
+    const modelCode = this.text(payload.modelCode);
+    let variant = barcodes.length ? await this.prisma.trendyolProductVariant.findFirst({ where: { storeCode: store, barcode: { in: barcodes } }, select }) : null;
+    if (!variant && modelCode) {
+      const same = await this.prisma.trendyolProductVariant.findMany({ where: { storeCode: store, currentModelCode: { equals: modelCode, mode: 'insensitive' } }, select, take: 2 });
+      if (same.length > 1) return { variantId: 0, codes: barcodes }; // ortak model kodu: hangi ürün olduğu belirsiz
+      variant = same[0] ?? null;
+    }
+    if (!variant) return null;
+    const models = Array.from(new Set([variant.proposedModelCode, variant.currentModelCode, variant.product?.modelCode, variant.supplierStockCode].map((v) => this.text(v)).filter(Boolean)));
+    const shared = models.length
+      ? await this.prisma.trendyolProductVariant.findMany({
+          where: { storeCode: store, id: { not: variant.id }, OR: models.flatMap((code) => [
+            { proposedModelCode: { equals: code, mode: 'insensitive' as const } },
+            { currentModelCode: { equals: code, mode: 'insensitive' as const } },
+            { supplierStockCode: { equals: code, mode: 'insensitive' as const } },
+            { product: { modelCode: { equals: code, mode: 'insensitive' as const } } },
+          ]) },
+          select: { proposedModelCode: true, currentModelCode: true, supplierStockCode: true, product: { select: { modelCode: true } } },
+        })
+      : [];
+    const taken = new Set(shared.flatMap((v) => [v.proposedModelCode, v.currentModelCode, v.supplierStockCode, v.product?.modelCode]).map((v) => this.text(v).toUpperCase()));
+    const own = models.filter((code) => !taken.has(code.toUpperCase()));
+    return { variantId: variant.id, codes: [...own, variant.barcode, this.text(variant.product?.trendyolBarcode)].filter(Boolean) };
+  }
+
+  // Fiyat koruması Hepsiburada'nın bilinen fiyatına baktığı için başarılı gönderimden sonra güncel tutulur
+  /** Platforma gerçekten giden fiyat; Trendrum'un ayrı fiyat alanı yok. */
+  async rememberPlatformPrice(platform: IntegrationPlatform, variantId: number, price: unknown) {
+    if (!variantId || !(Number(price) > 0)) return;
+    const data = platform === 'HEPSIBURADA' ? { hepsiburadaSalePrice: Number(price) } : platform === 'N11' ? { n11SalePrice: Number(price) } : null;
+    if (data) await this.prisma.trendyolProductVariant.update({ where: { id: variantId }, data }).catch(() => undefined);
+  }
+
+  async floraTrendyol(): Promise<TrendyolAdapter> {
+    return (await this.storeAdapter('TRENDYOL', 'FLORA')) as TrendyolAdapter;
+  }
+
+  async listingAdapter(platform: MatchPlatform, store: StoreCode): Promise<ListingAdapter> {
+    return (store === 'ERHAN' ? await this.adapter(platform) : await this.storeAdapter(platform, store)) as unknown as ListingAdapter;
   }
 
   // ── Pazaryerine giden her fiyat/stok için ortak kurallar ─────────
@@ -870,9 +923,8 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     if (allowPriceDrop === true || !(salePrice > 0)) return { payload };
     const trendyol = Number(variant.trendyolSalePrice ?? 0);
     const current =
-      platform === 'N11' ? Number(variant.n11SalePrice ?? 0) || trendyol
-      : platform === 'HEPSIBURADA' ? Number(variant.hepsiburadaSalePrice ?? 0) || trendyol
-      : trendyol;
+      // Tek fiyat politikası: ölçü Trendyol fiyatı; n11/HB'nin eski fiyatı eşitlemeyi engellemesin
+      trendyol || (platform === 'N11' ? Number(variant.n11SalePrice ?? 0) : platform === 'HEPSIBURADA' ? Number(variant.hepsiburadaSalePrice ?? 0) : 0);
     const check = checkPriceDrop(salePrice, current);
     if (!check.blocked) return { payload };
     const listPrice = Math.max(Number(payload.listPrice ?? 0), Math.ceil(current * 1.1));
@@ -945,6 +997,7 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       return results;
     }
     if (this.isSiteOnlyPayload(payload)) return [];
+    if ((await readFloraClosure(this.prisma)).closed) return platforms.map((platform) => ({ platform, ok: false, skipped: true, message: FLORA_CLOSED_MESSAGE }));
     const results: Array<{ platform: string; ok: boolean; message: string; skipped?: boolean }> = [];
     for (const value of platforms) {
       const platform = this.platform(value);
@@ -957,7 +1010,9 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
       }
       try {
         const guarded = await this.applyListingRules(store, platform, payload);
-        const result = await adapter.pushPrice(guarded.payload);
+        const listing = LISTING_CODE_PLATFORMS.has(platform) ? await this.listingCodes(store, guarded.payload) : null;
+        const result = await adapter.pushPrice(listing ? { ...guarded.payload, listingCodes: listing.codes } : guarded.payload);
+        if (listing && result.ok) await this.rememberPlatformPrice(platform, listing.variantId, guarded.payload.salePrice);
         await this.log(`${platform}_${store}`, 'PUSH_PRICE', result.ok ? 'SUCCESS' : 'FAILED', result.message, guarded.payload.barcode ?? null, null, { salePrice: guarded.payload.salePrice, stockQuantity: guarded.payload.stockQuantity });
         results.push({ platform, ok: result.ok, message: guarded.guardMessage ? `${result.message} ${guarded.guardMessage}` : result.message });
       } catch (error) {

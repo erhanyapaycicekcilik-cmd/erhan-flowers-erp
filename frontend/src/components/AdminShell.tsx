@@ -61,7 +61,9 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
     items: [
       { href: '/products', label: 'Ürün Merkezi', icon: Boxes, roles: ALL },
       { href: '/publishing', label: 'Platform Eşitleme', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/pazaryeri-esitle', label: 'Pazaryerleri = Trendyol', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/toplu-zam', label: 'Toplu Zam / İndirim', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/stok-eritme', label: 'Stok Eritme (Nakit Satış)', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/ortak-stok', label: 'Ortak Stok', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/kombinasyon', label: 'Bambu Paravan / Kombinasyon İlan', icon: Boxes, roles: OWNER_ONLY },

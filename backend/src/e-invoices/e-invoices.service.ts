@@ -25,6 +25,207 @@ export type PendingInvoiceRow = {
   notDelivered?: boolean;
 };
 
+const num = (v: unknown) => {
+  const n = typeof v === 'string' ? Number(v.replace(',', '.')) : Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const formatTl = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Pazaryerinin faturaya yazılmasını istediği zorunlu açıklamalar */
+const PAYMENT_AGENT_NOTES: Record<string, string> = {
+  N11: 'İşbu fatura tutarı n11 Elektronik Ticaret ve Bilişim Hizmetleri A.Ş. hesabına devredilmiştir.',
+};
+
+type DraftLine = { name: string; quantity: number; unitPriceInclVat: number; vatRate: number; totalInclVat: number };
+
+/** Adres + mahalle (pazaryeri adresinde mahalle ayrı alanda gelebilir) */
+function withNeighborhood(addr: Record<string, unknown> | null): string | null {
+  if (!addr) return null;
+  const text = String(addr.fullAddress ?? addr.address ?? '').trim();
+  const hood = String(addr.neighborhood ?? addr.neighbourhood ?? addr.district2 ?? '').trim();
+  if (!text) return hood || null;
+  if (hood && !text.toLocaleLowerCase('tr').includes(hood.toLocaleLowerCase('tr'))) return `${hood} ${text}`;
+  return text;
+}
+
+/** Hata mesajı için ham siparişteki tutar alanları (ad=değer); kimlik/telefon/barkod gibi alanlar hariç */
+function amountFields(obj: Record<string, unknown> | null, prefix: string): string[] {
+  if (!obj) return [];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (/(^id$|Id$|_id$)/.test(k) || /(number|code|phone|barcode|sku|gsm|tckn|taxno|taxnumber|taxoffice|zip|postal|date|status|^count$|quantity)/i.test(k)) continue;
+    let val: unknown = v;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const o = v as Record<string, unknown>;
+      val = o.value ?? o.amount ?? o.price;
+    }
+    if (typeof val === 'number' || (typeof val === 'string' && /^-?\d+([.,]\d+)?$/.test(val.trim()))) out.push(`${prefix}${k}=${val}`);
+  }
+  return out;
+}
+
+const rawLinesOf = (raw: Record<string, unknown> | null): Array<Record<string, unknown>> | null => {
+  if (!raw) return null;
+  for (const k of ['lines', 'orderItems', 'items', 'orderLines']) {
+    const v = raw[k];
+    if (Array.isArray(v) && v.length) return v as Array<Record<string, unknown>>;
+  }
+  return null;
+};
+const has = (o: Record<string, unknown> | null | undefined, k: string) =>
+  !!o && o[k] !== undefined && o[k] !== null && o[k] !== '' && Number.isFinite(num(o[k]));
+
+/**
+ * Pazaryerinin bildirdiği "satıcının keseceği fatura tutarı" (müşterinin ödediği, mağaza indirimi düşülmüş).
+ * Tahmin YOK: platform bu tutarı vermiyorsa null döner ve fatura kesilmez.
+ */
+/** Pazarama tutarları sayı veya {value} nesnesi olabilir */
+const pzAmt = (v: unknown): number | null => {
+  if (v === undefined || v === null || v === '') return null;
+  const x = v && typeof v === 'object' ? ((v as Record<string, unknown>).value ?? (v as Record<string, unknown>).amount) : v;
+  if (x === undefined || x === null || x === '') return null;
+  const n = num(x);
+  return Number.isFinite(n) ? n : null;
+};
+const VALID_VAT = [1, 8, 10, 18, 20];
+
+export function platformInvoiceAmount(
+  platform: string,
+  raw: Record<string, unknown> | null,
+): { amount: number; field: string; vatRate?: number } | null {
+  const p = platform.toUpperCase();
+  const lines = rawLinesOf(raw);
+  if (p === 'PAZARAMA') {
+    // Pazarama faturası = panelin "Sipariş Toplam Tutarı" = Ara Toplam − Pazarama indirimleri (müşterinin ödediği).
+    // Örnek 371786783: ara toplam 136,50 − 2,73 − 9,89 = 123,88 → fatura 123,88. (Kullanıcı kararı 24.12.2026)
+    // Tahmin YOK: tutar ya doğrudan toplam alanından ya da ara toplam − bildirilen indirimden; ikisi varsa tutmalı.
+    if (!raw) return null;
+    const firstAmt = (o: Record<string, unknown>, keys: string[]) => {
+      for (const k of keys) { const a = pzAmt(o[k]); if (a !== null && a > 0) return { k, a }; }
+      return null;
+    };
+    const sub = firstAmt(raw, ['orderAmount', 'subTotal', 'subtotal', 'totalAmount']);
+    if (!sub) return null;
+    // Bildirilen indirim: sipariş düzeyi, yoksa satırların toplamı
+    let discount: number | null = null;
+    let discountField = '';
+    for (const k of ['discountAmount', 'totalDiscountAmount', 'discount', 'totalDiscount', 'campaignDiscountAmount']) {
+      const d = pzAmt(raw[k]);
+      if (d !== null) { discount = Math.abs(d); discountField = k; break; }
+    }
+    if (discount === null && lines?.length) {
+      for (const k of ['discountAmount', 'totalDiscountAmount', 'discount', 'campaignDiscountAmount']) {
+        const ds = lines.map((l) => pzAmt(l[k]));
+        if (ds.every((d) => d !== null)) {
+          discount = (ds as number[]).reduce((x, d) => x + Math.abs(d), 0); discountField = `items[].${k}`; break;
+        }
+      }
+    }
+    // Doğrudan "ödenen toplam" alanı (ara toplamdan küçük ya da eşit olmalı)
+    let paid: { k: string; a: number } | null = null;
+    for (const k of ['totalPrice', 'paidAmount', 'paidPrice', 'netAmount', 'netTotal', 'payableAmount', 'orderTotalAmount', 'grandTotal', 'totalPaidAmount']) {
+      if (k === sub.k) continue;
+      const a = pzAmt(raw[k]);
+      if (a !== null && a > 0 && a <= sub.a + 0.01) { paid = { k, a }; break; }
+    }
+    const fromDiscount = discount !== null ? Math.round((sub.a - discount) * 100) / 100 : null;
+    let amount: number;
+    let field: string;
+    if (paid && fromDiscount !== null) {
+      if (Math.abs(paid.a - fromDiscount) > 0.02) return null; // iki kaynak tutmuyor → doğrulanamadı
+      amount = paid.a; field = `${paid.k} (= ${sub.k} − ${discountField})`;
+    } else if (paid) {
+      amount = paid.a; field = paid.k;
+    } else if (fromDiscount !== null) {
+      amount = fromDiscount; field = `${sub.k} − ${discountField}`;
+    } else {
+      return null; // indirim bilgisi gelmedi → müşterinin ödediği tutar bilinemez, kesilmez
+    }
+    if (!(amount > 0)) return null;
+    // KDV oranı: panel KDV'yi ara toplamdan gösterir → orandan doğrula
+    let tax: number | null = null;
+    for (const k of ['taxAmount', 'vatAmount', 'totalTaxAmount', 'totalVatAmount', 'kdvAmount', 'totalTax', 'totalVat']) {
+      const t = pzAmt(raw[k]);
+      if (t !== null && t > 0) { tax = t; break; }
+    }
+    if (tax === null && lines?.length) {
+      for (const k of ['taxAmount', 'vatAmount', 'kdvAmount']) {
+        const ts = lines.map((l) => pzAmt(l[k]));
+        if (ts.every((t) => t !== null)) { const sum = (ts as number[]).reduce((x, t) => x + t, 0); if (sum > 0) { tax = sum; break; } }
+      }
+    }
+    if (tax !== null) {
+      const tol = 0.05 + (lines?.length ?? 1) * 0.01;
+      const rate = VALID_VAT.find((r) => Math.abs(sub.a * r / (100 + r) - (tax as number)) <= tol || Math.abs(amount * r / (100 + r) - (tax as number)) <= tol);
+      if (rate === undefined) return null;
+      return { amount, field, vatRate: rate };
+    }
+    return { amount, field };
+  }
+  if (p === 'N11') {
+    // n11: satır başına "Mağaza Fatura Tutarı" (sellerInvoiceAmount, satır toplamı)
+    if (lines && lines.every((l) => has(l, 'sellerInvoiceAmount'))) {
+      return { amount: lines.reduce((a, l) => a + num(l.sellerInvoiceAmount), 0), field: 'lines[].sellerInvoiceAmount' };
+    }
+    return null;
+  }
+  if (p === 'IDEFIX') {
+    if (has(raw, 'discountedTotalPrice')) return { amount: num(raw!.discountedTotalPrice), field: 'discountedTotalPrice' };
+    if (lines && lines.every((l) => has(l, 'discountedPrice'))) {
+      return {
+        amount: lines.reduce((a, l) => a + num(l.discountedPrice) * (num(l.totalQuantity ?? l.quantity) || 1), 0),
+        field: 'items[].discountedPrice',
+      };
+    }
+    return null;
+  }
+  if (p === 'TRENDYOL') {
+    // Trendyol paket: totalPrice = satıcı indirimleri düşülmüş paket tutarı
+    if (has(raw, 'totalPrice')) return { amount: num(raw!.totalPrice), field: 'totalPrice' };
+    return null;
+  }
+  if (p === 'HEPSIBURADA') {
+    if (lines && lines.every((l) => has(l, 'totalPrice') && typeof l.totalPrice !== 'object')) {
+      return { amount: lines.reduce((a, l) => a + num(l.totalPrice), 0), field: 'items[].totalPrice' };
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Pazaryeri ilanındaki KDV oranı: önce siparişin kendi satırındaki oran, yoksa ERP'nin o pazaryerine
+ * ilanı açarken gönderdiği oran. Fatura KDV'si pazaryerinin gösterdiği KDV ile aynı olmalı.
+ */
+const PLATFORM_LISTING_VAT: Record<string, number> = {
+  // n11.adapter.ts ürün açma ve fiyat/stok güncellemesinde vatRate: 10 gönderir
+  N11: 10,
+};
+const VAT_FIELDS = ['vatRate', 'vat', 'vatPercentage', 'vatPercent', 'taxRate', 'kdvRate', 'kdv'];
+export function platformLineVat(platform: string, rawLine: Record<string, unknown> | null | undefined): number | null {
+  for (const k of VAT_FIELDS) {
+    if (rawLine && has(rawLine, k)) {
+      const v = num(rawLine[k]);
+      const rate = v > 0 && v < 1 ? Math.round(v * 100) : Math.round(v);
+      if ([0, 1, 8, 10, 18, 20].includes(rate)) return rate;
+    }
+  }
+  return PLATFORM_LISTING_VAT[platform.toUpperCase()] ?? null;
+}
+
+/** Ürün satırlarını platformun bildirdiği fatura tutarına oturtur (indirim oransal dağıtılır, toplam kuruşu kuruşuna aynı) */
+export function fitLinesToTotal(lines: DraftLine[], target: number): DraftLine[] {
+  const sum = lines.reduce((a, l) => a + l.totalInclVat, 0);
+  if (sum <= 0) return lines;
+  const factor = target / sum;
+  let remaining = Math.round(target * 100) / 100;
+  return lines.map((l, i) => {
+    const total = i === lines.length - 1 ? remaining : Math.round(l.totalInclVat * factor * 100) / 100;
+    remaining = Math.round((remaining - total) * 100) / 100;
+    return { ...l, totalInclVat: total, unitPriceInclVat: Math.round((total / (l.quantity || 1)) * 100) / 100 };
+  });
+}
+
 const SETTINGS_KEY = 'einvoice_settings';
 /** Test ortamında kesilen faturalar ayrı etiketlenir; gerçek satışı "faturalandı" yapmaz */
 const providerTag = (s: EInvoiceSettings) => (s.environment === 'PROD' ? 'TRENDYOL_EFATURAM' : 'TRENDYOL_EFATURAM_TEST');
@@ -181,7 +382,8 @@ export class EInvoicesService {
               platform: { in: platforms },
               status: { notIn: ['Cancelled', 'CANCELLED', 'Returned', 'RETURNED', 'New', 'NEW', 'Waiting', 'WAITING', 'Processing', 'PROCESSING'] },
               totalAmount: { gt: 0 },
-              orderDate: { gte: since },
+              // Tarihi gelmeyen siparişler (ör. Pazarama) kayıt tarihine göre
+              OR: [{ orderDate: { gte: since } }, { orderDate: null, createdAt: { gte: since } }],
             },
             select: { id: true, orderNumber: true, platform: true, totalAmount: true, orderDate: true, createdAt: true, customerName: true },
             orderBy: { orderDate: 'desc' },
@@ -260,9 +462,19 @@ export class EInvoicesService {
 
   // ─── Kesilen faturalar ──────────────────────────────────────────────────
 
-  async listInvoices(query: { status?: string; limit?: string }) {
+  async listInvoices(query: { status?: string; limit?: string; group?: string }) {
     const limit = Math.min(Math.max(Number(query.limit) || 100, 1), 500);
     const where: Prisma.EInvoiceWhereInput = query.status ? { status: query.status } : {};
+    // Platform sekmesi: OWN = dükkan/telefon/WhatsApp/Instagram, WEB = web sitesi, diğerleri pazaryeri adı
+    const group = String(query.group ?? '').trim().toUpperCase();
+    if (group === 'OWN') {
+      where.sourceType = 'RETAIL_SALE';
+    } else if (group === 'WEB') {
+      where.sourceType = 'WEB_ORDER';
+    } else if (group) {
+      where.sourceType = 'MARKETPLACE_ORDER';
+      where.channel = group;
+    }
     const [rows, total] = await Promise.all([
       this.prisma.eInvoice.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit }),
       this.prisma.eInvoice.count({ where }),
@@ -344,10 +556,44 @@ export class EInvoicesService {
       const lines = rawLines.length > 0
         ? rawLines
         : [{ name: `${order.platform} Siparişi #${order.orderNumber}`, quantity: 1, unitPriceInclVat: round(Number(order.totalAmount)), vatRate: vat, totalInclVat: Number(order.totalAmount) }];
-      if (Number(order.cargoAmount) > 0) {
-        lines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: Number(order.cargoAmount), vatRate: vat, totalInclVat: Number(order.cargoAmount) });
-      }
       const raw = order.rawPayload as Record<string, unknown> | null;
+      // Fatura tutarı HESAPLANMAZ: pazaryerinin bildirdiği satıcı fatura tutarı kullanılır. Yoksa fatura kesilmez.
+      const reported = platformInvoiceAmount(order.platform, raw);
+      if (!reported || !(reported.amount > 0)) {
+        const amounts = [...amountFields(raw, ''), ...amountFields(rawLinesOf(raw)?.[0] ?? null, 'satır.')].slice(0, 40).join(', ');
+        throw new BadRequestException(
+          `${order.platform} bu sipariş için satıcı fatura tutarı tanımlı değil; tahminle fatura kesilmez. Faturayı pazaryeri panelindeki fatura tutarıyla portaldan kesin. (Gelen tutarlar: ${amounts || 'yok'})`,
+        );
+      }
+      const invoiceTotal = round(reported.amount);
+      const itemsGross = round(lines.reduce((a, l) => a + l.totalInclVat, 0));
+      const cargo = Number(order.cargoAmount) > 0 ? Number(order.cargoAmount) : 0;
+      // Kargo müşteriden alındıysa ve bildirilen tutarın içindeyse ayrı satır; değilse sadece ürünler
+      const cargoInside = cargo > 0 && invoiceTotal >= itemsGross + cargo - 0.01;
+      const goodsTotal = round(invoiceTotal - (cargoInside ? cargo : 0));
+      if (goodsTotal > itemsGross + 1) {
+        throw new BadRequestException(
+          `${order.platform} fatura tutarı (${formatTl(invoiceTotal)} TL) ürünlerin liste fiyatından (${formatTl(itemsGross)} TL) yüksek; tutarsız veri, fatura kesilmedi.`,
+        );
+      }
+      if (goodsTotal < itemsGross * 0.5) {
+        throw new BadRequestException(
+          `${order.platform} fatura tutarı (${formatTl(invoiceTotal)} TL) ürünlerin liste fiyatının (${formatTl(itemsGross)} TL) yarısından az; tutar doğrulanamadı, fatura kesilmedi. Pazaryeri panelindeki mağaza fatura tutarını kontrol edin.`,
+        );
+      }
+      // KDV oranı pazaryeri ilanındaki orandan (N11 ilanları %10); bulunamazsa ayardaki oran
+      const rawOrderLines = rawLinesOf(raw);
+      const vatFitted = lines.map((l, i) => {
+        const rate = reported.vatRate ?? platformLineVat(order.platform, rawOrderLines && rawOrderLines.length === lines.length ? rawOrderLines[i] : rawOrderLines?.[0]);
+        return rate === null ? l : { ...l, vatRate: rate };
+      });
+      const finalLines = fitLinesToTotal(vatFitted, goodsTotal);
+      if (cargoInside) finalLines.push({ name: 'Kargo Bedeli', quantity: 1, unitPriceInclVat: cargo, vatRate: vat, totalInclVat: cargo });
+      const discount = round(itemsGross - goodsTotal);
+      const notes: string[] = [];
+      if (discount > 0.009) notes.push(`${order.platform.toUpperCase() === 'PAZARAMA' ? 'Pazarama indirimi' : 'Mağaza indirimi'} ${formatTl(discount)} TL satır tutarlarından düşülmüştür.`);
+      const agent = PAYMENT_AGENT_NOTES[order.platform.toUpperCase()];
+      if (agent) notes.push(agent);
       const rawAddr = (raw?.deliveryAddress ?? raw?.shippingAddress ?? null) as Record<string, unknown> | null;
       return {
         sourceType: 'MARKETPLACE_ORDER',
@@ -364,7 +610,7 @@ export class EInvoicesService {
           taxOffice: null,
           email: order.customerEmail,
           phone: null,
-          address: ((rawAddr?.fullAddress as string | null) ?? (rawAddr?.address as string | null)) ?? (s.defaultAddress || null),
+          address: withNeighborhood(rawAddr) ?? (s.defaultAddress || null),
           city: ((rawAddr?.city as string | null) ?? s.defaultCity) || null,
           district: ((rawAddr?.district as string | null) ?? s.defaultDistrict) || null,
           postalCode: (rawAddr?.postalCode as string | null) ?? null,
@@ -375,8 +621,9 @@ export class EInvoicesService {
           shippedAt: order.updatedAt,
           paymentAgent: order.platform, // IDEFIX, TRENDYOL, N11 vb. — API zorunlu
         },
-        lines,
-        totalInclVat: Number(order.totalAmount),
+        lines: finalLines,
+        totalInclVat: invoiceTotal,
+        notes,
       };
     }
 
@@ -470,10 +717,53 @@ export class EInvoicesService {
     return { ok: true };
   }
 
-  /** Fatura kaydını sil → sipariş bekleyenler listesine düşer (platform üzerinde iptal edilen faturalar için) */
+  /**
+   * Fatura kaydını sil → sipariş bekleyenler listesine düşer (portalda iptal edilen faturalar için).
+   * MÜKERRER FATURA KORUMASI: canlı (gerçek) kesilmiş faturanın kaydı, e-Faturam portalı faturanın İPTAL
+   * edildiğini (statü 305) ya da hiç oluşmadığını söylemeden silinmez. Aksi halde aynı siparişe ikinci fatura
+   * kesilir ve KDV iki kez ödenir.
+   */
   async cancelInvoice(id: number) {
     const inv = await this.prisma.eInvoice.findUnique({ where: { id } });
     if (!inv) throw new NotFoundException('Fatura kaydı bulunamadı.');
+    const live = inv.provider === 'TRENDYOL_EFATURAM';
+    let portalStatus: string | null = null;
+    if (live && (inv.status === 'ISSUED' || (inv.status === 'CANCELLED' && inv.providerRef))) {
+      if (!inv.providerRef) throw new BadRequestException('Bu faturanın ETTN bilgisi yok; portalda durumu doğrulanamadığı için kayıt silinemez.');
+      const settings = await this.loadSettings();
+      const primary: 'E_ARSIV' | 'E_FATURA' = inv.invoiceType === 'E_FATURA' ? 'E_FATURA' : 'E_ARSIV';
+      const other: 'E_ARSIV' | 'E_FATURA' = primary === 'E_FATURA' ? 'E_ARSIV' : 'E_FATURA';
+      let st: number | 'NOT_FOUND';
+      try {
+        st = await this.provider.documentStatus(settings, inv.providerRef, primary);
+        if (st === 'NOT_FOUND') st = await this.provider.documentStatus(settings, inv.providerRef, other);
+      } catch (e) {
+        throw new BadRequestException(`Fatura e-Faturam'da hâlâ geçerli mi doğrulanamadı, kayıt silinmedi: ${(e as Error).message}`);
+      }
+      const voidStatuses = [305, 29, 405];
+      if (st !== 'NOT_FOUND' && !voidStatuses.includes(st)) {
+        throw new BadRequestException(
+          `${inv.sourceNumber} faturası (${inv.invoiceNumber ?? inv.providerRef}) e-Faturam'da hâlâ GEÇERLİ (statü ${st}). ` +
+          `Önce e-Faturam portalında iptal edin${primary === 'E_FATURA' ? ' (e-Fatura iptal edilemez; iade faturası kesilir, kayıt silinmez)' : ''}. ` +
+          'İptal edilmemiş fatura silinirse aynı siparişe ikinci fatura kesilir ve KDV iki kez ödenir.',
+        );
+      }
+      portalStatus = String(st);
+    }
+    // Silinen kaydın izi kalsın (ETTN, fatura no, portal durumu)
+    try {
+      const key = 'einvoice_deleted_log';
+      const row = await this.prisma.appSetting.findUnique({ where: { key } });
+      let log: unknown[] = [];
+      try { const parsed = row?.value ? JSON.parse(row.value) : []; if (Array.isArray(parsed)) log = parsed; } catch { /* boş */ }
+      log.unshift({
+        at: new Date().toISOString(), id: inv.id, sourceType: inv.sourceType, sourceId: inv.sourceId, sourceNumber: inv.sourceNumber,
+        provider: inv.provider, status: inv.status, invoiceNumber: inv.invoiceNumber, providerRef: inv.providerRef,
+        amount: inv.amount?.toString() ?? null, portalStatus,
+      });
+      const value = JSON.stringify(log.slice(0, 500));
+      await this.prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+    } catch { /* kayıt tutulamasa da silme engellenmez */ }
     await this.prisma.eInvoice.delete({ where: { id } });
     return { deleted: true, sourceType: inv.sourceType, sourceId: inv.sourceId };
   }
@@ -491,12 +781,56 @@ export class EInvoicesService {
   private async issueMany(refs: SourceRef[], settings: EInvoiceSettings) {
     let issued = 0;
     let failed = 0;
+    const errors: Array<SourceRef & { message: string }> = [];
     for (const ref of refs) {
       const ok = await this.issueOne(ref, settings);
       if (ok) issued++;
-      else failed++;
+      else {
+        failed++;
+        // Ekranda gerçek nedeni göstermek için kaydın hata mesajı
+        const rec = await this.prisma.eInvoice.findUnique({
+          where: { sourceType_sourceId: { sourceType: ref.sourceType, sourceId: ref.sourceId } },
+          select: { errorMessage: true, status: true },
+        }).catch(() => null);
+        errors.push({ ...ref, message: rec?.errorMessage || (rec?.status === 'PENDING' ? 'Aynı satış için başka bir kesim sürüyor; birazdan e-Dönüşüm sayfasına bakın.' : 'Bilinmeyen hata') });
+      }
     }
-    return { issued, failed };
+    return { issued, failed, errors };
+  }
+
+  /** Bu siparişe daha önce canlıda verilmiş ETTN'ler (mevcut kayıt + silinen kayıtlar günlüğü) */
+  private async priorLiveUuids(ref: SourceRef, existingRef: string | null) {
+    const out: Array<{ uuid: string; type: 'E_ARSIV' | 'E_FATURA' | null }> = [];
+    if (existingRef) out.push({ uuid: existingRef, type: null });
+    try {
+      const row = await this.prisma.appSetting.findUnique({ where: { key: 'einvoice_deleted_log' } });
+      const log = row?.value ? (JSON.parse(row.value) as Array<Record<string, unknown>>) : [];
+      for (const e of Array.isArray(log) ? log : []) {
+        if (e.sourceType === ref.sourceType && Number(e.sourceId) === ref.sourceId && e.provider === 'TRENDYOL_EFATURAM' && typeof e.providerRef === 'string') {
+          out.push({ uuid: e.providerRef, type: null });
+        }
+      }
+    } catch { /* günlük okunamazsa sadece mevcut kayıt */ }
+    // Aynı ETTN tekrar gönderilecekse de önce portala sorulur (önceki deneme aslında kesilmiş olabilir)
+    const seen = new Set<string>();
+    return out.filter((x) => {
+      if (!x.uuid || seen.has(x.uuid)) return false;
+      seen.add(x.uuid);
+      return true;
+    });
+  }
+
+  /** e-Faturam'da bu ETTN geçerli bir fatura mı (iptal 305 / hatalı 29-405 / yok değil) */
+  private async portalState(settings: EInvoiceSettings, uuid: string, hint: 'E_ARSIV' | 'E_FATURA' | null): Promise<{ valid: boolean; type: 'E_ARSIV' | 'E_FATURA' }> {
+    const order: Array<'E_ARSIV' | 'E_FATURA'> = hint === 'E_FATURA' ? ['E_FATURA', 'E_ARSIV'] : ['E_ARSIV', 'E_FATURA'];
+    for (const t of order) {
+      try {
+        const st = await this.provider.documentStatus(settings, uuid, t);
+        if (st === 'NOT_FOUND') continue;
+        return { valid: ![305, 29, 405].includes(st), type: t };
+      } catch { /* sorgu başarısız: aynı ETTN ile gönderim zaten 409 korumalı */ }
+    }
+    return { valid: false, type: hint ?? 'E_ARSIV' };
   }
 
   private async issueOne(ref: SourceRef, settings: EInvoiceSettings): Promise<boolean> {
@@ -506,6 +840,8 @@ export class EInvoicesService {
     if (existing?.status === 'SKIPPED') return false;
     const sameEnv = existing?.provider === tag;
     if (existing && sameEnv && existing.status === 'ISSUED') return true;
+    // Canlıda kesilmiş fatura her ortamda "kesilmiş" sayılır (ayar TEST'e alınıp geri dönülse de ikinci fatura kesilmez)
+    if (existing && existing.status === 'ISSUED' && existing.provider === 'TRENDYOL_EFATURAM') return true;
     if (existing && sameEnv && existing.status === 'PENDING' && Date.now() - existing.updatedAt.getTime() < STALE_PENDING_MS) return false;
 
     let draft: EInvoiceDraft;
@@ -538,11 +874,51 @@ export class EInvoicesService {
     };
     // ETTN (UUID) kayıt başına bir kez üretilir; tekrar denemelerde aynı ETTN gider, fatura iki kez kesilmez
     const documentUuid = (sameEnv && existing?.status !== 'ISSUED' && existing?.providerRef) || randomUUID();
-    const record = await this.prisma.eInvoice.upsert({
-      where: key,
-      create: { ...base, providerRef: documentUuid, sourceType: ref.sourceType, sourceId: ref.sourceId, attempts: 1 },
-      update: { ...base, providerRef: documentUuid, invoiceNumber: null, pdfUrl: null, issuedAt: null, attempts: sameEnv ? { increment: 1 } : 1 },
-    });
+    // Kaydı ATOMİK sahiplen: aynı anda iki kesim (otomatik cron + elle tık, çift tık) aynı siparişe iki ayrı
+    // ETTN ile fatura göndermesin. Kayıt yoksa oluştur (çakışırsa diğeri kazanır), varsa sadece okuduğumuz
+    // haliyle değişmemişse güncelle.
+    let record: { id: number };
+    if (!existing) {
+      try {
+        record = await this.prisma.eInvoice.create({
+          data: { ...base, providerRef: documentUuid, sourceType: ref.sourceType, sourceId: ref.sourceId, attempts: 1 },
+          select: { id: true },
+        });
+      } catch {
+        this.logger.warn(`${ref.sourceType}#${ref.sourceId} aynı anda başka bir kesim başladı, bu deneme atlandı.`);
+        return false;
+      }
+    } else {
+      const claimed = await this.prisma.eInvoice.updateMany({
+        where: { id: existing.id, status: existing.status, updatedAt: existing.updatedAt },
+        data: { ...base, providerRef: documentUuid, invoiceNumber: null, pdfUrl: null, issuedAt: null, attempts: sameEnv ? { increment: 1 } : 1 },
+      });
+      if (claimed.count !== 1) {
+        this.logger.warn(`${ref.sourceType}#${ref.sourceId} aynı anda başka bir kesim başladı, bu deneme atlandı.`);
+        return false;
+      }
+      record = { id: existing.id };
+    }
+
+    // e-Faturam'dan gelen bilgiyle karar: bu siparişin daha önce gönderilmiş bir faturası portalda GEÇERLİ ise
+    // yeni fatura gönderilmez, o fatura bu siparişin faturası olarak kaydedilir (tekrar kesim = çift KDV olmasın)
+    if (tag === 'TRENDYOL_EFATURAM') {
+      const prior = await this.priorLiveUuids(ref, existing?.providerRef ?? null);
+      for (const p of prior) {
+        const state = await this.portalState(settings, p.uuid, p.type);
+        if (state.valid) {
+          await this.prisma.eInvoice.update({
+            where: { id: record.id },
+            data: {
+              status: 'ISSUED', providerRef: p.uuid, invoiceType: state.type, invoiceNumber: `ETTN ${p.uuid}`,
+              issuedAt: new Date(), errorMessage: 'Bu siparişin faturası e-Faturam\'da zaten var; yeni fatura kesilmedi, mevcut fatura bağlandı.',
+            },
+          });
+          this.logger.warn(`${ref.sourceType}#${ref.sourceId} e-Faturam'da geçerli fatura bulundu (${p.uuid}); tekrar kesilmedi.`);
+          return true;
+        }
+      }
+    }
 
     try {
       const result = await this.provider.issue(settings, draft, documentUuid);
@@ -550,18 +926,20 @@ export class EInvoicesService {
         where: { id: record.id },
         data: {
           status: 'ISSUED',
+          ...(result.invoiceType ? { invoiceType: result.invoiceType } : {}),
           invoiceNumber: result.invoiceNumber,
           providerRef: result.providerRef ?? documentUuid,
           pdfUrl: result.pdfUrl ?? null,
           issuedAt: new Date(),
+          errorMessage: null,
         },
       });
       if (ref.sourceType === 'RETAIL_SALE' && settings.environment === 'PROD') {
         await this.prisma.retailSale.update({
           where: { id: ref.sourceId },
           data: {
-            invoiceStatus: draft.invoiceType === 'E_FATURA' ? 'E_INVOICE' : 'E_ARCHIVE',
-            invoiceNote: `${draft.invoiceType === 'E_FATURA' ? 'e-Fatura' : 'e-Arşiv'} ${result.invoiceNumber}`,
+            invoiceStatus: (result.invoiceType ?? draft.invoiceType) === 'E_FATURA' ? 'E_INVOICE' : 'E_ARCHIVE',
+            invoiceNote: `${(result.invoiceType ?? draft.invoiceType) === 'E_FATURA' ? 'e-Fatura' : 'e-Arşiv'} ${result.invoiceNumber}`,
           },
         });
       }
@@ -569,7 +947,7 @@ export class EInvoicesService {
       if (ref.sourceType === 'MARKETPLACE_ORDER' && result.invoiceNumber && this.n11Adapter) {
         const order = await this.prisma.marketplaceOrder.findUnique({
           where: { id: ref.sourceId },
-          select: { platform: true, externalOrderId: true, totalAmount: true, orderDate: true },
+          select: { platform: true, externalOrderId: true, orderDate: true },
         });
         if (order?.platform === 'N11' && order.externalOrderId) {
           const invoiceDate = (order.orderDate ?? new Date()).toISOString().slice(0, 10);
@@ -577,10 +955,15 @@ export class EInvoicesService {
             packageId: order.externalOrderId,
             invoiceNumber: result.invoiceNumber,
             invoiceDate,
-            totalAmount: Number(order.totalAmount),
+            totalAmount: draft.totalInclVat, // kesilen fatura tutarı (indirim düşülmüş)
           });
           if (!uploadResult.ok) {
             this.logger.warn(`N11 fatura yükleme başarısız (sipariş ${order.externalOrderId}): ${uploadResult.message}`);
+            // Fatura kesildi ama N11'e gitmedi: ekranda görünsün (N11 panelinden elle yüklenmeli)
+            await this.prisma.eInvoice.update({
+              where: { id: record.id },
+              data: { errorMessage: `N11'e otomatik yüklenemedi — N11 panelinden elle yükleyin. ${uploadResult.message}`.slice(0, 1000) },
+            }).catch(() => undefined);
           } else {
             this.logger.log(`N11 fatura yüklendi: sipariş ${order.externalOrderId}, fatura ${result.invoiceNumber}`);
           }
@@ -612,47 +995,74 @@ export class EInvoicesService {
 
   // ─── İade → otomatik fatura iptali (her 30 dk) ─────────────────────────
 
-  /** İade/iptal olan pazaryeri siparişlerinin ISSUED faturalarını otomatik iptal eder */
+  /** İade/iptal olan siparişin (pazaryeri, dükkan/telefon, web) canlı faturası: e-Arşiv → e-Faturam'da iptal; e-Fatura → iade faturası uyarısı */
   @Cron('*/30 * * * *')
   async cancelReturnedInvoices() {
     const settings = await this.loadSettings();
-    if (!settings.active || settings.environment !== 'PROD') return;
-    const platforms = settings.marketplacePlatforms ?? [];
-    if (!platforms.length) return;
-
-    const RETURN_STATUSES = ['Returned', 'RETURNED', 'Return', 'RETURN', 'Cancelled', 'CANCELLED'];
-
-    // ISSUED faturası olan iade/iptal siparişleri bul
-    const issuedInvoices = await this.prisma.eInvoice.findMany({
-      where: { sourceType: 'MARKETPLACE_ORDER', status: 'ISSUED', provider: providerTag(settings) },
-      select: { id: true, sourceId: true, providerRef: true, sourceNumber: true },
+    if (!settings.active || settings.environment !== 'PROD' || !this.provider.ready) return;
+    const issued = await this.prisma.eInvoice.findMany({
+      where: { status: 'ISSUED', provider: 'TRENDYOL_EFATURAM' },
+      select: { id: true, sourceType: true, sourceId: true, providerRef: true, sourceNumber: true, invoiceType: true, errorMessage: true },
     });
-    if (!issuedInvoices.length) return;
-
-    const orderIds = issuedInvoices.map((i) => i.sourceId);
-    const returnedOrders = await this.prisma.marketplaceOrder.findMany({
-      where: { id: { in: orderIds }, platform: { in: platforms }, status: { in: RETURN_STATUSES } },
-      select: { id: true, orderNumber: true, platform: true },
-    });
-    if (!returnedOrders.length) return;
-
-    const returnedIds = new Set(returnedOrders.map((o) => o.id));
-    for (const inv of issuedInvoices) {
-      if (!returnedIds.has(inv.sourceId)) continue;
-      if (!inv.providerRef) {
-        await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { status: 'CANCELLED', errorMessage: 'İade nedeniyle iptal (providerRef yok)' } });
-        continue;
-      }
-      const result = await this.provider.cancel(settings, inv.providerRef);
-      await this.prisma.eInvoice.update({
-        where: { id: inv.id },
-        data: {
-          status: 'CANCELLED',
-          errorMessage: result.ok ? null : `İptal yanıtı: ${result.message}`,
-        },
-      });
-      this.logger.log(`Fatura iptal edildi: ${inv.sourceNumber} (${result.ok ? 'başarılı' : 'portal yanıtı: ' + result.message})`);
+    if (!issued.length) return;
+    const ids = (t: string) => issued.filter((i) => i.sourceType === t).map((i) => i.sourceId);
+    const RETURN_RE = /cancel|iptal|return|iade|refund|undeliver/i;
+    const [mp, retail, web] = await Promise.all([
+      this.prisma.marketplaceOrder.findMany({ where: { id: { in: ids('MARKETPLACE_ORDER') } }, select: { id: true, status: true } }),
+      this.prisma.retailSale.findMany({ where: { id: { in: ids('RETAIL_SALE') }, status: 'CANCELLED' }, select: { id: true } }),
+      this.prisma.webOrder.findMany({ where: { id: { in: ids('WEB_ORDER') }, status: 'CANCELLED' }, select: { id: true } }),
+    ]);
+    const returned = new Set<string>([
+      ...mp.filter((o) => RETURN_RE.test(String(o.status ?? ''))).map((o) => `MARKETPLACE_ORDER:${o.id}`),
+      ...retail.map((o) => `RETAIL_SALE:${o.id}`),
+      ...web.map((o) => `WEB_ORDER:${o.id}`),
+    ]);
+    for (const inv of issued) {
+      if (!returned.has(`${inv.sourceType}:${inv.sourceId}`)) continue;
+      await this.voidIssued(inv, settings, 'otomatik').catch((e) => this.logger.warn(`İade faturası iptali ${inv.sourceNumber}: ${(e as Error).message}`));
     }
+  }
+
+  /** Elle: iade gelen siparişin faturasını e-Faturam'da iptal et (ekrandaki "e-Faturam'da İptal Et") */
+  async voidInvoice(id: number) {
+    const inv = await this.prisma.eInvoice.findUnique({ where: { id } });
+    if (!inv) throw new NotFoundException('Fatura kaydı bulunamadı.');
+    if (inv.status !== 'ISSUED') throw new BadRequestException('Sadece kesilmiş fatura iptal edilebilir.');
+    if (inv.provider !== 'TRENDYOL_EFATURAM') {
+      await this.prisma.eInvoice.update({ where: { id }, data: { status: 'CANCELLED', errorMessage: 'Test faturası iptal edildi (gerçek değil).' } });
+      return { ok: true, message: 'Test faturası iptal edildi.' };
+    }
+    const settings = await this.loadSettings();
+    return this.voidIssued(inv, settings, 'elle');
+  }
+
+  private async voidIssued(
+    inv: { id: number; providerRef: string | null; sourceNumber: string | null; invoiceType: string | null; errorMessage?: string | null },
+    settings: EInvoiceSettings,
+    by: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    if (!inv.providerRef) {
+      const message = 'ETTN yok; faturayı e-Faturam portalından iptal edin.';
+      await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { errorMessage: `İade/iptal: ${message}` } });
+      return { ok: false, message };
+    }
+    const state = await this.portalState(settings, inv.providerRef, inv.invoiceType === 'E_FATURA' ? 'E_FATURA' : null);
+    if (state.type === 'E_FATURA' && state.valid) {
+      const message = 'e-Fatura iptal edilemez: alıcıya İADE FATURASI kesilmeli (alıcı kendi sisteminden iade faturası keser ya da reddeder).';
+      if (inv.errorMessage !== `İade/iptal: ${message}`) {
+        await this.prisma.eInvoice.update({ where: { id: inv.id }, data: { errorMessage: `İade/iptal: ${message}` } });
+      }
+      return { ok: false, message };
+    }
+    const result = state.valid ? await this.provider.cancel(settings, inv.providerRef) : { ok: true, message: 'Fatura portalda zaten geçersiz/iptal.' };
+    await this.prisma.eInvoice.update({
+      where: { id: inv.id },
+      data: result.ok
+        ? { status: 'CANCELLED', errorMessage: `İade/iptal nedeniyle iptal (${by}): ${result.message}` }
+        : { errorMessage: `İade/iptal var ama e-Faturam'da iptal edilemedi — portaldan iptal edin. ${result.message}`.slice(0, 1000) },
+    });
+    this.logger.log(`Fatura iptali ${inv.sourceNumber}: ${result.ok ? 'başarılı' : result.message}`);
+    return result;
   }
 
   // ─── Otomatik kesim (15 dk) ─────────────────────────────────────────────

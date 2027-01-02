@@ -221,23 +221,32 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
 
   /** Alıcı e-Fatura mükellefi mi? (VKN/TCKN ile GİB listesinde etiketi varsa evet) */
   async isEInvoiceTaxpayer(s: EInvoiceSettings, taxId: string): Promise<boolean> {
+    return (await this.eInvoiceAlias(s, taxId)) !== null;
+  }
+
+  /** Mükellefin e-Fatura posta kutusu (PK) etiketi; mükellef değilse null. Birden fazla etiket varsa INBOX olan ilk etiket */
+  async eInvoiceAlias(s: EInvoiceSettings, taxId: string): Promise<string | null> {
     const res = await this.call(s, 'GET', `/api/invoice/taxpayers/${encodeURIComponent(taxId)}`);
-    if (res.status === 404) return false;
+    if (res.status === 404) return null;
     if (res.status < 200 || res.status >= 300) throw new EFaturamError(`Mükellef sorgusu başarısız: ${this.errorText(res)}`, res.status);
     try {
-      const list = JSON.parse(res.body) as Array<{ aliasType?: string; deletedAt?: string | null }>;
-      return Array.isArray(list) && list.some((x) => (x.aliasType ?? 'INVOICE') === 'INVOICE' && !x.deletedAt);
+      const parsed = JSON.parse(res.body) as unknown;
+      const list = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ alias?: string; aliasType?: string; postBoxType?: string; deletedAt?: string | null }>;
+      const active = list.filter((x) => x && (x.aliasType ?? 'INVOICE') === 'INVOICE' && !x.deletedAt);
+      if (!active.length) return null;
+      const inbox = active.find((x) => !x.postBoxType || String(x.postBoxType).toUpperCase() === 'INBOX') ?? active[0];
+      return inbox.alias ?? '';
     } catch {
-      return false;
+      return null;
     }
   }
 
   async issue(s: EInvoiceSettings, draft: EInvoiceDraft, documentUuid: string): Promise<EInvoiceIssueResult> {
     const buyerTaxId = (draft.buyer.vknTckn ?? '').replace(/\D/g, '');
-    const isEInvoiceBuyer =
-      draft.invoiceType === 'E_FATURA' || (buyerTaxId.length >= 10 && buyerTaxId !== ANONYMOUS_TCKN && (await this.isEInvoiceTaxpayer(s, buyerTaxId)));
-    if (isEInvoiceBuyer) {
-      throw new EFaturamError('Alıcı e-Fatura mükellefi: bu satışa e-Arşiv kesilemez. e-Fatura gönderimi henüz ERP\'ye eklenmedi; şimdilik Trendyol e-Faturam portalından kesin.');
+    const alias = buyerTaxId.length >= 10 && buyerTaxId !== ANONYMOUS_TCKN ? await this.eInvoiceAlias(s, buyerTaxId) : null;
+    if (alias !== null) return this.issueEInvoice(s, draft, documentUuid, alias);
+    if (draft.invoiceType === 'E_FATURA') {
+      throw new EFaturamError('Müşteri kartında e-Fatura mükellefi işaretli ama VKN/TCKN GİB e-Fatura listesinde bulunamadı. VKN/TCKN\'yi kontrol edin ya da müşteri kartındaki "e-Fatura mükellefi" işaretini kaldırın (e-Arşiv kesilir).');
     }
 
     const session = await this.login(s);
@@ -265,14 +274,85 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
     return { invoiceNumber: j.invoiceId || `ETTN ${j.invoiceUuid ?? documentUuid}`, providerRef: j.invoiceUuid ?? documentUuid };
   }
 
+  /** Mükellef alıcıya e-Fatura (TEMELFATURA): POST /api/invoice/documents/outgoing-einvoice — gövde e-Arşiv ile aynı */
+  private async issueEInvoice(s: EInvoiceSettings, draft: EInvoiceDraft, documentUuid: string, alias: string): Promise<EInvoiceIssueResult> {
+    const session = await this.login(s);
+    const body = this.buildEArchiveRequest(s, { ...draft, internetSale: null }, documentUuid, session, true);
+    body.invoiceInfo = { invoiceType: 'TEMELFATURA', invoiceTypeCode: 'SATIS', invoiceUuid: documentUuid };
+    if (alias) body.targetAlias = alias;
+    const eSeries = (s.eInvoiceSeries ?? '').trim().toUpperCase();
+    if (/^[A-Z0-9]{3}$/.test(eSeries)) body.prefix = eSeries;
+    if (draft.internetSale) {
+      (body.notes as string[]).push(`İnternet satışı: ${s.webSiteUrl || ''}`.trim());
+    }
+
+    const res = await this.call(s, 'POST', '/api/invoice/documents/outgoing-einvoice', body);
+    if (res.status === 409) {
+      const st = await this.call(s, 'GET', `/api/invoice/documents/outgoing-einvoice/status/${documentUuid}`);
+      if (st.status >= 200 && st.status < 300) {
+        const j = JSON.parse(st.body) as { status?: number };
+        if (j.status !== undefined && ERROR_STATUSES.has(Number(j.status))) {
+          throw new EFaturamError(`e-Fatura e-Faturam'da hatalı durumda (statü ${j.status}).`);
+        }
+        return { invoiceNumber: `ETTN ${documentUuid}`, providerRef: documentUuid, invoiceType: 'E_FATURA' };
+      }
+      throw new EFaturamError(this.errorText(res), res.status);
+    }
+    if (res.status < 200 || res.status >= 300) throw new EFaturamError(`e-Fatura gönderilemedi: ${this.errorText(res)}`, res.status);
+    const j = JSON.parse(res.body) as { invoiceId?: string; invoiceUuid?: string; status?: number };
+    if (j.status !== undefined && ERROR_STATUSES.has(Number(j.status))) {
+      throw new EFaturamError(`e-Fatura oluşturuldu ama hatalı statüde döndü (statü ${j.status}).`);
+    }
+    return { invoiceNumber: j.invoiceId || `ETTN ${j.invoiceUuid ?? documentUuid}`, providerRef: j.invoiceUuid ?? documentUuid, invoiceType: 'E_FATURA' };
+  }
+
+  /**
+   * Portalda faturanın durum kodu (305 = iptal edildi, 29/405 = hatalı, diğerleri geçerli/işleniyor).
+   * 'NOT_FOUND' = bu ETTN ile belge yok. Sorgu başarısızsa hata fırlatır.
+   */
+  async documentStatus(s: EInvoiceSettings, documentUuid: string, invoiceType: 'E_ARSIV' | 'E_FATURA'): Promise<number | 'NOT_FOUND'> {
+    const path = invoiceType === 'E_FATURA'
+      ? `/api/invoice/documents/outgoing-einvoice/status/${encodeURIComponent(documentUuid)}`
+      : `/api/invoice/documents/earchive/status/${encodeURIComponent(documentUuid)}`;
+    const res = await this.call(s, 'GET', path);
+    if (res.status === 404) return 'NOT_FOUND';
+    if (res.status < 200 || res.status >= 300) throw new EFaturamError(`Fatura durumu sorgulanamadı: ${this.errorText(res)}`, res.status);
+    const j = JSON.parse(res.body) as { status?: number | string };
+    const n = Number(j.status);
+    if (!Number.isFinite(n)) throw new EFaturamError('Fatura durumu sorgulanamadı: cevapta durum kodu yok.');
+    return n;
+  }
+
+  /**
+   * e-Arşiv faturasını portalda iptal eder ve sonucu portaldan DOĞRULAR (statü 305 = iptal edildi).
+   * Önce POST /api/invoice/documents/earchive/cancel {invoiceUuid, companyId}, olmazsa eski PUT yolu.
+   */
   async cancel(s: EInvoiceSettings, documentUuid: string): Promise<{ ok: boolean; message: string }> {
+    const errors: string[] = [];
     try {
-      const res = await this.call(s, 'PUT', `/api/invoice/documents/earchive/${encodeURIComponent(documentUuid)}/cancel`, {
-        cancelReason: 'İade nedeniyle iptal',
-      });
-      if (res.status >= 200 && res.status < 300) return { ok: true, message: 'Fatura iptal edildi.' };
-      if (res.status === 404) return { ok: false, message: 'Fatura portalda bulunamadı (zaten iptal veya silinmiş olabilir).' };
-      return { ok: false, message: `İptal başarısız: ${this.errorText(res)}` };
+      const before = await this.documentStatus(s, documentUuid, 'E_ARSIV').catch(() => null);
+      if (before === 305) return { ok: true, message: 'Fatura portalda zaten iptal edilmiş.' };
+      if (before === 'NOT_FOUND') return { ok: false, message: 'Fatura e-Faturam\'da e-Arşiv olarak bulunamadı (e-Fatura ise iptal edilemez, iade faturası kesilir).' };
+      const session = await this.login(s);
+      const attempts: Array<[string, string, unknown]> = [
+        ['POST', '/api/invoice/documents/earchive/cancel', { invoiceUuid: documentUuid, companyId: session.companyId }],
+        ['PUT', `/api/invoice/documents/earchive/${encodeURIComponent(documentUuid)}/cancel`, { cancelReason: 'İade nedeniyle iptal' }],
+      ];
+      let accepted = false;
+      for (const [method, path, body] of attempts) {
+        const res = await this.call(s, method, path, body);
+        if (res.status >= 200 && res.status < 300) { accepted = true; break; }
+        errors.push(`${method} ${path}: ${this.errorText(res)}`);
+      }
+      // Portaldan doğrula (iptal işlemi birkaç saniye sürebilir)
+      for (let i = 0; i < 3; i++) {
+        const st = await this.documentStatus(s, documentUuid, 'E_ARSIV').catch(() => null);
+        if (st === 305) return { ok: true, message: 'Fatura e-Faturam\'da iptal edildi.' };
+        if (!accepted) break;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      if (accepted) return { ok: true, message: 'İptal isteği e-Faturam\'a iletildi; portal durumu henüz "iptal" görünmüyor, birazdan tekrar kontrol edilir.' };
+      return { ok: false, message: `İptal başarısız: ${errors.join(' | ')}`.slice(0, 900) };
     } catch (e) {
       return { ok: false, message: (e as Error).message };
     }
@@ -294,7 +374,7 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
 
   // ─── e-Arşiv istek gövdesi ──────────────────────────────────────────────
 
-  buildEArchiveRequest(s: EInvoiceSettings, d: EInvoiceDraft, documentUuid: string, session: { companyId: number; userId: number }) {
+  buildEArchiveRequest(s: EInvoiceSettings, d: EInvoiceDraft, documentUuid: string, session: { companyId: number; userId: number }, eInvoice = false) {
     const kurus = (tl: number) => Math.round(tl * 100);
     const ymd = (date: Date) => date.toISOString().slice(0, 10);
 
@@ -378,7 +458,8 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
     if (postal.length === 5) recipientInfo.postalCode = postal;
     if (/^\+?[0-9]{7,15}$/.test(phone)) recipientInfo.phone = phone;
     if (/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) recipientInfo.email = email;
-    if (isCompany && b.taxOffice && b.taxOffice.trim().length >= 2) recipientInfo.taxOffice = b.taxOffice.trim();
+    if ((isCompany || eInvoice) && b.taxOffice && b.taxOffice.trim().length >= 2) recipientInfo.taxOffice = b.taxOffice.trim();
+    if (eInvoice && isCompany) delete recipientInfo.surname;
 
     const body: Record<string, unknown> = {
       autoInvoiceId: true,
@@ -386,7 +467,7 @@ export class TrendyolEFaturamProvider implements EInvoiceProvider {
       userId: session.userId,
       source: 'WEB',
       localReferenceId: `${d.sourceType}-${d.sourceId}`.slice(0, 127),
-      notes: [`Sipariş/Satış No: ${d.sourceNumber}`],
+      notes: [`Sipariş/Satış No: ${d.sourceNumber}`, ...(d.notes ?? [])],
       recipientInfo,
       currencyInfo: { currency: d.currency || 'TRY' },
       invoiceInfo: { invoiceType: 'EARSIVFATURA', invoiceTypeCode: 'SATIS', invoiceUuid: documentUuid },

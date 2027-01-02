@@ -422,6 +422,12 @@ export class IntegrationsController {
     return this.orderSync.getIdefixDebugRaw();
   }
 
+  @Post('pazarama/diagnose')
+  @UseGuards(OwnerGuard)
+  diagnosePazarama() {
+    return this.orderSync.diagnosePazarama();
+  }
+
   @Get('debug/pazarama-raw')
   @UseGuards(OwnerGuard)
   async pazaramaRaw() {

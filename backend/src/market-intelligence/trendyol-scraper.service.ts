@@ -160,16 +160,16 @@ export class TrendyolScraperService {
     };
   }
 
+  // Trendyol büyük sayıları kısaltır: "98.5B" / "98,5B" = 98.500 (B = bin, milyar değil), "1,2M" = 1.200.000.
+  // Kısaltmalı değerde nokta ve virgül ondalık ayırıcıdır; kısaltmasızda ("1.234") binlik ayırıcıdır.
   private parseFavoriteCount(value: unknown): number {
     const text = this.text(value);
-    if (!text) return 0;
-    const match = text.match(/^([\d.,]+)\s*(K|B)?$/i);
-    if (!match) return this.number(text.replace(/[^\d]/g, ''));
-    const base = Number(match[1].replace(/\./g, '').replace(',', '.'));
-    if (!Number.isFinite(base)) return 0;
-    if (match[2]?.toUpperCase() === 'K') return Math.round(base * 1000);
-    if (match[2]?.toUpperCase() === 'B') return Math.round(base * 1_000_000_000);
-    return Math.round(base);
+    const short = text.match(/^(\d+(?:[.,]\d+)?)\s*(K|B|M)(?![a-zçğıöşü])/i);
+    if (short) {
+      const multiplier = short[2].toUpperCase() === 'M' ? 1_000_000 : 1_000;
+      return Math.round(Number(short[1].replace(',', '.')) * multiplier);
+    }
+    return this.number(text.replace(/[^\d]/g, ''));
   }
 
   private text(value: unknown) {
