@@ -2,7 +2,7 @@
 
 export const dynamic = 'force-dynamic';
 
-import { useEffect, useRef, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Upload, AlertCircle, Clock, CopyCheck } from 'lucide-react';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.florayapaycicek.com';
@@ -33,8 +33,8 @@ function copyToClipboard(text: string, onCopy: () => void) {
   navigator.clipboard.writeText(text).then(onCopy).catch(() => {});
 }
 
-export default function EftPage({ params }: { params: { token: string } }) {
-  const { token } = params;
+export default function EftPage({ params }: { params: Promise<{ token: string }> }) {
+  const { token } = use(params);
   const [data, setData] = useState<EftRequest | null>(null);
   const [error, setError] = useState('');
   const [file, setFile] = useState<File | null>(null);

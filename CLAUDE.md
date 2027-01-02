@@ -306,6 +306,16 @@ Sonra tarayıcıda: **http://localhost:3200**
 - Deploy sonrası `scripts/smoke-test.sh` (workflow'daki `smoke-test` işi): site ana sayfa/sepet/sipariş, ürün API'si, `POST /public/orders` boş istekte 400 (ve "Ad soyad" değil), Tami testi. Başarısızsa iş kırmızı + GitHub e-postası
 - Site güvenlik başlıkları (`florayapay/next.config.js`) `/api/payment/...` adreslerine uygulanmaz (3D Secure formu engelleniyordu). Kart seçeneği (`tamiAktif`) her zaman sunucu `.env`'indeki 5 `TAMI_*` değerinden hesaplanır; `/api/payment/tami/test` `force-dynamic`
 
+## Güvenlik, Stok Düşümü ve Yedek Kuralları (01.2027)
+
+- **Oturum türleri**: personel anahtarı `typ:'staff'`, site üyesi anahtarı `typ:'customer'` (`auth/auth.guard.ts`). ERP üye anahtarını, üye hesabı da personel anahtarını reddeder (id'ler çakışabilir; eskiden 1 numaralı site üyesi ERP'ye sistem sahibi yetkisiyle girebiliyordu). `JWT_SECRET` canlıda tanımlı değilse geçici rastgele anahtar kullanılır (her yeniden başlatmada herkes tekrar giriş yapar)
+- **Site yönetim paneli** (`florayapay/src/lib/admin-session.ts`, `require-admin.ts`): her yönetim server action'ının **ilk satırı `await requireAdmin()`** olmalı (middleware action'ları korumaz). Çerezde şifre yok, imzalı 7 günlük anahtar. Şifre = `.env` `FLORAYAPAY_ADMIN_PASSWORD`; boşsa veya eski varsayılan şifreyse ERP sistem sahibi (owner@) şifresiyle girilir. IP başına 15 dk'da 8 hatalı deneme
+- **Pazaryeri siparişinde stok TEK yerde düşer**: `IntegrationsService.importExternalOrder` → `deductStockForOrderLine` (SKU bileşeni → yoksa kalemin kartı/ürünü + reçete). `order-sync.service` ve HB webhook'u sadece `marketplace_orders` kaydı tutar; oraya stok düşümü **eklemeyin** (eskiden aynı sipariş iki kez düşüyordu). İstisna: Flora HB/Trendrum (`deductFloraProductStock`). Trendrum, Pazarama, İdefix, Koçtaş, Amazon siparişleri stok düşmüyor
+- **İptal/iade**: platform siparişi iptal/iade'ye geçince `restoreOrderStockTx` düşülen her hareketi bir kez geri ekler (`ORDER_STOCK_BACK:<hareket anahtarı>`); iptal olarak ilk kez gelen sipariş hiç düşmez. HB açık sipariş listesi iptalleri göstermediği için HB iptali ve İadeler ekranında onaylanan iadeler otomatik geri eklenmez
+- **Veritabanı yedeği**: `db-backup` konteyneri (`scripts/db-backup.sh`) her gece ~03:00 → sunucuda `/opt/erp/backups/erp-*.dump` (14 gün, ayın 1'i 6 ay). Hemen almak: `docker exec erhan-flowers-db-backup-prod sh /db-backup.sh once`. Sadece veritabanı; `backend_uploads` ve `/data` görselleri dahil değil, yedek aynı sunucuda durur
+- **`prisma db push` KULLANMAYIN**: şemada olmayan tabloları (employees, salary_*, marketplace_sku_components …) siler. Şema değişikliği = migration
+- Next.js 15: sayfalarda `params` / `searchParams` Promise'tir (`await`, istemci sayfasında `use()`)
+
 ## Veritabanı
 
 - **PostgreSQL 16** Docker container'da (`erhan-flowers-postgres-prod`)

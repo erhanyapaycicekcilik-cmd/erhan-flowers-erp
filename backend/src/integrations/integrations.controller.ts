@@ -346,7 +346,7 @@ export class IntegrationsController {
     return {
       ok: true,
       newOrders: result.newOrders,
-      message: `${result.newOrders} yeni sipariş, ${result.stockDeductions} stok düşümü.`,
+      message: `${result.newOrders} yeni sipariş.`,
       screenSync: (screen as { message?: string }).message ?? null,
       imageDiag: HepsiburadaAdapter.lastImageDiag || 'görsel sorgusu çalışmadı (açık sipariş yok ya da API bilgisi eksik)',
     };

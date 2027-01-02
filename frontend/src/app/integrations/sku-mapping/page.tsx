@@ -93,8 +93,8 @@ export default function SkuMappingPage() {
     setSyncing(true);
     setSyncResult(null);
     try {
-      const r = await api<{ processed: number; newOrders: number; stockDeductions: number }>('/integrations/orders/sync', { method: 'POST' });
-      setSyncResult(`${r.newOrders} yeni sipariş, ${r.stockDeductions} stok düşümü`);
+      const r = await api<{ processed: number; newOrders: number }>('/integrations/orders/sync', { method: 'POST' });
+      setSyncResult(`${r.newOrders} yeni sipariş`);
       await load();
     } finally {
       setSyncing(false);

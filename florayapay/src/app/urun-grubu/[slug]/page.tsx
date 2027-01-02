@@ -6,10 +6,11 @@ import { getProductGroup, getImageUrl } from '@/lib/api/catalog'
 import { ProductGroupConfigurator } from '@/components/product/ProductGroupConfigurator'
 
 interface PageProps {
-  params: { slug: string }
+  params: Promise<{ slug: string }>
 }
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+export async function generateMetadata(props: PageProps): Promise<Metadata> {
+  const params = await props.params
   const group = await getProductGroup(params.slug)
   if (!group) return { title: 'Ürün Bulunamadı' }
   return {
@@ -19,7 +20,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 }
 
-export default async function ProductGroupPage({ params }: PageProps) {
+export default async function ProductGroupPage(props: PageProps) {
+  const params = await props.params
   const group = await getProductGroup(params.slug)
   if (!group) notFound()
 

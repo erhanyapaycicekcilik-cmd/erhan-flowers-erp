@@ -1,7 +1,8 @@
-import { Injectable, ConflictException, UnauthorizedException, NotFoundException } from '@nestjs/common'
+import { BadRequestException, Injectable, ConflictException, UnauthorizedException, NotFoundException } from '@nestjs/common'
 import { JwtService } from '@nestjs/jwt'
 import * as bcrypt from 'bcryptjs'
 import { PrismaService } from '../prisma/prisma.service'
+import { CUSTOMER_TOKEN_TYPE } from '../auth/auth.guard'
 
 export interface RegisterDto {
   email: string
@@ -29,6 +30,7 @@ export class WebCustomersService {
   ) {}
 
   async register(dto: RegisterDto) {
+    if (String(dto.password ?? '').length < 6) throw new BadRequestException('Şifre en az 6 karakter olmalıdır.')
     const exists = await this.prisma.webCustomer.findUnique({ where: { email: dto.email.toLowerCase().trim() } })
     if (exists) throw new ConflictException('Bu e-posta adresi zaten kayıtlı')
 
@@ -48,7 +50,7 @@ export class WebCustomersService {
       },
     })
 
-    const token = this.jwt.sign({ sub: customer.id, email: customer.email })
+    const token = this.jwt.sign({ sub: customer.id, typ: CUSTOMER_TOKEN_TYPE, email: customer.email })
     return { token, customer: this.safeCustomer(customer) }
   }
 
@@ -59,7 +61,7 @@ export class WebCustomersService {
     const ok = await bcrypt.compare(dto.password, customer.passwordHash)
     if (!ok) throw new UnauthorizedException('E-posta veya şifre hatalı')
 
-    const token = this.jwt.sign({ sub: customer.id, email: customer.email })
+    const token = this.jwt.sign({ sub: customer.id, typ: CUSTOMER_TOKEN_TYPE, email: customer.email })
     return { token, customer: this.safeCustomer(customer) }
   }
 

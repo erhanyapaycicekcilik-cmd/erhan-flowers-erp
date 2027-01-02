@@ -2,7 +2,11 @@ const bcrypt = require('bcryptjs');
 const { PrismaClient } = require('./src/generated/prisma-client');
 
 const prisma = new PrismaClient();
-const newPassword = process.argv[2] || 'ChangeMe123!';
+const newPassword = process.argv[2];
+if (!newPassword || newPassword.length < 8) {
+  console.error('Kullanım: node reset-admin.js YENI_SIFRE (en az 8 karakter)');
+  process.exit(1);
+}
 
 async function main() {
   const hash = await bcrypt.hash(newPassword, 10);

@@ -1744,8 +1744,9 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
             `;
           }
         }
-        if (invoiceStatus === 'RETURNED' && prevInvoiceStatus !== 'RETURNED') {
-          await this.returnSaleStockTx(tx, saleId, userId);
+        // Platformda iptal/iade olan siparişin düşülmüş stoğu geri eklenir (sadece ilk geçişte, bir kez)
+        if (this.isOrderClosedWithoutSale(order) && !['RETURNED', 'CANCELLED'].includes(String(prevInvoiceStatus ?? ''))) {
+          await this.restoreOrderStockTx(tx, saleId, userId);
         }
         return { created: false, saleId };
       }
@@ -1798,45 +1799,15 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
           )
           RETURNING id, stock_card_id AS "stockCardId", (SELECT unit FROM stock_cards WHERE id = stock_card_id) AS unit
         `;
-        if (itemRows[0]?.stockCardId) {
-          await this.deductStockForOrderItem(
-            tx,
-            Number(itemRows[0].stockCardId),
-            saleId,
-            Number(itemRows[0].id),
-            item.quantity,
-            String(itemRows[0].unit ?? 'Adet'),
-            userId,
-            order.platform,
-            order.platformOrderNumber,
-          );
-        } else if (match.productId) {
-          await this.deductStockForOrderProduct(
-            tx,
-            match.productId,
-            saleId,
-            Number(itemRows[0].id),
-            match.variantId,
-            item.quantity,
-            userId,
-            order.platform,
-            order.platformOrderNumber,
-          );
-        } else if (match.variantId) {
-          await this.deductStockForOrderVariant(
-            tx,
-            match.variantId,
-            saleId,
-            Number(itemRows[0].id),
-            item.quantity,
-            userId,
-            order.platform,
-            order.platformOrderNumber,
-          );
-        }
-        if (match.variantId) {
-          await this.deductRecipeStockForOrder(tx, match.variantId, saleId, Number(itemRows[0].id), item.quantity, userId);
-        }
+        // İptal/iade olarak ilk kez gelen sipariş stoktan hiç düşmez
+        if (this.isOrderClosedWithoutSale(order)) continue;
+        await this.deductStockForOrderLine(tx, order, item, match, {
+          saleId,
+          saleItemId: Number(itemRows[0].id),
+          stockCardId: itemRows[0].stockCardId ? Number(itemRows[0].stockCardId) : null,
+          unit: String(itemRows[0].unit ?? 'Adet'),
+          userId,
+        });
       }
 
       await tx.$executeRaw`
@@ -1965,55 +1936,147 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     `;
   }
 
-  // Bitmiş ürünün kendi stoğu ayrı; bu, o ürünün ONAYLI reçetesindeki (yaprak,
-  // gövde, saksı vb.) gerçek malzemeleri de ayrı ayrı düşer — dükkan satışlarındaki
-  // deductRecipeStock ile aynı mantık, farkla: burada yetersiz stok siparişi
-  // engellemez (marketplace siparişi zaten kesinleşmiş), stok eksiye düşebilir.
-  private async deductRecipeStockForOrder(tx: Prisma.TransactionClient, variantId: number, saleId: number, saleItemId: number, saleQuantity: number, userId: number) {
+  private isOrderClosedWithoutSale(order: ExternalOrder): boolean {
+    return order.status === 'CANCELLED' || ['RETURNED', 'CANCELLED'].includes(String(order.invoiceStatus ?? ''));
+  }
+
+  /**
+   * Pazaryeri sipariş satırının stok düşümü — TEK yer burası.
+   * (Önceden order-sync.service aynı siparişi marketplace_orders üzerinden ayrıca düşüyordu → stok iki kez azalıyordu.)
+   *  1) SKU Eşleştirme'de bileşen tanımlıysa sadece bileşenler
+   *  2) yoksa kalemin kendi stok kartı / ürün stoğu + ürün reçetesindeki malzemeler (aynı kart iki kez düşmez)
+   */
+  private async deductStockForOrderLine(
+    tx: Prisma.TransactionClient,
+    order: ExternalOrder,
+    item: ExternalOrder['items'][number],
+    match: { variantId: number | null; productId: number | null },
+    ctx: { saleId: number; saleItemId: number; stockCardId: number | null; unit: string; userId: number },
+  ) {
+    const sku = this.text(item.modelCode);
+    const components = sku
+      ? await tx.$queryRaw<Array<{ stockCardId: number; quantity: number }>>`
+          SELECT stock_card_id AS "stockCardId", quantity FROM marketplace_sku_components
+          WHERE platform = ${order.platform} AND external_sku = ${sku}
+        `
+      : [];
+    const materials = components.length
+      ? this.sumByCard(components)
+      : await this.orderRecipeLines(tx, match.variantId, item.barcode, item.modelCode);
+
+    if (!components.length) {
+      if (ctx.stockCardId) {
+        // Kalemin kartı zaten malzeme listesindeyse oradan düşer
+        if (!materials.has(ctx.stockCardId)) {
+          await this.deductStockForOrderItem(tx, ctx.stockCardId, ctx.saleId, ctx.saleItemId, item.quantity, ctx.unit, ctx.userId, order.platform, order.platformOrderNumber);
+        }
+      } else if (match.productId) {
+        await this.deductStockForOrderProduct(tx, match.productId, ctx.saleId, ctx.saleItemId, match.variantId, item.quantity, ctx.userId, order.platform, order.platformOrderNumber);
+      } else if (match.variantId) {
+        await this.deductStockForOrderVariant(tx, match.variantId, ctx.saleId, ctx.saleItemId, item.quantity, ctx.userId, order.platform, order.platformOrderNumber);
+      }
+    }
+    // Stok kartından/bileşenden düşen satırda ürün kaydındaki adet de azalır (sitede/ilanlarda fazla stok görünmesin)
+    if ((components.length || ctx.stockCardId) && item.barcode) {
+      await this.deductProductQuantityForOrder(tx, item.barcode, ctx, item.quantity, order);
+    }
+    await this.deductMaterialsForOrder(tx, materials, match.variantId, ctx, item.quantity, order);
+  }
+
+  private sumByCard(rows: Array<{ stockCardId: number | null; quantity: unknown }>): Map<number, number> {
+    const out = new Map<number, number>();
+    for (const row of rows) {
+      const qty = Number(row.quantity);
+      if (!row.stockCardId || !(qty > 0)) continue;
+      out.set(Number(row.stockCardId), (out.get(Number(row.stockCardId)) ?? 0) + qty);
+    }
+    return out;
+  }
+
+  /** Ürünün malzemeleri (stok kartı → 1 adet için miktar): Product reçetesi, yoksa varyantın maliyet reçetesi. */
+  private async orderRecipeLines(tx: Prisma.TransactionClient, variantId: number | null, barcode?: string, modelCode?: string): Promise<Map<number, number>> {
+    const or = [
+      ...(barcode ? [{ barcode }, { trendyolBarcode: barcode }] : []),
+      ...(modelCode ? [{ modelCode }] : []),
+    ];
+    if (or.length) {
+      const product = await tx.product.findFirst({
+        where: { OR: or },
+        select: { recipe: { select: { items: { select: { stockCardId: true, quantity: true } } } } },
+      });
+      const lines = this.sumByCard(product?.recipe?.items ?? []);
+      if (lines.size) return lines;
+    }
+    if (!variantId) return new Map();
     const draft = await tx.productCostDraft.findUnique({
       where: { variantId },
-      include: { items: true, pots: true },
+      select: {
+        items: { select: { stockCardId: true, quantity: true } },
+        pots: { select: { stockCardId: true, quantity: true } },
+      },
     });
-    if (!draft || draft.status !== 'APPROVED') return;
+    return this.sumByCard([...(draft?.items ?? []), ...(draft?.pots ?? [])]);
+  }
 
-    const recipeRows = [...draft.items, ...draft.pots]
-      .filter((row) => row.source !== 'MANUAL' && row.stockCardId && Number(row.quantity) > 0)
-      .map((row) => ({
-        stockCardId: Number(row.stockCardId),
-        quantity: Number(row.quantity) * saleQuantity,
-        unit: 'unit' in row ? (row as { unit: string }).unit : 'adet',
-      }));
+  // Yetersiz stok siparişi engellemez (pazaryeri siparişi kesinleşmiş), stok eksiye düşebilir.
+  private async deductMaterialsForOrder(
+    tx: Prisma.TransactionClient,
+    materials: Map<number, number>,
+    variantId: number | null,
+    ctx: { saleId: number; saleItemId: number; userId: number },
+    orderQuantity: number,
+    order: ExternalOrder,
+  ) {
+    // Kartlar hep aynı sırayla kilitlenir (aynı anda gelen iki sipariş birbirini beklemede kilitlemesin)
+    for (const [stockCardId, perUnit] of [...materials].sort((a, b) => a[0] - b[0])) {
+      const eventKey = `ORDER_RECIPE_STOCK_OUT:${ctx.saleId}:${ctx.saleItemId}:${stockCardId}`;
+      if (await tx.stockUsageLog.findUnique({ where: { eventKey } })) continue;
+      const quantity = perUnit * orderQuantity;
+      if (!(quantity > 0)) continue;
 
-    for (const row of recipeRows) {
-      const eventKey = `ORDER_RECIPE_STOCK_OUT:${saleId}:${saleItemId}:${row.stockCardId}`;
-      const existing = await tx.stockUsageLog.findUnique({ where: { eventKey } });
-      if (existing) continue;
-
-      await tx.$queryRaw`SELECT id FROM stock_cards WHERE id = ${row.stockCardId} FOR UPDATE`;
-      const stockCard = await tx.stockCard.findUnique({ where: { id: row.stockCardId } });
-      if (!stockCard) continue;
-
-      const previousStock = Number(stockCard.stockQuantity);
-      const nextStock = previousStock - row.quantity;
-      const updated = await tx.stockCard.update({
-        where: { id: row.stockCardId },
-        data: { stockQuantity: nextStock, lastMovementAt: new Date() },
-      });
-
+      await tx.$queryRaw`SELECT id FROM stock_cards WHERE id = ${stockCardId} FOR UPDATE`;
+      const card = await tx.stockCard.findUnique({ where: { id: stockCardId }, select: { stockQuantity: true, unit: true } });
+      if (!card) continue;
+      const previousStock = Number(card.stockQuantity);
+      const nextStock = previousStock - quantity;
+      await tx.stockCard.update({ where: { id: stockCardId }, data: { stockQuantity: nextStock, lastMovementAt: new Date() } });
       await tx.stockUsageLog.create({
+        data: { stockCardId, variantId, eventType: 'ORDER_SHIPPED', eventKey, quantity, unit: card.unit, previousStock, nextStock, userId: ctx.userId },
+      });
+      await tx.stockMovement.create({
         data: {
-          stockCardId: row.stockCardId,
-          variantId,
-          eventType: 'ORDER_SHIPPED',
-          eventKey,
-          quantity: row.quantity,
-          unit: row.unit,
-          previousStock,
-          nextStock: Number(updated.stockQuantity),
-          userId,
+          stockCardId, variantId, type: 'OUT', quantity, unit: card.unit, previousStock, nextStock,
+          reason: `${this.displayName(order.platform)} siparişi ${order.platformOrderNumber} (reçete)`,
+          referenceType: 'RETAIL_SALE', referenceId: String(ctx.saleId), eventKey, createdById: ctx.userId,
         },
       });
     }
+  }
+
+  private async deductProductQuantityForOrder(
+    tx: Prisma.TransactionClient,
+    barcode: string,
+    ctx: { saleId: number; saleItemId: number; userId: number },
+    quantity: number,
+    order: ExternalOrder,
+  ) {
+    const eventKey = `ORDER_PRODUCT_STOCK_OUT:${ctx.saleId}:${ctx.saleItemId}`;
+    if (await tx.stockMovement.findUnique({ where: { eventKey }, select: { id: true } })) return;
+    const rows = await tx.$queryRaw<Array<{ id: number; stockQuantity: number }>>`
+      SELECT id, stock_quantity AS "stockQuantity" FROM products WHERE barcode = ${barcode} LIMIT 1 FOR UPDATE
+    `;
+    if (!rows[0]) return;
+    const previousStock = Number(rows[0].stockQuantity);
+    const nextStock = previousStock > 0 ? Math.max(0, previousStock - quantity) : previousStock;
+    if (nextStock === previousStock) return;
+    await tx.product.update({ where: { id: rows[0].id }, data: { stockQuantity: nextStock } });
+    await tx.stockMovement.create({
+      data: {
+        productId: rows[0].id, type: 'OUT', quantity: previousStock - nextStock, unit: 'Adet', previousStock, nextStock,
+        reason: `${this.displayName(order.platform)} siparişi ${order.platformOrderNumber}`,
+        referenceType: 'RETAIL_SALE', referenceId: String(ctx.saleId), eventKey, createdById: ctx.userId,
+      },
+    });
   }
 
   private async matchItem(tx: Prisma.TransactionClient, barcode?: string, modelCode?: string, externalVariantId?: string) {
@@ -2102,34 +2165,65 @@ export class IntegrationsService implements OnModuleInit, OnModuleDestroy {
     return false;
   }
 
-  private async returnSaleStockTx(tx: Prisma.TransactionClient, saleId: number, userId: number) {
-    const items = await tx.$queryRaw<Array<{ id: number; stock_card_id: number | null; quantity: number; unit: string | null }>>`
-      SELECT id, stock_card_id, quantity, (SELECT unit FROM stock_cards WHERE id = stock_card_id) AS unit
-      FROM retail_sale_items
-      WHERE sale_id = ${saleId} AND stock_fulfillment_type = 'READY_STOCK' AND stock_card_id IS NOT NULL
-    `;
-    for (const item of items) {
-      const stockCardId = item.stock_card_id!;
-      const eventKey = `SALE_STOCK_RETURN:${saleId}:${item.id}`;
-      const already = await tx.$queryRaw<Array<{ id: number }>>`
-        SELECT id FROM stock_movements WHERE event_key = ${eventKey} LIMIT 1
-      `;
-      if (already.length > 0) continue;
-      await tx.$queryRaw`SELECT id FROM stock_cards WHERE id = ${stockCardId} FOR UPDATE`;
-      const cards = await tx.$queryRaw<Array<{ sq: number }>>`
-        SELECT stock_quantity AS sq FROM stock_cards WHERE id = ${stockCardId}
-      `;
-      const prev = Number(cards[0]?.sq ?? 0);
-      const next = prev + Number(item.quantity);
-      await tx.$executeRaw`
-        UPDATE stock_cards SET stock_quantity = ${next}, last_movement_at = NOW(), updated_at = NOW()
-        WHERE id = ${stockCardId}
-      `;
-      await tx.$executeRaw`
-        INSERT INTO stock_movements (stock_card_id, type, quantity, unit, previous_stock, next_stock, reason, reference_type, reference_id, event_key, created_by_id, created_at)
-        VALUES (${stockCardId}, 'IN', ${Number(item.quantity)}, ${item.unit ?? 'Adet'}, ${prev}, ${next}, 'RETURN', 'RETAIL_SALE', ${String(saleId)}, ${eventKey}, ${userId}, NOW())
-        ON CONFLICT (event_key) DO NOTHING
-      `;
+  /** İptal/iade: siparişin düştüğü stoğu (kart, reçete malzemesi, ürün adedi) aynen ve bir kez geri ekler. */
+  private async restoreOrderStockTx(tx: Prisma.TransactionClient, saleId: number, userId: number) {
+    const movements = await tx.stockMovement.findMany({
+      where: { referenceType: 'RETAIL_SALE', referenceId: String(saleId), type: 'OUT', eventKey: { startsWith: 'ORDER_' } },
+      select: { eventKey: true, stockCardId: true, productId: true, variantId: true, quantity: true, unit: true },
+    });
+    const seen = new Set(movements.map((m) => m.eventKey));
+    // Eski siparişlerde reçete düşümü sadece stock_usage_logs'ta tutuluyordu
+    const usage = (await tx.stockUsageLog.findMany({
+      where: { eventKey: { startsWith: `ORDER_RECIPE_STOCK_OUT:${saleId}:` } },
+      select: { eventKey: true, stockCardId: true, quantity: true, unit: true },
+    })).filter((u) => !seen.has(u.eventKey));
+    const rows = [...movements, ...usage.map((u) => ({ ...u, productId: null, variantId: null }))]
+      .sort((a, b) => Number(a.stockCardId ?? 0) - Number(b.stockCardId ?? 0));
+
+    for (const row of rows) {
+      const sourceKey = String(row.eventKey);
+      const saleItemId = Number(sourceKey.split(':')[2]) || null;
+      const eventKey = `ORDER_STOCK_BACK:${sourceKey}`;
+      const keys = [eventKey];
+      // Eski iade akışı kalemin kartını zaten geri eklediyse tekrar ekleme
+      if (sourceKey.startsWith('ORDER_STOCK_OUT:')) keys.push(`SALE_STOCK_RETURN:${saleId}:${saleItemId}`);
+      if (await tx.stockMovement.findFirst({ where: { eventKey: { in: keys } }, select: { id: true } })) continue;
+      const quantity = Math.abs(Number(row.quantity));
+      if (!(quantity > 0)) continue;
+
+      let previousStock: number;
+      const nextOf = () => previousStock + quantity;
+      if (row.stockCardId) {
+        const cards = await tx.$queryRaw<Array<{ q: number }>>`SELECT stock_quantity AS q FROM stock_cards WHERE id = ${row.stockCardId} FOR UPDATE`;
+        if (!cards[0]) continue;
+        previousStock = Number(cards[0].q);
+        await tx.stockCard.update({ where: { id: row.stockCardId }, data: { stockQuantity: nextOf(), lastMovementAt: new Date() } });
+      } else if (row.productId) {
+        const products = await tx.$queryRaw<Array<{ q: number }>>`SELECT stock_quantity AS q FROM products WHERE id = ${row.productId} FOR UPDATE`;
+        if (!products[0]) continue;
+        previousStock = Number(products[0].q);
+        await tx.product.update({ where: { id: row.productId }, data: { stockQuantity: nextOf() } });
+        // Düşümde bağlı varyantın adedi de eşitlenmişti
+        if (sourceKey.startsWith('ORDER_STOCK_OUT:') && saleItemId) {
+          await tx.$executeRaw`
+            UPDATE trendyol_product_variants SET stock_quantity = ${nextOf()}, updated_at = NOW()
+            WHERE id = (SELECT variant_id FROM retail_sale_items WHERE id = ${saleItemId})
+          `;
+        }
+      } else if (row.variantId) {
+        const variants = await tx.$queryRaw<Array<{ q: number }>>`SELECT stock_quantity AS q FROM trendyol_product_variants WHERE id = ${row.variantId} FOR UPDATE`;
+        if (!variants[0]) continue;
+        previousStock = Number(variants[0].q);
+        await tx.$executeRaw`UPDATE trendyol_product_variants SET stock_quantity = ${nextOf()}, updated_at = NOW() WHERE id = ${row.variantId}`;
+      } else continue;
+
+      await tx.stockMovement.create({
+        data: {
+          stockCardId: row.stockCardId, productId: row.productId, variantId: row.variantId,
+          type: 'IN', quantity, unit: row.unit, previousStock, nextStock: nextOf(),
+          reason: 'Pazaryeri siparişi iptal/iade', referenceType: 'RETAIL_SALE', referenceId: String(saleId), eventKey, createdById: userId,
+        },
+      });
     }
   }
 

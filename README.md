@@ -44,7 +44,7 @@ npm run dev
 Default owner:
 
 - Email: `owner@erhanflowers.com`
-- Password: `ErhanFlowers123!`
+- Password: printed by the seed command (or set `SEED_OWNER_PASSWORD` before seeding)
 
 ## MVP Flow
 

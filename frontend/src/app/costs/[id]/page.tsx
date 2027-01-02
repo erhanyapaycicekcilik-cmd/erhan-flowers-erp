@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { use, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Calculator, ExternalLink, Plus, Save, Trash2 } from 'lucide-react';
 
 const CATALOG_CATEGORIES = [
@@ -112,8 +112,8 @@ function StockCardPicker({ value, stockCards, onChange }: {
   );
 }
 
-export default function CostDetailPage({ params }: { params: { id: string } }) {
-  const productId = params.id;
+export default function CostDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const productId = use(params).id;
   const [product, setProduct] = useState<Product | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [productName, setProductName] = useState('');

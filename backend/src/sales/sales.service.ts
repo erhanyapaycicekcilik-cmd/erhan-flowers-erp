@@ -717,8 +717,15 @@ export class SalesService {
         if (item.stock_card_id) affectedStockCardIds.push(Number(item.stock_card_id));
       }
 
-      await this.ensureReadyStock(tx, id, items, userId, opts.force);
-      affectedStockCardIds.push(...(await this.deductRecipeStock(tx, id, items, userId, !!opts.force)));
+      // Pazaryerinden içe aktarılan siparişin stoğu sipariş gelince zaten düştü; tamamlarken ikinci kez düşme
+      const importedOut = await tx.stockMovement.findFirst({
+        where: { referenceType: 'RETAIL_SALE', referenceId: String(id), type: 'OUT', eventKey: { startsWith: 'ORDER_' } },
+        select: { id: true },
+      });
+      if (!importedOut) {
+        await this.ensureReadyStock(tx, id, items, userId, opts.force);
+        affectedStockCardIds.push(...(await this.deductRecipeStock(tx, id, items, userId, !!opts.force)));
+      }
       await this.createFinanceForPayments(tx, id, payments, userId);
 
       await tx.$executeRaw`
