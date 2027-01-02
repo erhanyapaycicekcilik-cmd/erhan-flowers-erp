@@ -1,5 +1,5 @@
 // Site sunucusu ↔ ERP arası güvenli çağrılar. Bu dosya SADECE sunucu tarafında (route handler) kullanılır.
-import { readSiteConfig, writeSiteConfig } from '@/lib/site-config'
+import { promoExpired, readSiteConfig, writeSiteConfig } from '@/lib/site-config'
 
 export const ERP_API_URL = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || ''
 
@@ -37,7 +37,7 @@ export function validatePromo(code: unknown): { code: string; type: 'percent' | 
   if (!c) return null
   const promo = (readSiteConfig().promoCodes ?? []).find((p) => p.code.toUpperCase() === c && p.active)
   if (!promo) return null
-  if (promo.expiresAt && new Date(promo.expiresAt) < new Date()) return null
+  if (promoExpired(promo.expiresAt)) return null
   if (promo.usageLimit > 0 && promo.usedCount >= promo.usageLimit) return null
   return { code: promo.code, type: promo.type, value: Number(promo.value) }
 }
