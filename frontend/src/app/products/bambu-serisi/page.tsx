@@ -76,11 +76,14 @@ type Row = {
   changePercent: number | null;
 };
 
-/** 17.12.2026 piyasa araştırması: Trendyol fiyatı (site = %25 altı, Instagram = site −%20, kargo bizden). Sadece Erhan. */
-const CAMPAIGN_PRICES_2026_12: Record<string, number> = {
-  '10-50': 589, '10-60': 734, '10-70': 794, '10-80': 859, '10-90': 934, '10-100': 994, '10-110': 1059, '10-120': 1124,
-  '10-130': 1229, '10-140': 1379, '10-150': 1529, '10-160': 1569, '10-170': 1609, '10-180': 1649, '10-190': 1699, '10-200': 1749,
-  '5-100': 599, '5-200': 1049,
+/** Ocak 2027 tek fiyat listesi (kullanıcı onayı 02.01.2027): her pazaryerinde bu fiyat, site = %25 altı. Sadece Erhan. */
+const PRICE_LIST_2027_01: Record<string, number> = {
+  '10-50': 719, '10-60': 799, '10-70': 869, '10-80': 939, '10-90': 1019, '10-100': 1079, '10-110': 1149,
+  '10-120': 1219, '10-130': 1319, '10-140': 1479, '10-150': 1649, '10-160': 1699, '10-170': 1749, '10-180': 1799,
+  '10-190': 1849, '10-200': 1899, '10-210': 1999, '10-220': 2099, '10-230': 2199, '10-240': 2299, '10-250': 2399,
+  '5-50': 449, '5-60': 499, '5-70': 539, '5-80': 579, '5-90': 619, '5-100': 649, '5-110': 689,
+  '5-120': 729, '5-130': 789, '5-140': 879, '5-150': 969, '5-160': 999, '5-170': 1029, '5-180': 1059,
+  '5-190': 1089, '5-200': 1129, '5-210': 1189, '5-220': 1249, '5-230': 1309, '5-240': 1369, '5-250': 1429,
 };
 
 type Pack = { count: number; boxWidthCm: number; boxHeightCm: number; packLabor: number; packOverhead: number; packExpense: number };
@@ -238,7 +241,7 @@ async function apiRetry<T>(path: string, init: Parameters<typeof api>[1], onWait
 }
 
 /** 4. Uygula: eksikleri aç → ölçülü kapak → pazaryerine gönder · var olanların fiyatını düzelt. */
-function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettings, reload }: { store: Store; missing: number; priceUpdates: number; manualKeys: string[]; days: number; saveSettings: () => Promise<void>; reload: () => Promise<void> }) {
+function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettings, savePriceList, reload }: { store: Store; missing: number; priceUpdates: number; manualKeys: string[]; days: number; saveSettings: () => Promise<void>; savePriceList: () => Promise<void>; reload: () => Promise<void> }) {
   const [onlyManual, setOnlyManual] = useState(true);
   const manualCount = manualKeys.length;
   const limitToList = onlyManual && manualCount > 0;
@@ -291,11 +294,20 @@ function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettin
     const targets = opened.filter((o) => !o.hasCover);
     if (!targets.length) { setNote('Tüm açılan ilanların kapağı zaten var.'); return; }
     setBusy('cover'); setErrors([]);
+    const { ok, errs } = await drawCovers(targets);
+    setErrors(errs);
+    setNote(`${ok} ilana ölçülü kapak eklendi (ilk görsel).${errs.length ? ` ${errs.length} hata.` : ''} Sıradaki adım: Kolaj ve ortak görseller.`);
+    await loadOpened();
+    setBusy('');
+  }
+
+  async function drawCovers(targets: OpenedItem[], prefix = '') {
     const errs: string[] = [];
+    const failedIds: number[] = [];
     const covers: Record<string, string> = {};
     let ok = 0;
     for (const o of targets) {
-      setNote(`Ölçülü kapak ${ok + errs.length + 1} / ${targets.length} (${o.size} cm, ${o.pack} adet)…`);
+      setNote(`${prefix}Ölçülü kapak ${ok + errs.length + 1} / ${targets.length} (${o.size} cm, ${o.pack} adet)…`);
       try {
         const blob = await bambooCoverBlob(await drawBambooPackCover({ size: o.size, pack: o.pack, theme: store }));
         const data = new FormData();
@@ -303,18 +315,15 @@ function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettin
         const out = await apiRetry<{ imagePath: string }>(`/production-costs/variants/${o.variantId}/image`, { method: 'POST', body: data }, (sec) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`));
         covers[String(o.variantId)] = out.imagePath;
         ok += 1;
-      } catch (e) { errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); }
+      } catch (e) { errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); failedIds.push(o.variantId); }
     }
     // Kapaklar kaydedilir; ortak görseller (kolaj) uygulandıysa kapak + ortak liste yeniden yazılır
     if (ok) {
       try {
-        await api('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { store, covers, variantIds: Object.keys(covers).map(Number) } : { store, covers, recordOnly: true } });
+        await apiRetry('/product-center/bamboo-series/images', { method: 'POST', json: info?.common.length ? { store, covers, variantIds: Object.keys(covers).map(Number) } : { store, covers, recordOnly: true } });
       } catch (e) { errs.push(`Kapak kaydı: ${(e as Error).message}`); }
     }
-    setErrors(errs);
-    setNote(`${ok} ilana ölçülü kapak eklendi (ilk görsel).${errs.length ? ` ${errs.length} hata.` : ''} Sıradaki adım: Kolaj ve ortak görseller.`);
-    await loadOpened();
-    setBusy('');
+    return { ok, errs, failedIds };
   }
 
   function pickCoverFiles(files: FileList | null) {
@@ -324,6 +333,88 @@ function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettin
       return { file, url: URL.createObjectURL(file), size: nums[0] ?? null };
     });
     setCoverFiles((c) => [...c, ...next]);
+  }
+
+  /**
+   * Tek düğme (sadece Erhan): liste fiyatlarını kaydet → eksikleri aç → kapaksızlara ölçülü kapak → var olanların fiyatı
+   * → sadece gitmemiş platformlara gönder. Yarıda kalırsa tekrar basılır: yapılmış adımlar atlanır, ilan ikinci kez açılmaz.
+   */
+  async function runAll() {
+    const keys = Object.keys(PRICE_LIST_2027_01);
+    if (!window.confirm(`Listedeki ${keys.length} bambu paketinin eksik ilanları açılacak ve ${platforms.join(', ')} hesaplarına gönderilecek. Satışta olanların fiyatı da bağlı tüm pazaryerlerinde listeye çekilecek. Devam edilsin mi?`)) return;
+    setBusy('all'); setErrors([]); setSendStatus(null);
+    const errs: string[] = [];
+    const summary: string[] = [];
+    const wait = (sec: number) => setNote(`Sunucu yoğun, ${sec} sn bekleniyor, sonra devam…`);
+    const post = <T,>(path: string, json: unknown) => apiRetry<T>(path, { method: 'POST', json }, wait);
+    try {
+      setNote('1/5 Fiyat listesi kaydediliyor…');
+      await savePriceList();
+      const plan = await post<Preview>('/product-center/bamboo-series/preview', { days, store });
+      const listed = plan.rows.filter((r) => keys.includes(r.key));
+      const wrong = listed.filter((r) => r.marketplace !== PRICE_LIST_2027_01[r.key]);
+      if (wrong.length || listed.length !== keys.length) throw new Error(`Fiyat listesi kaydedilemedi (${wrong.length || keys.length - listed.length} satır farklı). Hiçbir şey açılmadı.`);
+
+      const toOpen = listed.filter((r) => r.willOpen).map((r) => r.key);
+      let created = 0;
+      for (let i = 0; i < toOpen.length; i += 8) {
+        setNote(`2/5 İlanlar açılıyor… ${i} / ${toOpen.length}`);
+        const out = await post<{ created: unknown[]; errors: string[] }>('/product-center/bamboo-series/open', { days, store, keys: toOpen.slice(i, i + 8) });
+        created += out.created.length;
+        errs.push(...out.errors);
+      }
+      summary.push(`${created} yeni ilan açıldı`);
+      // Satırın ilanı var ama satışta değil: açılmaz (mükerrer olmasın), fiyatı da gitmez → kullanıcıya söylenir
+      for (const r of listed) {
+        if (r.state === 'CODE_TAKEN') errs.push(`${r.size} cm ${r.pack}'li: model kodu başka kayıtta, ilan açılmadı`);
+        else if (r.state === 'OPENED_BEFORE') errs.push(`${r.size} cm ${r.pack}'li: daha önce açılmış ama adı/eşleşmesi değişmiş, kontrol edin`);
+        else if (r.listings.length && !r.listings.some((l) => l.status === 'ACTIVE')) errs.push(`${r.size} cm ${r.pack}'li: ilanı var ama satışta değil (${r.listings[0].modelCode || r.listings[0].barcode})`);
+      }
+
+      const items = (await apiRetry<{ items: OpenedItem[] }>(`/product-center/bamboo-series/opened?store=${store}`, {}, wait)).items.filter((o) => o.status === 'ACTIVE');
+      const cover = await drawCovers(items.filter((o) => !o.hasCover), '3/5 ');
+      errs.push(...cover.errs);
+      if (cover.ok) summary.push(`${cover.ok} ölçülü kapak yapıldı`);
+
+      // Fiyat gönderimden ÖNCE: eski fiyatla açılmış ilan pazaryerine eski fiyatla gitmesin
+      if (listed.some((r) => r.priceUpdates.some((u) => u.status === 'ACTIVE' && Math.abs(u.next - u.current) >= 1))) {
+        setNote('4/5 Satıştaki ilanların fiyatı düzeltiliyor…');
+        await post('/product-center/bamboo-series/apply-prices', { days, store, onlyManual: true });
+        for (;;) {
+          await new Promise((res) => setTimeout(res, 4000));
+          const st = await apiRetry<BulkStatus>('/products/bulk-price/status', {}, wait);
+          setNote(`4/5 Satıştaki ilanların fiyatı: ${st.done} / ${st.total}`);
+          if (!st.running) { summary.push(`${st.ok} ilanın fiyatı güncellendi`); errs.push(...(st.errors ?? [])); break; }
+        }
+      }
+
+      setNote('5/5 Gönderilecek ilanlar hazırlanıyor…');
+      const noCover = new Set(cover.failedIds);
+      const before = (await post<{ rows: SendStatusRow[] }>('/product-center/bamboo-series/send-status', { store })).rows;
+      const jobs = items.filter((o) => !noCover.has(o.variantId)).flatMap((o) => {
+        const sent = before.find((x) => x.variantId === o.variantId)?.platforms ?? [];
+        const plats = platforms.filter((p) => { const st = sent.find((x) => x.platform === p); return !st || st.state === 'FAILED' || st.state === 'REJECTED'; });
+        return plats.length ? [{ o, plats }] : [];
+      });
+      let ok = 0;
+      let bad = 0;
+      for (const [i, { o, plats }] of jobs.entries()) {
+        setNote(`5/5 Pazaryerlerine gönderiliyor… ${i + 1} / ${jobs.length} (${o.size} cm, ${o.pack}'li)`);
+        try {
+          const { results } = await post<{ results: SendResult[] }>('/publishing/send', { variantIds: [o.variantId], platforms: plats });
+          for (const x of results) { if (x.ok) ok += 1; else { bad += 1; errs.push(`${o.modelCode ?? o.key} · ${x.platform}: ${x.errorMessage ?? 'hata'}`); } }
+        } catch (e) { bad += plats.length; errs.push(`${o.modelCode ?? o.key}: ${(e as Error).message}`); }
+      }
+      summary.push(`${ok} gönderim başarılı${bad ? `, ${bad} hatalı` : ''}`);
+      setNote(`Bitti: ${summary.join(' · ')}. Pazaryeri onayı birkaç saat sürebilir; sonucu "Gönderim sonucunu kontrol et" ile gör.${errs.length ? ' Kırmızı listeye bak; düğmeye tekrar basınca sadece eksik kalanlar denenir.' : ''}`);
+    } catch (e) {
+      setNote(`Yarıda kaldı: ${(e as Error).message}${summary.length ? ` (Yapılanlar: ${summary.join(' · ')})` : ''} — düğmeye tekrar bas, kaldığı yerden devam eder.`);
+    } finally {
+      setErrors(errs);
+      await loadOpened();
+      await reload();
+      setBusy('');
+    }
   }
 
   async function uploadOwnCovers() {
@@ -511,7 +602,15 @@ function ApplyPanel({ store, missing, priceUpdates, manualKeys, days, saveSettin
           </button>
         )}
       </div>
-      <div className="mb-3 text-xs text-slate-600">Önce yukarıdaki ayarlarla tablodaki fiyatları kontrol edin. Butonlar fiyat ayarlarını da kaydeder.</div>
+      {store === 'ERHAN' && (
+        <div className="mb-3 rounded-md border-2 border-amber-500 bg-amber-50 p-3">
+          <div className="font-bold">Hepsini tek seferde yap</div>
+          <div className="my-1 text-xs text-slate-600">50–250 cm, 5&apos;li ve 10&apos;lu 42 paket: eksik ilanları açar, ölçülü kapağını yapar, {platforms.join(', ')} hesaplarına gönderir ve satıştakilerin fiyatını listeye çeker. Site %25 altında kalır. Bitene kadar bu sayfayı kapatma.</div>
+          <button type="button" className="btn btn-primary w-full" disabled={!!busy} onClick={() => void runAll()}>{busy === 'all' ? 'Yapılıyor…' : 'Hepsini aç ve aynı fiyatla gönder'}</button>
+          {busy === 'all' && note && <div className="mt-2 font-medium">{note}</div>}
+        </div>
+      )}
+      <div className="mb-3 text-xs text-slate-600">Adım adım yapmak istersen: önce yukarıdaki ayarlarla tablodaki fiyatları kontrol edin. Butonlar fiyat ayarlarını da kaydeder.</div>
       <div className="grid gap-3 md:grid-cols-4">
         <div className={step}>
           <div className="font-semibold">A) Eksik ilanları aç</div>
@@ -1022,12 +1121,15 @@ export default function BambooSeriesPage() {
 
       {store === 'ERHAN' && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
-          <span><b>Aralık 2026 kampanya fiyatları</b> (piyasa araştırması, 50–200 cm 10&apos;lu + 5&apos;li 100/200): Trendyol fiyatı → site %25 altı → Instagram site −%20.</span>
-          <button type="button" className="btn !py-1 text-sm" onClick={() => { setPrices((m) => ({ ...m, ...Object.fromEntries(Object.entries(CAMPAIGN_PRICES_2026_12).map(([k, v]) => [k, String(v)])) })); setMessage('Kampanya fiyatları tabloya yazıldı. Kontrol et, sonra E) adımında "Sadece elle fiyat yazılan satırlar" işaretliyken fiyatları güncelle.'); }}>Fiyatları tabloya doldur</button>
+          <span><b>Ocak 2027 tek fiyat listesi</b> (50–250 cm, 10&apos;lu ve 5&apos;li, 42 satır): her pazaryerinde aynı fiyat, site %25 altı.</span>
+          <button type="button" className="btn !py-1 text-sm" onClick={() => { setPrices((m) => ({ ...m, ...Object.fromEntries(Object.entries(PRICE_LIST_2027_01).map(([k, v]) => [k, String(v)])) })); setMessage('Ocak 2027 fiyatları tabloya yazıldı. Kontrol et, sonra E) adımında "Sadece elle fiyat yazılan satırlar" işaretliyken fiyatları güncelle.'); }}>Fiyatları tabloya doldur</button>
         </div>
       )}
 
-      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} manualKeys={Object.entries(prices).filter(([, v]) => Number(v) > 0).map(([k]) => k)} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} reload={() => load()} />}
+      {s && <ApplyPanel key={store} store={store} missing={s.missing} priceUpdates={s.priceUpdates} manualKeys={Object.entries(prices).filter(([, v]) => Number(v) > 0).map(([k]) => k)} days={Number(days) || 90} saveSettings={async () => { await api('/product-center/bamboo-series/settings', { method: 'POST', json: pricing() }); }} savePriceList={async () => {
+        const body = pricing();
+        await api('/product-center/bamboo-series/settings', { method: 'POST', json: { ...body, prices: { ...(body.prices as Record<string, string>), ...PRICE_LIST_2027_01 } } });
+      }} reload={() => load()} />}
 
       {s && (
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-5">
