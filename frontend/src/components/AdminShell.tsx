@@ -12,7 +12,6 @@ import {
   ChevronRight,
   CircleDollarSign,
   Factory,
-  Flower2,
   Globe,
   Home,
   Edit3,
@@ -65,7 +64,7 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/pazaryeri-esitle', label: 'Pazaryerleri = Trendyol', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/toplu-zam', label: 'Toplu Zam / İndirim', icon: Boxes, roles: OWNER_ONLY },
       { href: '/stok-eritme', label: 'Stok Eritme (Nakit Satış)', icon: Boxes, roles: OWNER_ONLY },
-      { href: '/products/ortak-stok', label: 'Ortak Stok (Erhan + Flora)', icon: Boxes, roles: OWNER_ONLY },
+      { href: '/products/ortak-stok', label: 'Ortak Stok', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/boy-serisi', label: 'Boy Serisi Oluştur', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/kombinasyon', label: 'Bambu Paravan / Kombinasyon İlan', icon: Boxes, roles: OWNER_ONLY },
       { href: '/products/bambu-serisi', label: "Bambu Paket Serisi (5'li + 10'lu, 50–250)", icon: Boxes, roles: OWNER_ONLY },
@@ -105,17 +104,6 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/sales', label: 'Satış Merkezi', icon: ShoppingCart, roles: OWNER_MANAGER, enabled: process.env.NEXT_PUBLIC_ENABLE_SALES_CENTER === 'true' },
       { href: '/crm', label: 'CRM', icon: Users, roles: OWNER_MANAGER },
       { href: '/musteri-sorulari', label: 'Müşteri Soruları', icon: MessageSquare, roles: OWNER_MANAGER },
-    ],
-  },
-  {
-    // Flora Yapay Çiçek mağazası — Erhan Flowers'tan tamamen ayrı ekranlar
-    section: 'Flora',
-    icon: Flower2,
-    items: [
-      { href: '/flora/urunler', label: 'Flora Ürün Yükleme', icon: Flower2, roles: OWNER_MANAGER },
-      { href: '/flora/saksisiz-kopya', label: 'Erhan Çok Satanları → Saksısız', icon: Flower2, roles: OWNER_ONLY },
-      { href: '/flora/kapat', label: 'Flora Mağazasını Kapat', icon: Flower2, roles: OWNER_ONLY },
-      { href: '/orders?magaza=FLORA', label: 'Flora Siparişleri', icon: ShoppingCart, roles: OWNER_MANAGER },
     ],
   },
   {
