@@ -76,11 +76,14 @@ type Row = {
   changePercent: number | null;
 };
 
-/** 17.12.2026 piyasa araştırması: Trendyol fiyatı (site = %25 altı, Instagram = site −%20, kargo bizden). Sadece Erhan. */
-const CAMPAIGN_PRICES_2026_12: Record<string, number> = {
-  '10-50': 589, '10-60': 734, '10-70': 794, '10-80': 859, '10-90': 934, '10-100': 994, '10-110': 1059, '10-120': 1124,
-  '10-130': 1229, '10-140': 1379, '10-150': 1529, '10-160': 1569, '10-170': 1609, '10-180': 1649, '10-190': 1699, '10-200': 1749,
-  '5-100': 599, '5-200': 1049,
+/** Ocak 2027 tek fiyat listesi (kullanıcı onayı 02.01.2027): her pazaryerinde bu fiyat, site = %25 altı. Sadece Erhan. */
+const PRICE_LIST_2027_01: Record<string, number> = {
+  '10-50': 719, '10-60': 799, '10-70': 869, '10-80': 939, '10-90': 1019, '10-100': 1079, '10-110': 1149,
+  '10-120': 1219, '10-130': 1319, '10-140': 1479, '10-150': 1649, '10-160': 1699, '10-170': 1749, '10-180': 1799,
+  '10-190': 1849, '10-200': 1899, '10-210': 1999, '10-220': 2099, '10-230': 2199, '10-240': 2299, '10-250': 2399,
+  '5-50': 449, '5-60': 499, '5-70': 539, '5-80': 579, '5-90': 619, '5-100': 649, '5-110': 689,
+  '5-120': 729, '5-130': 789, '5-140': 879, '5-150': 969, '5-160': 999, '5-170': 1029, '5-180': 1059,
+  '5-190': 1089, '5-200': 1129, '5-210': 1189, '5-220': 1249, '5-230': 1309, '5-240': 1369, '5-250': 1429,
 };
 
 type Pack = { count: number; boxWidthCm: number; boxHeightCm: number; packLabor: number; packOverhead: number; packExpense: number };
@@ -1022,8 +1025,8 @@ export default function BambooSeriesPage() {
 
       {store === 'ERHAN' && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
-          <span><b>Aralık 2026 kampanya fiyatları</b> (piyasa araştırması, 50–200 cm 10&apos;lu + 5&apos;li 100/200): Trendyol fiyatı → site %25 altı → Instagram site −%20.</span>
-          <button type="button" className="btn !py-1 text-sm" onClick={() => { setPrices((m) => ({ ...m, ...Object.fromEntries(Object.entries(CAMPAIGN_PRICES_2026_12).map(([k, v]) => [k, String(v)])) })); setMessage('Kampanya fiyatları tabloya yazıldı. Kontrol et, sonra E) adımında "Sadece elle fiyat yazılan satırlar" işaretliyken fiyatları güncelle.'); }}>Fiyatları tabloya doldur</button>
+          <span><b>Ocak 2027 tek fiyat listesi</b> (50–250 cm, 10&apos;lu ve 5&apos;li, 42 satır): her pazaryerinde aynı fiyat, site %25 altı.</span>
+          <button type="button" className="btn !py-1 text-sm" onClick={() => { setPrices((m) => ({ ...m, ...Object.fromEntries(Object.entries(PRICE_LIST_2027_01).map(([k, v]) => [k, String(v)])) })); setMessage('Ocak 2027 fiyatları tabloya yazıldı. Kontrol et, sonra E) adımında "Sadece elle fiyat yazılan satırlar" işaretliyken fiyatları güncelle.'); }}>Fiyatları tabloya doldur</button>
         </div>
       )}
 
