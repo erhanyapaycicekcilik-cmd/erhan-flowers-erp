@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
@@ -8,6 +9,16 @@ import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { PrismaModule } from '../prisma/prisma.module';
 
+// Koddaki varsayılan anahtar herkesçe bilinebilir. Canlıda JWT_SECRET yoksa geçici rastgele anahtar kullanılır:
+// sistem çalışır ama her yeniden başlatmada herkes tekrar giriş yapar (sahte oturum üretilemez).
+function jwtSecret(configured?: string): string {
+  const value = (configured ?? '').trim();
+  if (process.env.NODE_ENV !== 'production') return value || 'local-dev-secret';
+  if (value && value !== 'local-dev-secret') return value;
+  new Logger('AuthModule').error('JWT_SECRET tanımlı değil! Geçici anahtar kullanılıyor; backend/.env.production dosyasına JWT_SECRET ekleyin.');
+  return randomBytes(48).toString('hex');
+}
+
 @Module({
   imports: [
     PrismaModule,
@@ -15,7 +26,7 @@ import { PrismaModule } from '../prisma/prisma.module';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET') ?? 'local-dev-secret',
+        secret: jwtSecret(config.get<string>('JWT_SECRET')),
         signOptions: { expiresIn: '30d' },
       }),
     }),

@@ -1,11 +1,11 @@
 'use server'
 import { adminSecret } from '@/lib/admin-secret'
+import { ADMIN_COOKIE, ADMIN_SESSION_SECONDS, adminPassword, createAdminSession, safeEqual } from '@/lib/admin-session'
+import { requireAdmin } from '@/lib/require-admin'
 
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'erhan2024'
-const COOKIE_NAME = 'admin_auth'
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8101'
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3200'
 
@@ -18,16 +18,55 @@ async function revalidateSite() {
   }).catch(() => null)
 }
 
-export async function adminLogin(form: FormData) {
-  const password = form.get('password')?.toString() || ''
-  if (password !== ADMIN_PASSWORD) {
-    return { error: 'Şifre hatalı. Tekrar deneyin.' }
+// Şifre denemesi sınırı: aynı IP'den 15 dakikada en fazla 8 hatalı deneme
+const FAIL_WINDOW_MS = 15 * 60 * 1000
+const MAX_FAILS = 8
+const failures = new Map<string, { count: number; since: number }>()
+
+/** Panel şifresi tanımlı değilse ERP sistem sahibi hesabının şifresi geçerlidir. */
+async function isOwnerPassword(password: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_URL}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: process.env.ADMIN_OWNER_EMAIL || 'owner@erhanflowers.com', password }),
+      cache: 'no-store',
+    })
+    if (!res.ok) return false
+    const data = await res.json()
+    return data?.user?.role === 'OWNER'
+  } catch {
+    return false
   }
+}
+
+export async function adminLogin(form: FormData): Promise<{ ok?: boolean; error?: string }> {
+  const h = await headers()
+  const ip = h.get('cf-connecting-ip') || h.get('x-forwarded-for')?.split(',')[0]?.trim() || 'bilinmiyor'
+  const now = Date.now()
+  for (const [key, f] of failures) if (now - f.since > FAIL_WINDOW_MS) failures.delete(key)
+  if ((failures.get(ip)?.count ?? 0) >= MAX_FAILS) {
+    return { error: 'Çok fazla hatalı deneme. 15 dakika sonra tekrar deneyin.' }
+  }
+
+  const password = form.get('password')?.toString() || ''
+  const expected = adminPassword()
+  const ok = !!password && (expected ? safeEqual(password, expected) : await isOwnerPassword(password))
+  if (!ok) {
+    const f = failures.get(ip) ?? { count: 0, since: now }
+    failures.set(ip, { ...f, count: f.count + 1 })
+    return { error: expected ? 'Şifre hatalı. Tekrar deneyin.' : 'Şifre hatalı. ERP sistem sahibi şifrenizi yazın.' }
+  }
+  failures.delete(ip)
+
+  const session = await createAdminSession()
+  if (!session) return { error: 'Sunucuda yönetim anahtarı tanımlı değil.' }
   const jar = await cookies()
-  jar.set(COOKIE_NAME, password, {
+  jar.set(ADMIN_COOKIE, session, {
     httpOnly: true,
+    sameSite: 'lax',
     secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 24 * 7, // 7 gün
+    maxAge: ADMIN_SESSION_SECONDS,
     path: '/',
   })
   return { ok: true }
@@ -35,11 +74,12 @@ export async function adminLogin(form: FormData) {
 
 export async function adminLogout() {
   const jar = await cookies()
-  jar.delete(COOKIE_NAME)
+  jar.delete(ADMIN_COOKIE)
   redirect('/admin/login')
 }
 
 export async function createProduct(form: FormData) {
+  await requireAdmin()
   const secret = adminSecret()
   const data = {
     name: form.get('name'),
@@ -72,6 +112,7 @@ export async function createProduct(form: FormData) {
 }
 
 export async function deleteProduct(id: number) {
+  await requireAdmin()
   const res = await fetch(`${API_URL}/public/catalog/products/${id}`, {
     method: 'DELETE',
   })
@@ -82,6 +123,7 @@ export async function deleteProduct(id: number) {
 
 /** Ürün adına göre otomatik kategori ataması */
 export async function triggerRecategorize(): Promise<{ error?: string; data?: unknown }> {
+  await requireAdmin()
   try {
     const secret = adminSecret()
     const res = await fetch(`${API_URL}/public/catalog/admin/recategorize?secret=${secret}`, {
@@ -102,6 +144,7 @@ export async function updateProductCategory(
   category: string,
   subCategory?: string | null,
 ): Promise<{ ok?: boolean; error?: string }> {
+  await requireAdmin()
   try {
     const secret = adminSecret()
     const res = await fetch(`${API_URL}/public/catalog/admin/set-category?secret=${secret}`, {
@@ -123,6 +166,7 @@ export async function bulkPriceAdjust(params: {
   changePercent: number
   dryRun?: boolean
 }): Promise<{ error?: string; updated?: number; skipped?: number; preview?: Array<{ id: number; name: string; oldSitePrice: number; newSitePrice: number; oldMarketPrice: number; newMarketPrice: number }> }> {
+  await requireAdmin()
   try {
     const secret = adminSecret()
     const res = await fetch(`${API_URL}/public/catalog/admin/bulk-price-adjust?secret=${secret}`, {
@@ -142,6 +186,7 @@ export async function bulkPriceAdjust(params: {
 
 /** Trendyol'dan ürünleri çek ve siteyi revalidate et */
 export async function triggerTrendyolSync(): Promise<{ error?: string; data?: unknown }> {
+  await requireAdmin()
   try {
     const secret = adminSecret()
     const res = await fetch(`${API_URL}/public/catalog/admin/trendyol-sync?secret=${secret}`, {
@@ -163,6 +208,7 @@ export async function triggerTrendyolSync(): Promise<{ error?: string; data?: un
 
 /** Ürün videosunu kaydet — anahtar sunucuda kalır (eskiden tarayıcıdan gönderiliyordu) */
 export async function setProductVideo(productId: number, videoUrl: string | null): Promise<{ error?: string }> {
+  await requireAdmin()
   const res = await fetch(`${API_URL}/public/catalog/admin/set-video?secret=${encodeURIComponent(adminSecret())}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

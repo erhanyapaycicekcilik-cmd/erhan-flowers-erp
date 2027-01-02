@@ -3,6 +3,10 @@ import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 
+/** Personel/yönetici oturum anahtarının türü; site üyelerinde CUSTOMER_TOKEN_TYPE */
+export const STAFF_TOKEN_TYPE = 'staff';
+export const CUSTOMER_TOKEN_TYPE = 'customer';
+
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
@@ -19,7 +23,13 @@ export class AuthGuard implements CanActivate {
     }
 
     try {
-      const payload = await this.jwt.verifyAsync<{ sub: number }>(token);
+      const payload = await this.jwt.verifyAsync<{ sub: number; typ?: string; email?: string }>(token);
+      // Site üyesi (web_customers) anahtarı ERP'de geçmez. Üye ve personel id'leri çakışabilir:
+      // eskiden 1 numaralı üye ERP'ye 1 numaralı kullanıcının (sistem sahibi) yetkisiyle girebiliyordu.
+      // typ'siz eski üye anahtarları `email` taşıdığı için tanınır; personel anahtarında email yoktur.
+      if (payload.typ ? payload.typ !== STAFF_TOKEN_TYPE : payload.email !== undefined) {
+        throw new UnauthorizedException('Oturum geçersiz.');
+      }
       const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
 
       if (!user || user.status !== 'ACTIVE') {

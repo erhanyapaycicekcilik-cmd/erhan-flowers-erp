@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
+import { STAFF_TOKEN_TYPE } from './auth.guard';
 
 @Injectable()
 export class AuthService {
@@ -24,7 +25,7 @@ export class AuthService {
       throw new UnauthorizedException('E-posta veya şifre hatalı.');
     }
 
-    const token = await this.jwt.signAsync({ sub: user.id, rememberMe });
+    const token = await this.jwt.signAsync({ sub: user.id, typ: STAFF_TOKEN_TYPE, rememberMe });
     await this.prisma.user.update({
       where: { id: user.id },
       data: { rememberToken: rememberMe ? token : null },

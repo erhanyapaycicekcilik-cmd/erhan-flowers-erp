@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { ADMIN_COOKIE, isValidAdminSession } from '@/lib/admin-session'
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'erhan2024'
-const COOKIE_NAME = 'admin_auth'
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://api.erhanflowers.com'
 
 const SKIP_PREFIXES = ['/_next/', '/favicon', '/images/', '/icons/', '/api/']
@@ -25,7 +24,7 @@ function trackVisit(request: NextRequest) {
   }).catch(() => {})
 }
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   trackVisit(request)
 
   const { pathname } = request.nextUrl
@@ -43,8 +42,7 @@ export function middleware(request: NextRequest) {
   if (!pathname.startsWith('/admin')) return NextResponse.next()
   if (pathname === '/admin/login') return NextResponse.next()
 
-  const auth = request.cookies.get(COOKIE_NAME)?.value
-  if (auth === ADMIN_PASSWORD) return NextResponse.next()
+  if (await isValidAdminSession(request.cookies.get(ADMIN_COOKIE)?.value)) return NextResponse.next()
 
   const loginUrl = new URL('/admin/login', request.url)
   loginUrl.searchParams.set('from', pathname)

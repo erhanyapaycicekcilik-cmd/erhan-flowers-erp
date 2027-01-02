@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { PrismaClient, RecordStatus, UserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 
@@ -73,12 +74,16 @@ const masterFamilies = [
 ];
 
 async function main() {
-  const passwordHash = await bcrypt.hash('ErhanFlowers123!', 12);
-  const staffPasswordHash = await bcrypt.hash('123456', 12);
+  // Depoda yazılı şifre yok: SEED_OWNER_PASSWORD / SEED_STAFF_PASSWORD verilmezse rastgele üretilip ekrana yazılır.
+  const ownerPassword = process.env.SEED_OWNER_PASSWORD || randomBytes(9).toString('base64url');
+  const staffPassword = process.env.SEED_STAFF_PASSWORD || randomBytes(9).toString('base64url');
+  const passwordHash = await bcrypt.hash(ownerPassword, 12);
+  const staffPasswordHash = await bcrypt.hash(staffPassword, 12);
+  console.log(`Yeni açılan hesaplar için şifreler — sistem sahibi: ${ownerPassword} · personel: ${staffPassword} (var olan hesapların şifresi değişmez)`);
 
   await prisma.user.upsert({
     where: { email: 'owner@erhanflowers.com' },
-    update: { passwordHash, role: UserRole.OWNER, status: RecordStatus.ACTIVE },
+    update: { role: UserRole.OWNER, status: RecordStatus.ACTIVE },
     create: {
       name: 'Erhan Flowers Owner',
       email: 'owner@erhanflowers.com',
@@ -90,7 +95,7 @@ async function main() {
 
   await prisma.user.upsert({
     where: { email: 'personel@erhanflowers.com' },
-    update: { passwordHash: staffPasswordHash, role: UserRole.STAFF, status: RecordStatus.ACTIVE },
+    update: { role: UserRole.STAFF, status: RecordStatus.ACTIVE },
     create: {
       name: 'Erhan Flowers Personel',
       email: 'personel@erhanflowers.com',

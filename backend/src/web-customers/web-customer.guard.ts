@@ -1,5 +1,6 @@
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common'
 import { JwtService } from '@nestjs/jwt'
+import { CUSTOMER_TOKEN_TYPE } from '../auth/auth.guard'
 
 @Injectable()
 export class WebCustomerGuard implements CanActivate {
@@ -12,6 +13,8 @@ export class WebCustomerGuard implements CanActivate {
 
     try {
       const payload = this.jwt.verify(auth.slice(7))
+      // Personel anahtarı üye hesabı açmaz (id'ler çakışabilir); typ'siz eski üye anahtarında email vardır
+      if (payload.typ ? payload.typ !== CUSTOMER_TOKEN_TYPE : payload.email === undefined) throw new Error('tür')
       req.customerId = payload.sub
       return true
     } catch {

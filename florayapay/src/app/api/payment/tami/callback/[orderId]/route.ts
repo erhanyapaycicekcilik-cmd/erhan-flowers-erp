@@ -35,16 +35,16 @@ async function handleCallback(orderId: string, params: Record<string, string>): 
   }
 }
 
-export async function GET(req: NextRequest, { params }: { params: { orderId: string } }) {
-  const orderId = decodeURIComponent(params.orderId)
+export async function GET(req: NextRequest, { params }: { params: Promise<{ orderId: string }> }) {
+  const orderId = decodeURIComponent((await params).orderId)
   console.log('[tami callback path GET] url:', req.url, 'orderId:', orderId)
   const qp: Record<string, string> = {}
   req.nextUrl.searchParams.forEach((v, k) => { qp[k] = v })
   return handleCallback(orderId, qp)
 }
 
-export async function POST(req: NextRequest, { params }: { params: { orderId: string } }) {
-  const orderId = decodeURIComponent(params.orderId)
+export async function POST(req: NextRequest, { params }: { params: Promise<{ orderId: string }> }) {
+  const orderId = decodeURIComponent((await params).orderId)
   console.log('[tami callback path POST] url:', req.url, 'orderId:', orderId)
   const qp: Record<string, string> = {}
   req.nextUrl.searchParams.forEach((v, k) => { qp[k] = v })

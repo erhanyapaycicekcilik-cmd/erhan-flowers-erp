@@ -13,16 +13,17 @@ import { JsonLd } from '@/components/seo/JsonLd'
 import { breadcrumbSchema } from '@/lib/seo/schemas'
 
 interface PageProps {
-  searchParams: {
+  searchParams: Promise<{
     kategori?: string
     altkategori?: string
     q?: string
     sayfa?: string
     sirala?: string
-  }
+  }>
 }
 
-export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
+export async function generateMetadata(props: PageProps): Promise<Metadata> {
+  const searchParams = await props.searchParams
   const categoryName = searchParams.kategori
     ? searchParams.kategori.replace(/-/g, ' ')
     : null
@@ -50,7 +51,8 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
   }
 }
 
-export default async function ProductsPage({ searchParams }: PageProps) {
+export default async function ProductsPage(props: PageProps) {
+  const searchParams = await props.searchParams
   const [categories, subCategories, response, groups] = await Promise.all([
     getCategories(),
     searchParams.kategori ? getSubCategories(searchParams.kategori) : Promise.resolve([]),

@@ -12,6 +12,25 @@ services:
     volumes:
       - postgres_prod_data:/var/lib/postgresql/data
 
+  # Her gece ~03:00 (TR) veritabanı yedeği → sunucuda /opt/erp/backups (14 gün + ayın 1'leri 6 ay)
+  db-backup:
+    image: postgres:16-alpine
+    container_name: erhan-flowers-db-backup-prod
+    restart: unless-stopped
+    networks:
+      - erp_net
+    depends_on:
+      - postgres
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-erhanflowers}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-erhan_flowers_panel}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/db-backup.sh:/db-backup.sh:ro
+    entrypoint: ["sh", "/db-backup.sh"]
+
   backend:
     image: ghcr.io/erhanyapaycicekcilik-cmd/erhan-flowers-backend:latest
     container_name: erhan-flowers-backend-prod
@@ -60,7 +79,8 @@ services:
     networks:
       - erp_net
     environment:
-      ADMIN_PASSWORD: ${FLORAYAPAY_ADMIN_PASSWORD:-erhan2024}
+      # Site yönetim paneli şifresi; boşsa ERP sistem sahibi şifresiyle girilir (varsayılan şifre yok)
+      ADMIN_PASSWORD: ${FLORAYAPAY_ADMIN_PASSWORD:-}
       SITE_URL: ${SITE_URL:-https://www.erhanflowers.com}
       NEXT_PUBLIC_APP_URL: ${SITE_URL:-https://www.erhanflowers.com}
       NEXT_PUBLIC_API_URL: ${API_URL:-https://api.erhanflowers.com}

@@ -24,10 +24,11 @@ import { ProductVideo } from '@/components/product/ProductVideo'
 const SITE_URL = process.env.SITE_URL || 'https://www.erhanflowers.com'
 
 interface PageProps {
-  params: { slug: string }
+  params: Promise<{ slug: string }>
 }
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+export async function generateMetadata(props: PageProps): Promise<Metadata> {
+  const params = await props.params
   const product = await getProductBySlug(params.slug)
   if (!product) return { title: 'Ürün Bulunamadı' }
 
@@ -60,7 +61,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 }
 
-export default async function ProductDetailPage({ params }: PageProps) {
+export default async function ProductDetailPage(props: PageProps) {
+  const params = await props.params
   const product = await getProductBySlug(params.slug)
   if (!product) {
     // Ürün satıştan kalkmış / kodu değişmiş: boş 404 yerine adıyla arama sonuçlarına gönder

@@ -134,18 +134,17 @@ export class OrderSyncService {
     }
   }
 
-  async runSync(): Promise<{ processed: number; newOrders: number; stockDeductions: number }> {
+  async runSync(): Promise<{ processed: number; newOrders: number }> {
     const credentials = await this.loadCredentials();
     if (!credentials) {
       this.logger.warn('Trendyol credentials bulunamadi, sync atlanıyor.');
-      return { processed: 0, newOrders: 0, stockDeductions: 0 };
+      return { processed: 0, newOrders: 0 };
     }
 
     const orders = await this.fetchOrders(credentials);
     this.logger.log(`Trendyol'dan ${orders.length} siparis cekildi.`);
 
     let newOrders = 0;
-    let stockDeductions = 0;
 
     for (const order of orders) {
       const externalOrderId = this.text(order.shipmentPackageId ?? order.orderNumber ?? order.id);
@@ -164,18 +163,6 @@ export class OrderSyncService {
             where: { id: existing.id },
             data: { status: newStatus, updatedAt: new Date() },
           });
-        }
-        // Retry stock deduction if it was skipped previously
-        if (!existing.stockDeducted) {
-          const lines: TrendyolOrderLine[] = Array.isArray(order.lines) ? order.lines : [];
-          for (const line of lines) {
-            const barcode = line.barcode ? String(line.barcode) : null;
-            const sku = line.merchantSku ? String(line.merchantSku) : null;
-            const qty = Number(line.quantity ?? 1);
-            const orderNumber = this.text(order.orderNumber ?? order.id);
-            await this.deductRecipeStock(barcode, sku, qty, existing.id, `TRENDYOL_ORDER_${existing.id}`, `Trendyol siparis: ${orderNumber}`);
-          }
-          await this.prisma.marketplaceOrder.update({ where: { id: existing.id }, data: { stockDeducted: true } });
         }
         continue;
       }
@@ -208,7 +195,7 @@ export class OrderSyncService {
       });
       newOrders++;
 
-      // Save order items and deduct stock
+      // Satırları kaydet. Stok burada DÜŞMEZ: tek düşüm yeri IntegrationsService.importExternalOrder
       for (const line of lines) {
         const barcode = line.barcode ? String(line.barcode) : null;
         const sku = line.merchantSku ? String(line.merchantSku) : null;
@@ -261,53 +248,6 @@ export class OrderSyncService {
             productImageUrl: lineImageUrl || null,
           },
         });
-
-        // Deduct stock if stock card found and quantity > 0
-        // Check if this SKU has multi-component recipe
-        const components = sku ? await this.prisma.$queryRaw<Array<{ stock_card_id: number; quantity: number }>>`
-          SELECT stock_card_id, quantity FROM marketplace_sku_components
-          WHERE platform = ${this.platform} AND external_sku = ${sku}
-        ` : [];
-
-        if (components.length > 0) {
-          // Deduct from each component
-          for (const comp of components) {
-            const compCard = await this.prisma.stockCard.findFirst({ where: { id: comp.stock_card_id }, select: { id: true, stockQuantity: true, unit: true } });
-            if (!compCard) continue;
-            const deductQty = Number(comp.quantity) * qty;
-            const prev = Number(compCard.stockQuantity);
-            const next = prev - deductQty;
-            const eventKey = `TRENDYOL_ORDER_${savedOrder.id}_SC_${compCard.id}`;
-            const exists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-            if (!exists) {
-              await this.prisma.$transaction([
-                this.prisma.stockCard.update({ where: { id: compCard.id }, data: { stockQuantity: next, lastMovementAt: new Date() } }),
-                this.prisma.stockMovement.create({ data: { stockCardId: compCard.id, type: 'OUT', quantity: -deductQty, unit: compCard.unit, previousStock: prev, nextStock: next, note: `Trendyol siparis: ${orderNumber}`, referenceType: 'MARKETPLACE_ORDER', referenceId: String(savedOrder.id), eventKey } }),
-              ]);
-              stockDeductions++;
-            }
-          }
-        } else if (stockCard) {
-          const prevStock = Number(stockCard.stockQuantity);
-          const deductQty = qty;
-          const nextStock = prevStock - deductQty;
-          const eventKey = `TRENDYOL_ORDER_${savedOrder.id}_SC_${stockCard.id}`;
-          const alreadyExists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-          if (!alreadyExists) {
-            await this.prisma.$transaction([
-              this.prisma.stockCard.update({ where: { id: stockCard.id }, data: { stockQuantity: nextStock, lastMovementAt: new Date() } }),
-              this.prisma.stockMovement.create({ data: { stockCardId: stockCard.id, type: 'OUT', quantity: -deductQty, unit: stockCard.unit, previousStock: prevStock, nextStock, note: `Trendyol siparis: ${orderNumber}`, referenceType: 'MARKETPLACE_ORDER', referenceId: String(savedOrder.id), eventKey } }),
-            ]);
-            stockDeductions++;
-          }
-        }
-
-        // Deduct recipe components from stock
-        await this.deductRecipeStock(barcode, sku, qty, savedOrder.id, `TRENDYOL_ORDER_${savedOrder.id}`, `Trendyol siparis: ${orderNumber}`);
-        // Also deduct Product.stockQuantity by barcode
-        if (barcode) {
-          await this.deductProductStock(barcode, qty, `TRENDYOL_ORDER_${savedOrder.id}`, `Trendyol siparis: ${orderNumber}`);
-        }
       }
 
       // Mark order as stock deducted
@@ -332,8 +272,8 @@ export class OrderSyncService {
     const fetchedTyIds = this.candidateIds(orders as unknown as Array<Record<string, unknown>>);
     await this.markMissingAsDelivered('TRENDYOL', fetchedTyIds);
 
-    this.logger.log(`Sync tamamlandi: ${newOrders} yeni siparis, ${stockDeductions} stok dusumu.`);
-    return { processed: orders.length, newOrders, stockDeductions };
+    this.logger.log(`Sync tamamlandi: ${newOrders} yeni siparis.`);
+    return { processed: orders.length, newOrders };
   }
 
   async getTrendyolCreds(): Promise<Record<string, string> | null> {
@@ -489,7 +429,7 @@ export class OrderSyncService {
     return { ok: true };
   }
 
-  async runN11Sync(): Promise<{ processed: number; newOrders: number; stockDeductions: number }> {
+  async runN11Sync(): Promise<{ processed: number; newOrders: number }> {
     const rows = await this.prisma.$queryRaw<Array<{ credentialType: string; encryptedValue: string }>>`
       SELECT cc.credential_type AS "credentialType", cc.encrypted_value AS "encryptedValue"
       FROM channel_credentials cc
@@ -509,7 +449,7 @@ export class OrderSyncService {
         if (row.credentialType === 'API_SECRET') creds.API_SECRET = val;
       } catch { /* skip */ }
     }
-    if (!creds.API_KEY || !creds.API_SECRET) { this.logger.warn('N11 credentials bulunamadi.'); return { processed: 0, newOrders: 0, stockDeductions: 0 }; }
+    if (!creds.API_KEY || !creds.API_SECRET) { this.logger.warn('N11 credentials bulunamadi.'); return { processed: 0, newOrders: 0 }; }
 
     const apiBase = (process.env.N11_API_URL ?? 'https://api.n11.com').replace(/\/+$/, '');
     const lookback = Date.now() - this.lookbackDays * 24 * 60 * 60 * 1000;
@@ -533,7 +473,7 @@ export class OrderSyncService {
     }
 
     this.logger.log(`N11'den ${allOrders.length} siparis cekildi.`);
-    let newOrders = 0; let stockDeductions = 0;
+    let newOrders = 0;
 
     for (const order of allOrders) {
       const externalOrderId = String(order.id ?? order.shipmentPackageId ?? '');
@@ -592,28 +532,6 @@ export class OrderSyncService {
         await this.prisma.marketplaceOrderItem.create({
           data: { orderId: savedOrder.id, productName: String(line.productName ?? 'Bilinmeyen Urun'), sku, barcode, quantity: qty, unitPrice, totalPrice: qty * unitPrice, stockCardId: stockCard?.id ?? null, productImageUrl: n11ImageUrl },
         });
-
-        if (stockCard) {
-          const prev = Number(stockCard.stockQuantity);
-          const deduct = qty;
-          const next = prev - deduct;
-          const eventKey = `N11_ORDER_${savedOrder.id}_SC_${stockCard.id}`;
-          const exists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-          if (!exists) {
-            await this.prisma.$transaction([
-              this.prisma.stockCard.update({ where: { id: stockCard.id }, data: { stockQuantity: next, lastMovementAt: new Date() } }),
-              this.prisma.stockMovement.create({ data: { stockCardId: stockCard.id, type: 'OUT', quantity: -deduct, unit: stockCard.unit, previousStock: prev, nextStock: next, note: `N11 siparis: ${savedOrder.orderNumber}`, referenceType: 'MARKETPLACE_ORDER', referenceId: String(savedOrder.id), eventKey } }),
-            ]);
-            stockDeductions++;
-          }
-        }
-
-        // Deduct recipe components from stock
-        await this.deductRecipeStock(barcode, sku, qty, savedOrder.id, `N11_ORDER_${savedOrder.id}`, `N11 siparis: ${savedOrder.orderNumber}`);
-        // Also deduct Product.stockQuantity by barcode
-        if (barcode) {
-          await this.deductProductStock(barcode, qty, `N11_ORDER_${savedOrder.id}`, `N11 siparis: ${savedOrder.orderNumber}`);
-        }
       }
       await this.prisma.marketplaceOrder.update({ where: { id: savedOrder.id }, data: { stockDeducted: true } });
     }
@@ -629,17 +547,17 @@ export class OrderSyncService {
     const fetchedN11Ids = this.candidateIds(allOrders);
     await this.markMissingAsDelivered('N11', fetchedN11Ids);
 
-    this.logger.log(`N11 sync tamamlandi: ${newOrders} yeni siparis, ${stockDeductions} stok dusumu.`);
-    return { processed: allOrders.length, newOrders, stockDeductions };
+    this.logger.log(`N11 sync tamamlandi: ${newOrders} yeni siparis.`);
+    return { processed: allOrders.length, newOrders };
   }
 
-  async runHepsiburadaSync(): Promise<{ processed: number; newOrders: number; stockDeductions: number }> {
+  async runHepsiburadaSync(): Promise<{ processed: number; newOrders: number }> {
     const merchantId = process.env.HEPSIBURADA_MERCHANT_ID ?? '';
     const username = process.env.HEPSIBURADA_USERNAME ?? process.env.HEPSIBURADA_API_KEY ?? '';
     const password = process.env.HEPSIBURADA_PASSWORD ?? process.env.HEPSIBURADA_API_SECRET ?? '';
     if (!merchantId || !username || !password) {
       this.logger.warn('Hepsiburada credentials bulunamadi, sync atlanıyor.');
-      return { processed: 0, newOrders: 0, stockDeductions: 0 };
+      return { processed: 0, newOrders: 0 };
     }
 
     const apiBase = (process.env.HEPSIBURADA_API_URL ?? 'https://oms-external.hepsiburada.com').replace(/\/+$/, '');
@@ -668,7 +586,7 @@ export class OrderSyncService {
     }
 
     this.logger.log(`Hepsiburada'dan ${allOrders.length} siparis cekildi.`);
-    let newOrders = 0; let stockDeductions = 0;
+    let newOrders = 0;
 
     for (const order of allOrders) {
       const externalOrderId = String(order.id ?? order.orderNumber ?? '');
@@ -755,23 +673,6 @@ export class OrderSyncService {
         await this.prisma.marketplaceOrderItem.create({
           data: { orderId: savedOrder.id, productName: String(line.productName ?? line.name ?? 'Bilinmeyen Urun'), sku, barcode, quantity: qty, unitPrice, totalPrice: qty * unitPrice, stockCardId: stockCard?.id ?? null, productImageUrl: hbImageUrl },
         });
-
-        if (stockCard) {
-          const prev = Number(stockCard.stockQuantity);
-          const deduct = qty;
-          const next = prev - deduct;
-          const eventKey = `HB_ORDER_${savedOrder.id}_SC_${stockCard.id}`;
-          const exists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-          if (!exists) {
-            await this.prisma.$transaction([
-              this.prisma.stockCard.update({ where: { id: stockCard.id }, data: { stockQuantity: next, lastMovementAt: new Date() } }),
-              this.prisma.stockMovement.create({ data: { stockCardId: stockCard.id, type: 'OUT', quantity: -deduct, unit: stockCard.unit, previousStock: prev, nextStock: next, note: `Hepsiburada siparis: ${savedOrder.orderNumber}`, referenceType: 'MARKETPLACE_ORDER', referenceId: String(savedOrder.id), eventKey } }),
-            ]);
-            stockDeductions++;
-          }
-        }
-        // Deduct recipe components from stock
-        await this.deductRecipeStock(barcode, sku, qty, savedOrder.id, `HB_ORDER_${savedOrder.id}`, `Hepsiburada siparis: ${savedOrder.orderNumber}`);
       }
       await this.prisma.marketplaceOrder.update({ where: { id: savedOrder.id }, data: { stockDeducted: true } });
     }
@@ -809,8 +710,8 @@ export class OrderSyncService {
       if (cleaned > 0) this.logger.log(`[HEPSIBURADA] ${cleaned} eski siparis DELIVERED yapildi (dogrudan temizleme).`);
     }
 
-    this.logger.log(`Hepsiburada sync tamamlandi: ${newOrders} yeni siparis, ${stockDeductions} stok dusumu.`);
-    return { processed: allOrders.length, newOrders, stockDeductions };
+    this.logger.log(`Hepsiburada sync tamamlandi: ${newOrders} yeni siparis.`);
+    return { processed: allOrders.length, newOrders };
   }
 
   // store: ERHAN = FLORA_ önekli siparişlere dokunmaz; FLORA = sadece FLORA_ önekli marketplace_orders
@@ -1066,96 +967,6 @@ export class OrderSyncService {
     };
   }
 
-  private async deductRecipeStock(barcode: string | null, sku: string | null, orderQty: number, orderId: number, orderPrefix: string, note: string): Promise<void> {
-    // 1) Yeni ProductRecipe sisteminden reçete satırlarını bul (barcode veya modelCode üzerinden Product eşleştir)
-    let newRecipeLines: Array<{ stockCardId: number; quantity: unknown; stockCard: { name: string; unit: string } }> = [];
-    if (barcode || sku) {
-      const product = await this.prisma.product.findFirst({
-        where: {
-          OR: [
-            ...(barcode ? [{ barcode }, { trendyolBarcode: barcode }] : []),
-            ...(sku ? [{ modelCode: sku }] : []),
-          ],
-        },
-        select: {
-          recipe: {
-            select: {
-              items: {
-                select: { stockCardId: true, quantity: true, stockCard: { select: { name: true, unit: true } } },
-              },
-            },
-          },
-        },
-      });
-      if (product?.recipe?.items?.length) {
-        newRecipeLines = product.recipe.items.filter((i) => i.stockCardId);
-      }
-    }
-
-    // 2) Eski productCostDraft sisteminden de al (geriye dönük uyumluluk)
-    let variant = barcode
-      ? await this.prisma.trendyolProductVariant.findFirst({ where: { barcode }, select: { id: true } })
-      : null;
-    if (!variant && sku) {
-      variant = await this.prisma.trendyolProductVariant.findFirst({ where: { OR: [{ proposedModelCode: sku }, { currentModelCode: sku }] }, select: { id: true } });
-    }
-
-    let legacyLines: Array<{ stockCardId: number; quantity: unknown; name: string }> = [];
-    if (variant) {
-      const draft = await this.prisma.productCostDraft.findUnique({
-        where: { variantId: variant.id },
-        select: {
-          items: { select: { stockCardId: true, quantity: true, name: true } },
-          pots: { select: { stockCardId: true, quantity: true, name: true } },
-        },
-      });
-      if (draft) {
-        legacyLines = [
-          ...draft.items.filter((i) => i.stockCardId),
-          ...draft.pots.filter((p) => p.stockCardId),
-        ] as Array<{ stockCardId: number; quantity: unknown; name: string }>;
-      }
-    }
-
-    // Yeni reçete varsa onu kullan, yoksa eskiye bak
-    const useNew = newRecipeLines.length > 0;
-    const allLines: Array<{ stockCardId: number; quantity: unknown; lineName: string }> = useNew
-      ? newRecipeLines.map((l) => ({ stockCardId: l.stockCardId, quantity: l.quantity, lineName: l.stockCard.name }))
-      : legacyLines.map((l) => ({ stockCardId: l.stockCardId, quantity: l.quantity, lineName: l.name }));
-
-    for (const line of allLines) {
-      const deductQty = Number(line.quantity) * orderQty;
-      if (deductQty <= 0) continue;
-      const card = await this.prisma.stockCard.findUnique({
-        where: { id: line.stockCardId },
-        select: { id: true, stockQuantity: true, unit: true },
-      });
-      if (!card) continue;
-      const eventKey = `${orderPrefix}_RECIPE_SC_${card.id}`;
-      const exists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-      if (exists) continue;
-      const prev = Number(card.stockQuantity);
-      const next = prev - deductQty;
-      await this.prisma.$transaction([
-        this.prisma.stockCard.update({ where: { id: card.id }, data: { stockQuantity: next, lastMovementAt: new Date() } }),
-        this.prisma.stockMovement.create({
-          data: {
-            stockCardId: card.id,
-            type: 'OUT',
-            quantity: -deductQty,
-            unit: card.unit,
-            previousStock: prev,
-            nextStock: next,
-            note: `${note} - ${line.lineName}`,
-            referenceType: 'MARKETPLACE_ORDER',
-            referenceId: String(orderId),
-            eventKey,
-          },
-        }),
-      ]);
-    }
-  }
-
   private async deductProductStock(barcode: string, qty: number, orderPrefix: string, note: string): Promise<void> {
     const product = await this.prisma.product.findFirst({
       where: { barcode },
@@ -1298,7 +1109,7 @@ export class OrderSyncService {
       });
       newOrders++;
 
-      // Stok düşümü — aynı depo, ERHAN ile aynı stok kartları kullanılır
+      // Stok burada DÜŞMEZ (importExternalOrder düşer); satırlar sadece kayıt için
       const floraLines: TrendyolOrderLine[] = Array.isArray(order.lines) ? order.lines : [];
       for (const line of floraLines) {
         const barcode = line.barcode ? String(line.barcode) : null;
@@ -1324,44 +1135,6 @@ export class OrderSyncService {
             productImageUrl: floraLineImageUrl,
           },
         }).catch(() => { /* item zaten varsa atla */ });
-
-        const components = sku ? await this.prisma.$queryRaw<Array<{ stock_card_id: number; quantity: number }>>`
-          SELECT stock_card_id, quantity FROM marketplace_sku_components
-          WHERE platform = 'TRENDYOL' AND external_sku = ${sku}
-        ` : [];
-
-        if (components.length > 0) {
-          for (const comp of components) {
-            const compCard = await this.prisma.stockCard.findFirst({ where: { id: comp.stock_card_id }, select: { id: true, stockQuantity: true, unit: true } });
-            if (!compCard) continue;
-            const deductQty = Number(comp.quantity) * qty;
-            const prev = Number(compCard.stockQuantity);
-            const next = prev - deductQty;
-            const eventKey = `FLORA_TRENDYOL_ORDER_${savedFloraOrder.id}_SC_${compCard.id}`;
-            const exists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-            if (!exists) {
-              await this.prisma.$transaction([
-                this.prisma.stockCard.update({ where: { id: compCard.id }, data: { stockQuantity: next, lastMovementAt: new Date() } }),
-                this.prisma.stockMovement.create({ data: { stockCardId: compCard.id, type: 'OUT', quantity: -deductQty, unit: compCard.unit, previousStock: prev, nextStock: next, note: `Flora Trendyol siparis: ${floraOrderNumber}`, referenceType: 'MARKETPLACE_ORDER', referenceId: String(savedFloraOrder.id), eventKey } }),
-              ]);
-            }
-          }
-        } else if (stockCard) {
-          const prevStock = Number(stockCard.stockQuantity);
-          const deductQty = qty;
-          const nextStock = prevStock - deductQty;
-          const eventKey = `FLORA_TRENDYOL_ORDER_${savedFloraOrder.id}_SC_${stockCard.id}`;
-          const alreadyExists = await this.prisma.stockMovement.findUnique({ where: { eventKey } });
-          if (!alreadyExists) {
-            await this.prisma.$transaction([
-              this.prisma.stockCard.update({ where: { id: stockCard.id }, data: { stockQuantity: nextStock, lastMovementAt: new Date() } }),
-              this.prisma.stockMovement.create({ data: { stockCardId: stockCard.id, type: 'OUT', quantity: -deductQty, unit: stockCard.unit, previousStock: prevStock, nextStock, note: `Flora Trendyol siparis: ${floraOrderNumber}`, referenceType: 'MARKETPLACE_ORDER', referenceId: String(savedFloraOrder.id), eventKey } }),
-            ]);
-          }
-        }
-
-        await this.deductRecipeStock(barcode, sku, qty, savedFloraOrder.id, `FLORA_TRENDYOL_ORDER_${savedFloraOrder.id}`, `Flora Trendyol siparis: ${floraOrderNumber}`);
-        if (barcode) await this.deductProductStock(barcode, qty, `FLORA_TRENDYOL_ORDER_${savedFloraOrder.id}`, `Flora Trendyol siparis: ${floraOrderNumber}`);
       }
 
       await this.prisma.marketplaceOrder.update({ where: { id: savedFloraOrder.id }, data: { stockDeducted: true } });

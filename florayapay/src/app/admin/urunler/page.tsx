@@ -7,10 +7,11 @@ import { VideoEditor } from '@/components/admin/VideoEditor'
 import { BulkPriceAdjust } from '@/components/admin/BulkPriceAdjust'
 
 interface PageProps {
-  searchParams: { kategori?: string; q?: string; sayfa?: string }
+  searchParams: Promise<{ kategori?: string; q?: string; sayfa?: string }>
 }
 
-export default async function AdminProductsPage({ searchParams }: PageProps) {
+export default async function AdminProductsPage(props: PageProps) {
+  const searchParams = await props.searchParams
   const [res, categories] = await Promise.all([
     getProducts({
       category: searchParams.kategori,

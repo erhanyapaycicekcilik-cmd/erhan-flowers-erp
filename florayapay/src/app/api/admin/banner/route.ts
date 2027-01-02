@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { cookies } from 'next/headers'
+import { isAdmin } from '@/lib/require-admin'
 
 // In Docker (standalone build): /app/data/banner-config.json (volume-mounted)
 // In local dev: /app/src/lib/banner-config.json (fallback)
@@ -22,10 +22,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const jar = await cookies()
-  const auth = jar.get('admin_auth')?.value
-  const password = process.env.ADMIN_PASSWORD || 'erhan2024'
-  if (auth !== password) {
+  if (!(await isAdmin())) {
     return NextResponse.json({ error: 'Yetkisiz' }, { status: 401 })
   }
   try {
