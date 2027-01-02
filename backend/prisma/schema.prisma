@@ -2767,3 +2767,22 @@ model CargoShipment {
   @@index([status], map: "cargo_shipments_status_idx")
   @@map("cargo_shipments")
 }
+
+/// Eksikler / İstek listesi: personel yazar, sistem sahibi durumunu günceller.
+/// status: NEW | ORDERED (sipariş verildi) | DONE (alındı) | REJECTED (gerek yok)
+model SupplyRequest {
+  id            Int       @id @default(autoincrement())
+  text          String
+  urgent        Boolean   @default(false)
+  status        String    @default("NEW")
+  ownerNote     String?   @map("owner_note")
+  createdById   Int?      @map("created_by_id")
+  /// Kullanıcı sonradan silinse de listede adı kalsın
+  createdByName String    @map("created_by_name")
+  closedAt      DateTime? @map("closed_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@index([status], map: "supply_requests_status_idx")
+  @@map("supply_requests")
+}

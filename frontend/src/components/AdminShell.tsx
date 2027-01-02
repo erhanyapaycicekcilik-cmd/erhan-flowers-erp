@@ -4,12 +4,14 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { PaymentAlertBanner } from './PaymentAlertBanner';
+import { SupplyRequestBanner } from './SupplyRequestBanner';
 import {
   BarChart3,
   Boxes,
   Calculator,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   CircleDollarSign,
   Factory,
   Globe,
@@ -76,6 +78,11 @@ const navGroups: { section: string; icon: LucideIcon; items: NavItem[] }[] = [
       { href: '/stok-raporu', label: 'Stok Hareketleri', icon: Warehouse, roles: OWNER_ONLY },
       { href: '/kategoriler', label: 'Kategoriler & Atama', icon: LayoutGrid, roles: OWNER_MANAGER },
     ],
+  },
+  {
+    section: 'Eksikler',
+    icon: ClipboardList,
+    items: [{ href: '/eksikler', label: 'Eksikler / İstek Listesi', icon: ClipboardList, roles: ALL }],
   },
   {
     section: 'Maliyet',
@@ -152,6 +159,7 @@ const bottomTabs: BottomTab[] = [
   { key: 'products', label: 'Ürünler', icon: Boxes, href: '/products', roles: ALL },
   { key: 'orders', label: 'Siparişler', icon: ShoppingCart, href: '/orders', roles: OWNER_MANAGER },
   { key: 'orders-staff', label: 'Siparişler', icon: ShoppingCart, href: '/staff/orders', roles: ['STAFF'] },
+  { key: 'supplies', label: 'Eksikler', icon: ClipboardList, href: '/eksikler', roles: ['STAFF'] },
   { key: 'integrations', label: 'Pazaryeri', icon: PlugZap, href: '/integrations', roles: OWNER_MANAGER },
   { key: 'menu', label: 'Menü', icon: Menu, roles: ALL, isMenu: true },
 ];
@@ -163,9 +171,9 @@ const roleAllowedPaths: Record<UserRole, string[]> = {
     '/hesap-makinesi', '/orders', '/staff/orders', '/sales', '/crm',
     '/integrations', '/market-analizi', '/reports', '/staff/tasks',
     '/urun-duzenle', '/kategori-atama', '/kategoriler', '/referanslar', '/eft-yonetim', '/musteri-sorulari', '/adres-ciktisi', '/sabah-ciktisi',
-    '/web-siparisler', '/kargo', '/iade-takip', '/staff/photo-archive', '/flora', '/paylas',
+    '/web-siparisler', '/kargo', '/iade-takip', '/staff/photo-archive', '/flora', '/paylas', '/eksikler',
   ],
-  STAFF: ['/staff/orders', '/staff/photo-archive', '/products', '/adres-ciktisi', '/sabah-ciktisi', '/iade-takip', '/paylas'],
+  STAFF: ['/staff/orders', '/staff/photo-archive', '/products', '/adres-ciktisi', '/sabah-ciktisi', '/iade-takip', '/paylas', '/eksikler'],
 };
 
 const roleLabel: Record<UserRole, string> = {
@@ -584,6 +592,7 @@ export function AdminShell({ title, children }: { title: string; children: React
             <h1 className="text-xl font-bold text-ink">{title}</h1>
           </div>
           {user?.role === 'OWNER' && !pathname?.startsWith('/staff') && <PaymentAlertBanner />}
+          {user?.role === 'OWNER' && pathname !== '/eksikler' && <SupplyRequestBanner />}
           {children}
         </main>
       </div>
@@ -594,6 +603,7 @@ export function AdminShell({ title, children }: { title: string; children: React
 
         <main className="px-4 py-4 pb-24">
           {user?.role === 'OWNER' && !pathname?.startsWith('/staff') && <PaymentAlertBanner />}
+          {user?.role === 'OWNER' && pathname !== '/eksikler' && <SupplyRequestBanner />}
           {children}
         </main>
 
