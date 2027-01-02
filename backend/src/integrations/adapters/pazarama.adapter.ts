@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { BaseIntegrationAdapter } from './base-adapter';
 import { AdapterConnectionResult, ExternalOrder } from './integration-adapter.interface';
+import { CategoryNode, CreateAttr, createImages, CreateProductsResult, CreateState, fillAttributes, nearestCategories, pickCategory, ProductCreator } from './listing-create';
+import { norm } from './trendyol-catalog';
 import { ListingAdapter, ListingCache, ListingChange, ListingChangeKind, listingNumber, listPriceFor, ListingReason, money2, PlatformListing } from './platform-listing';
 
 // Pazarama Entegrasyon API
@@ -10,10 +12,15 @@ const PAZARAMA_AUTH_URL = 'https://isortagimgiris.pazarama.com/connect/token';
 // Pazarama iki fiyat/stok güncellemesi arasında 10 saniye ister
 const UPDATE_GAP_MS = 11_000;
 
+const CACHE_MS = 6 * 60 * 60 * 1000;
+
 type PendingUpdate = { price?: { listPrice: number; salePrice: number }; stock?: number };
 
 @Injectable()
-export class PazaramaAdapter extends BaseIntegrationAdapter implements ListingAdapter {
+export class PazaramaAdapter extends BaseIntegrationAdapter implements ListingAdapter, ProductCreator {
+  private static categories: { at: number; leaves: CategoryNode[] } | null = null;
+  private static readonly attributes = new Map<string, { at: number; attrs: CreateAttr[] }>();
+  private static readonly brands = new Map<string, string>();
   private static readonly logger = new Logger(PazaramaAdapter.name);
   private static readonly listingCache = new ListingCache();
   // Mağaza (API anahtarı) başına: gönderim sırası ve tek tek gelen güncellemelerin biriktiği kuyruk
@@ -328,55 +335,119 @@ export class PazaramaAdapter extends BaseIntegrationAdapter implements ListingAd
     return this.pushPrice(payload);
   }
 
+  // ── Yeni ilan açma ────────────────────────────────────────────
+  // category/getCategoryTree → category/getCategoryWithAttributes?Id= → brand/getBrands → product/create {products:[…]}
+  // → product/getProductBatchResult?BatchRequestId=. Resmi doküman dışarıdan okunamadı, alan adları ikinci elden; bu yüzden
+  // alan bulunamazsa gelen alan adlarıyla hata verilir ve toplu açmadan önce tek ürün denenir (PlatformMatchService).
+  private rowsOf(body: any): any[] {
+    const data = body?.data;
+    return ([data, data?.data, data?.items, data?.categories, data?.brands, body?.items, body].find(Array.isArray) ?? []) as any[];
+  }
+
+  private async leaves(): Promise<CategoryNode[]> {
+    const hit = PazaramaAdapter.categories;
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.leaves;
+    const rows = this.rowsOf(await this.request('category/getCategoryTree', { method: 'GET' }));
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    const label = (r: any) => String(r?.displayName || r?.name || '');
+    const path = (r: any) => {
+      const names = [label(r)];
+      for (let cur = r, i = 0; cur?.parentId && byId.has(String(cur.parentId)) && i < 10; i += 1) { cur = byId.get(String(cur.parentId)); names.unshift(label(cur)); }
+      return names.join(' > ');
+    };
+    const leaves = rows.filter((r) => r.leaf === true || r.isLeaf === true).map((r) => ({ id: String(r.id), name: label(r), path: path(r) }));
+    if (!leaves.length) throw new Error(`Pazarama kategori listesi beklenen biçimde gelmedi (${rows.length} kayıt, alanlar: ${Object.keys(rows[0] ?? {}).join(', ') || '-'}).`);
+    PazaramaAdapter.categories = { at: Date.now(), leaves };
+    return leaves;
+  }
+
+  private async categoryAttributes(categoryId: string): Promise<CreateAttr[]> {
+    const hit = PazaramaAdapter.attributes.get(categoryId);
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.attrs;
+    const body = await this.request(`category/getCategoryWithAttributes?Id=${encodeURIComponent(categoryId)}`, { method: 'GET' });
+    const rows = body?.data?.attributes ?? body?.attributes;
+    if (!Array.isArray(rows)) throw new Error(`Pazarama kategori özellikleri okunamadı (alanlar: ${Object.keys(body?.data ?? body ?? {}).join(', ') || '-'}).`);
+    const attrs = rows.map((a: any) => ({
+      id: String(a.id), name: String(a.displayName || a.name || ''), required: a.isRequired === true, allowCustom: false,
+      values: (Array.isArray(a.attributeValues) ? a.attributeValues : []).map((v: any) => ({ id: String(v.id), name: String(v.value ?? v.name ?? '') })),
+    }));
+    PazaramaAdapter.attributes.set(categoryId, { at: Date.now(), attrs });
+    return attrs;
+  }
+
+  private async brandId(name: string): Promise<string> {
+    const cached = PazaramaAdapter.brands.get(norm(name));
+    if (cached) return cached;
+    const rows = this.rowsOf(await this.request(`brand/getBrands?Page=1&Size=100&name=${encodeURIComponent(name)}`, { method: 'GET' }));
+    const id = String(rows.find((b) => norm(b.name ?? b.displayName ?? '') === norm(name))?.id ?? '');
+    if (!id) throw new Error(`"${name}" markası Pazarama'da bulunamadı. Pazarama satıcı panelinden marka ekletin, sonra tekrar deneyin.`);
+    PazaramaAdapter.brands.set(norm(name), id);
+    return id;
+  }
+
+  async createProducts(payloads: Array<Record<string, any>>): Promise<CreateProductsResult> {
+    const errors = new Map<string, string>();
+    const notes = new Map<string, string>();
+    const products: Array<Record<string, unknown>> = [];
+    const leaves = await this.leaves();
+    for (const p of payloads) {
+      const barcode = String(p.barcode ?? '').trim();
+      try {
+        const title = String(p.productName ?? '').trim();
+        const category = pickCategory(leaves, title, String(p.categoryName ?? ''));
+        if (!category) throw new Error(`Pazarama'da uygun kategori bulunamadı (${p.categoryName || 'kategori yok'}). En yakınlar: ${nearestCategories(leaves, `${p.categoryName ?? ''} ${title}`) || '-'}`);
+        const images = createImages(p.images?.length ? p.images : p.imageUrls, 8);
+        if (!images.length) throw new Error('Ürün görseli yok.');
+        const brand = String(p.brand || 'Erhan Flowers');
+        const { filled, missing } = fillAttributes(await this.categoryAttributes(category.id), { text: `${title} ${p.flowerType ?? ''}`, color: String(p.color ?? ''), brand, origin: String(p.origin ?? 'Türkiye') });
+        if (missing.length) throw new Error(`Pazarama'nın istediği bilgi doldurulamadı (${category.path}): ${missing.join(', ')}`);
+        const price = money2(Number(p.salePrice ?? 0));
+        products.push({
+          name: title, displayName: title, description: String(p.description || title), brandId: await this.brandId(brand),
+          desi: Math.max(1, Math.ceil(Number(p.desi ?? 1) || 1)), code: barcode, groupCode: barcode, stockCode: String(p.modelCode || barcode),
+          stockCount: Math.max(0, Math.trunc(Number(p.stockQuantity ?? 0))), vatRate: Number(p.vatRate ?? 20), listPrice: price, salePrice: price,
+          currencyType: 'TRY', categoryId: category.id, images: images.map((imageurl) => ({ imageurl })),
+          attributes: filled.map((f) => ({ attributeId: f.attr.id, attributeValueId: f.valueId })),
+        });
+        notes.set(barcode, category.path);
+      } catch (error) {
+        errors.set(barcode, error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (!products.length) return { batchId: null, errors, notes };
+    const body = await this.inTurn(() => this.request('product/create', { method: 'POST', body: { products } }));
+    const id = typeof body?.data === 'string' ? body.data : body?.data?.batchRequestId ?? body?.batchRequestId;
+    return { batchId: id ? String(id) : null, errors, notes };
+  }
+
+  async createState(batchId: string): Promise<CreateState> {
+    const body = await this.request(`product/getProductBatchResult?BatchRequestId=${encodeURIComponent(batchId)}`, { method: 'GET' });
+    const d = body?.data ?? body ?? {};
+    const rejected = new Map<string, string>();
+    for (const f of (Array.isArray(d.failedProducts) ? d.failedProducts : []) as Array<Record<string, any>>) {
+      const reason = [f.reason, f.errorMessage, f.message, f.description, f.errors].flat().filter(Boolean).map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join(', ');
+      rejected.set(String(f.code ?? f.barcode ?? f.productCode ?? ''), (reason || JSON.stringify(f)).slice(0, 300));
+    }
+    // 1 işleniyor · 2 bitti · 3 hata
+    const status = Number(d.status);
+    if (status === 3 && !rejected.size) rejected.set('', 'Pazarama işlemi hata verdi');
+    return { done: status === 2 || status === 3, rejected };
+  }
+
   override async pushProduct(payload: unknown): Promise<AdapterConnectionResult> {
     const missing = this.missingKeys();
     if (missing.length) return this.missing(missing);
-
-    const headers = await this.bearerHeaders();
-    if (!headers) return { ok: false, status: 'MISSING_CREDENTIALS', message: 'Pazarama: token alınamadı.' };
-
-    const p = payload as Record<string, unknown>;
-    const barcode = String(p.barcode ?? p.modelCode ?? '');
-    const salePrice = Number(p.salePrice ?? 0);
-    const listPrice = Number(p.listPrice ?? p.salePrice ?? 0);
-    const quantity = Number(p.stockQuantity ?? 0);
-
-    // Pazarama product/create endpoint'i array bekliyor
-    const body = [{
-      productCode: barcode,
-      name: String(p.productName ?? ''),
-      displayName: String(p.productName ?? ''),
-      description: String(p.description ?? p.productName ?? ''),
-      salePrice,
-      listPrice,
-      stockCount: quantity,
-      vatRate: 10,
-      desi: 1,
-      images: Array.isArray(p.imageUrls) ? (p.imageUrls as string[]).map((url, i) => ({ url, order: i + 1 })) : [],
-      brand: String(p.brand ?? 'Erhan Flowers'),
-      categoryName: String(p.categoryName ?? ''),
-    }];
-
+    const p = payload as Record<string, any>;
+    const barcode = String(p.barcode ?? '').trim();
     try {
-      const res = await fetch(`${PAZARAMA_API}/product/create`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(15000),
-      });
-      const responseText = await res.text().catch(() => '');
-      if (res.ok) return { ok: true, status: 'CONNECTED', message: 'Pazarama ürün gönderimi tamamlandı.' };
-      return {
-        ok: false,
-        status: res.status === 401 || res.status === 403 ? 'MISSING_CREDENTIALS' : 'FAILED',
-        message: `Pazarama ürün gönderimi başarısız. HTTP ${res.status}: ${responseText}`,
-      };
-    } catch (err: unknown) {
-      return {
-        ok: false,
-        status: 'FAILED',
-        message: `Pazarama ürün gönderilemedi: ${err instanceof Error ? err.message : String(err)}`,
-      };
+      // Mağazada olan ilan yeniden açılmaz, fiyat/stoğu güncellenir
+      if ((await this.fetchListings(10 * 60_000)).some((l) => l.barcode === barcode)) return this.pushPrice(payload);
+      const res = await this.createProducts([p]);
+      const error = res.errors.get(barcode);
+      if (error) return { ok: false, status: 'FAILED', message: `Pazarama: ${error}` };
+      return { ok: true, status: 'CONNECTED', message: `Pazarama'ya yeni ürün gönderildi (${res.notes.get(barcode)}); Pazarama onayından sonra satışa çıkar.`, ...(res.batchId ? { batchRequestId: res.batchId } : {}) };
+    } catch (error) {
+      return { ok: false, status: 'FAILED', message: error instanceof Error ? error.message : String(error) };
     }
   }
 

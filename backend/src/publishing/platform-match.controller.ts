@@ -29,6 +29,16 @@ export class PlatformMatchController {
     return this.match.applyAllPrices(body?.store);
   }
 
+  @Post('everything')
+  everything(@Req() request: Request & { user?: { id: number } }) {
+    return this.match.applyEverything(request.user!.id);
+  }
+
+  @Post('stop')
+  stop() {
+    return this.match.stop();
+  }
+
   @Post('auto')
   auto(@Body() body: { enabled: boolean }) {
     return this.match.setAuto(body?.enabled === true);

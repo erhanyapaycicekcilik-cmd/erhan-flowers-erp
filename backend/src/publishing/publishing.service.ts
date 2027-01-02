@@ -14,6 +14,7 @@ import { TicimaxAdapter } from '../integrations/adapters/ticimax.adapter';
 import { TrendyolAdapter } from '../integrations/adapters/trendyol.adapter';
 import { IntegrationCenterService } from '../integrations/services/integration-center.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { isPlantName, isProductCreator, ProductCreator } from '../integrations/adapters/listing-create';
 import { TrendrumAdapter } from '../integrations/adapters/trendrum.adapter';
 import { PazaramaAdapter } from '../integrations/adapters/pazarama.adapter';
 import { IdefixAdapter } from '../integrations/adapters/idefix.adapter';
@@ -288,9 +289,8 @@ export class PublishingService {
         if (wantsFloraTrendyol) {
           results.push({ id, platform: FLORA_TRENDYOL_CHANNEL, companyCode: store, ok: false, missingFields: [], errorMessage: `Bu ürün ${STORE_LABELS.ERHAN} ürünü; Flora mağazasına gönderilmez. Flora için Ürün Merkezi'nde mağaza olarak "${STORE_LABELS.FLORA}" seçip ayrı ürün açın.` });
         }
-        // Erhan'da Trendrum ürün açma daha önce olduğu gibi kapalı (fiyat/stok senkronu ayrı çalışır)
-        const erhanRequested = mainRequested.filter((item) => item !== 'TRENDRUM') as IntegrationPlatform[];
-        platforms = (wantsFloraTrendyol || mainRequested.includes('TRENDRUM')) && erhanRequested.length === 0 ? [] : this.cleanPlatforms(erhanRequested);
+        // Trendrum 02.01.2027'de Erhan için de açıldı (kullanıcı kararı: tüm ilanlar tüm pazaryerlerinde)
+        platforms = wantsFloraTrendyol && mainRequested.length === 0 ? [] : this.cleanPlatforms(mainRequested as IntegrationPlatform[]);
       }
 
       for (const platform of platforms) {
@@ -316,6 +316,54 @@ export class PublishingService {
       failed: results.filter((item) => !item.ok).length,
       results,
     };
+  }
+
+  // Yeni ilanları paket halinde açar (Pazarama, İdefix). Gönderim kaydı her ürün için ayrı tutulur; platform sonradan reddederse
+  // rejectOpened o kaydı FAILED yapar, böylece ürün bir sonraki denemede yeniden gönderilir.
+  async openBatch(platform: IntegrationPlatform, variantIds: number[], userId: number) {
+    const adapter = await this.productCreator(platform);
+    const payloads: Array<Record<string, any>> = [];
+    const owners = new Map<string, number>();
+    const errors = new Map<number, string>();
+    for (const id of variantIds) {
+      const variant = await this.getVariant(id);
+      if (normalizeStoreCode((variant as any).storeCode) !== 'ERHAN') { errors.set(id, 'Erhan Flowers ürünü değil'); continue; }
+      const payload = this.buildPayload(variant);
+      const missing = this.missingFields(variant, payload, platform);
+      if (missing.length) { errors.set(id, `Eksik alanlar: ${missing.join(', ')}`); continue; }
+      payloads.push({ ...payload, platform, companyCode: 'ERHAN' });
+      owners.set(String(payload.barcode).trim(), id);
+    }
+    const logs = new Map<number, number>();
+    if (!payloads.length) return { batchId: null, errors, logs, sent: [] as number[], adapter };
+    const res = await adapter.createProducts(payloads);
+    const sent: number[] = [];
+    for (const payload of payloads) {
+      const barcode = String(payload.barcode).trim();
+      const id = owners.get(barcode)!;
+      const error = res.errors.get(barcode);
+      const log = await this.createLog(id, userId, 'LIVE_SEND', error ? 'FAILED' : 'SUCCESS', payload, { platform, companyCode: 'ERHAN', batchRequestId: res.batchId, category: res.notes.get(barcode) ?? null }, [], error ?? null);
+      if (error) errors.set(id, error);
+      else { sent.push(id); logs.set(id, log.id); }
+    }
+    return { batchId: res.batchId, errors, logs, sent, adapter };
+  }
+
+  // Hepsiburada/n11'de kategori numarası girilmemiş ürün yapay çiçek kategorisine düşer; bitki olmayan ürün oraya toplu açılmasın
+  async hasPlatformCategory(variantId: number, platform: IntegrationPlatform) {
+    if (platform !== 'HEPSIBURADA' && platform !== 'N11') return true;
+    const payload = this.buildPayload(await this.getVariant(variantId));
+    return Boolean(platform === 'N11' ? payload.n11CategoryId : payload.hepsiburadaCategoryId) || isPlantName(payload.productName);
+  }
+
+  async productCreator(platform: IntegrationPlatform): Promise<ProductCreator> {
+    const adapter = await this.adapter(platform);
+    if (!isProductCreator(adapter)) throw new BadRequestException(`${platform} için toplu ürün açma yok.`);
+    return adapter;
+  }
+
+  async rejectOpened(logId: number, reason: string) {
+    await this.prisma.publishingLog.update({ where: { id: logId }, data: { status: 'FAILED', errorMessage: reason.slice(0, 1000) } });
   }
 
   // Aynı ürün kartını birden fazla mağazaya (Erhan Flowers + Flora) aynı anda açar.
@@ -471,15 +519,7 @@ export class PublishingService {
     }
 
     const adapter = await this.adapter(platform, companyCode);
-    // İdefix: API ile yeni ürün açılamıyor (adaptörde ürün oluşturma yok) → var olan ilanın fiyat/stoğu güncellenir
-    const result = platform === 'IDEFIX'
-      ? await adapter.pushPrice(platformPayload).then((r) => ({
-          ...r,
-          message: r.ok
-            ? `İdefix: var olan ilanın fiyat/stoğu güncellendi (yeni ürün API ile açılamaz). ${r.message ?? ''}`.trim()
-            : `İdefix: ${r.message ?? 'hata'} — ürün İdefix'te yoksa İdefix panelinden açılmalı (API ile yeni ürün açılamaz).`,
-        }))
-      : await adapter.pushProduct(platformPayload);
+    const result = await adapter.pushProduct(platformPayload);
     const log = await this.createLog(
       variantId,
       userId,
