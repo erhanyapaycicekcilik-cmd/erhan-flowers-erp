@@ -18,8 +18,13 @@ export class TrendrumAdapter extends BaseIntegrationAdapter implements ListingAd
   private tokenExpiresAt = 0;
 
   // Category ve brand lookup cache — instance başına, runtimeda dolar
-  private categoryCache: { id: string; name: string }[] = [];
-  private brandCache: { id: string; name: string }[] = [];
+  // Kategori/marka listesi bütün gönderimlerde ortak (her üründe yeniden okunmasın), saatte bir yenilenir
+  private static readonly lists = { category: { at: 0, items: [] as { id: string; name: string }[] }, brand: { at: 0, items: [] as { id: string; name: string }[] } };
+  private static fresh(list: { at: number; items: { id: string; name: string }[] }) { return Date.now() - list.at < 60 * 60 * 1000 ? list.items : []; }
+  private get categoryCache() { return TrendrumAdapter.fresh(TrendrumAdapter.lists.category); }
+  private set categoryCache(items) { TrendrumAdapter.lists.category = { at: Date.now(), items }; }
+  private get brandCache() { return TrendrumAdapter.fresh(TrendrumAdapter.lists.brand); }
+  private set brandCache(items) { TrendrumAdapter.lists.brand = { at: Date.now(), items }; }
 
   constructor(
     @Optional() @Inject('TRENDRUM_RUNTIME_CREDENTIALS') runtimeCredentials?: Record<string, string>,

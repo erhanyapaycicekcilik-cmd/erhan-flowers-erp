@@ -85,7 +85,7 @@ const platformOptions = [
   { value: 'N11', label: 'N11' },
   { value: 'TRENDRUM', label: 'Trendrum' },
   { value: 'PAZARAMA', label: 'Pazarama' },
-  { value: 'IDEFIX', label: 'İdefix (sadece fiyat/stok)' },
+  { value: 'IDEFIX', label: 'İdefix' },
 ];
 const PLATFORM_LABEL: Record<string, string> = { TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', TRENDRUM: 'Trendrum', PAZARAMA: 'Pazarama', IDEFIX: 'İdefix', TRENDYOL_FLORA: 'Trendyol (Flora)' };
 const PLATFORM_SHORT: Record<string, string> = { TRENDYOL: 'TY', HEPSIBURADA: 'HB', N11: 'N11', TRENDRUM: 'TRM', PAZARAMA: 'PZR', IDEFIX: 'İDF' };

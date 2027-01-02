@@ -10,16 +10,18 @@ type Missing = { variantId: number; name: string; barcode: string; modelCode: st
 type Unmatched = { listingId: string; stockCode: string; price: number; stock: number; reason: 'NOT_IN_ERP' | 'AMBIGUOUS' };
 type Platform = 'HEPSIBURADA' | 'N11' | 'TRENDRUM' | 'PAZARAMA' | 'IDEFIX';
 type Compare = { store: string; canOpen: boolean; listingCount: number; catalogOk: boolean; sameCount: number; rows: Row[]; missing: Missing[]; unmatched: Unmatched[] };
-type Job = { running: boolean; kind: 'PRICE' | 'STOCK' | 'OPEN' | 'UNDO' | null; platform: Platform | null; total: number; done: number; ok: number; failed: number; step: string; errors: string[]; finishedAt: string | null };
+type PlatformResult = { platform: Platform; state: 'RUNNING' | 'DONE' | 'STOPPED' | 'ERROR'; listingCount: number; priceTotal: number; priceOk: number; openTotal: number; opened: number; rejected: number; waiting: number; note: string; problems: Array<{ reason: string; count: number; example: string }> };
+type Job = { results: PlatformResult[]; running: boolean; kind: 'PRICE' | 'STOCK' | 'OPEN' | 'UNDO' | 'ALL' | null; platform: Platform | null; total: number; done: number; ok: number; failed: number; step: string; errors: string[]; finishedAt: string | null };
 type Status = { job: Job; undos: Array<{ platform: Platform; at: string; store: string; count: number }>; auto: boolean };
 type Tab = 'PRICE' | 'STOCK' | 'OPEN' | 'OTHER';
 
 const PLATFORMS: Record<Platform, string> = { HEPSIBURADA: 'Hepsiburada', N11: 'n11', TRENDRUM: 'Trendrum', PAZARAMA: 'Pazarama', IDEFIX: 'İdefix' };
 // Flora'nın mağazası olan pazaryerleri
 const FLORA: Platform[] = ['HEPSIBURADA', 'N11', 'TRENDRUM'];
-type Summary = Partial<Record<Platform, { count: number; diff: number; down: number } | { error: string }>>;
+type Summary = Partial<Record<Platform, { count: number; diff: number; down: number; missing: number } | { error: string }>>;
 const money = (v: number) => `${Number(v || 0).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} TL`;
-const JOB_LABEL = { PRICE: 'Fiyat eşitleme', STOCK: 'Stok eşitleme', OPEN: 'Eksik ürünleri açma', UNDO: 'Fiyatları geri alma' };
+const JOB_LABEL = { PRICE: 'Fiyat eşitleme', STOCK: 'Stok eşitleme', OPEN: 'Eksik ürünleri açma', UNDO: 'Fiyatları geri alma', ALL: 'Tüm ilanları açma ve fiyat eşitleme' };
+const STATE_LABEL = { RUNNING: 'Devam ediyor', DONE: 'Bitti', STOPPED: 'Durdu', ERROR: 'Okunamadı' };
 const errorText = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
 export default function PlatformMatchPage() {
@@ -42,6 +44,7 @@ export default function PlatformMatchPage() {
   const results = Object.values(summary ?? {});
   const diffTotal = results.reduce((t, r) => t + ('diff' in r ? r.diff : 0), 0);
   const downTotal = results.reduce((t, r) => t + ('diff' in r ? r.down : 0), 0);
+  const missingTotal = results.reduce((t, r) => t + ('diff' in r ? r.missing : 0), 0);
 
   async function loadStatus() {
     try {
@@ -104,7 +107,7 @@ export default function PlatformMatchPage() {
       try {
         const d = await api<Compare>(`/platform-match/compare?platform=${p}&store=${store}`);
         const diff = d.rows.filter((r) => r.priceDiff);
-        result = { count: d.listingCount, diff: diff.length, down: diff.filter((r) => r.trendyolPrice < r.platformPrice).length };
+        result = { count: d.listingCount, diff: diff.length, down: diff.filter((r) => r.trendyolPrice < r.platformPrice).length, missing: d.missing.filter((m) => !m.sharedCode && !m.inCatalog).length };
       } catch (e) {
         result = { error: errorText(e, 'Okunamadı') };
       }
@@ -174,7 +177,8 @@ export default function PlatformMatchPage() {
       </div>
 
       <div className="mb-3 rounded-md border border-line bg-white p-4">
-        <h2 className="mb-2 font-semibold">Tüm pazaryerlerinde aynı fiyat</h2>
+        <h2 className="mb-1 font-semibold">Tüm ilanlar tüm pazaryerlerinde, aynı fiyat</h2>
+        <p className="mb-3 text-sm text-slate-500">Önce karşılaştırın; sonra tek düğmeyle Trendyol&apos;daki ilanlar eksik olduğu mağazalarda açılır, fiyatı farklı olanlar Trendyol fiyatına gelir. Tekrar basarsanız sadece kalanlar gönderilir.</p>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="btn btn-primary" onClick={compareAll} disabled={loading || running}>
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> Hepsini karşılaştır
@@ -182,6 +186,11 @@ export default function PlatformMatchPage() {
           {summary && !loading && diffTotal > 0 && (
             <button type="button" className="btn btn-primary" disabled={running} onClick={() => start('/platform-match/prices-all', { store }, `${diffTotal} ilanın fiyatı Trendyol fiyatına eşitlenecek (${downTotal} ilan ucuzlayacak, ${diffTotal - downTotal} ilan pahalanacak). Onaylıyor musunuz?`)}>
               <Send size={16} /> Fiyatı farklı {diffTotal} ilanı eşitle
+            </button>
+          )}
+          {store === 'ERHAN' && summary && !loading && (diffTotal > 0 || missingTotal > 0) && (
+            <button type="button" className="btn btn-primary" disabled={running} onClick={() => start('/platform-match/everything', {}, `${missingTotal} eksik ilan açılacak, ${diffTotal} ilanın fiyatı Trendyol fiyatına getirilecek (${downTotal} ilan ucuzlayacak). İşlem uzun sürebilir, sayfayı kapatabilirsiniz. Onaylıyor musunuz?`)}>
+              <Send size={16} /> Tüm ilanları aç ve fiyatları eşitle
             </button>
           )}
           <label className="ml-auto flex items-center gap-2 text-sm">
@@ -192,22 +201,23 @@ export default function PlatformMatchPage() {
         {status?.auto && <p className="mt-2 text-xs text-slate-500">%30&apos;dan büyük düşüşler gece gönderilmez, elle bakmanız için burada yazılır.</p>}
         {summary && (
           <table className="mt-3 w-full text-sm">
-            <thead className="bg-slate-50 text-left"><tr><th className="p-2">Pazaryeri</th><th className="p-2 text-right">İlan</th><th className="p-2 text-right">Fiyatı farklı</th><th className="p-2 text-right">Ucuzlayacak</th><th className="p-2 text-right">Pahalanacak</th></tr></thead>
+            <thead className="bg-slate-50 text-left"><tr><th className="p-2">Pazaryeri</th><th className="p-2 text-right">İlan</th><th className="p-2 text-right">Fiyatı farklı</th><th className="p-2 text-right">Ucuzlayacak</th><th className="p-2 text-right">Pahalanacak</th><th className="p-2 text-right">Eksik ilan</th></tr></thead>
             <tbody>
               {platforms.map((p) => {
                 const r = summary[p];
                 return (
                   <tr key={p} className="border-t border-line">
                     <td className="p-2 font-medium">{PLATFORMS[p]}</td>
-                    {!r ? <td className="p-2 text-slate-500" colSpan={4}>Okunuyor…</td>
-                      : 'error' in r ? <td className="p-2 text-red-700" colSpan={4}>{r.error}</td>
-                      : <><td className="p-2 text-right">{r.count}</td><td className="p-2 text-right font-semibold">{r.diff}</td><td className="p-2 text-right">{r.down}</td><td className="p-2 text-right">{r.diff - r.down}</td></>}
+                    {!r ? <td className="p-2 text-slate-500" colSpan={5}>Okunuyor…</td>
+                      : 'error' in r ? <td className="p-2 text-red-700" colSpan={5}>{r.error}</td>
+                      : <><td className="p-2 text-right">{r.count}</td><td className="p-2 text-right font-semibold">{r.diff}</td><td className="p-2 text-right">{r.down}</td><td className="p-2 text-right">{r.diff - r.down}</td><td className="p-2 text-right font-semibold">{r.missing}</td></>}
                   </tr>
                 );
               })}
             </tbody>
           </table>
         )}
+        {store === 'ERHAN' && <p className="mt-3 text-xs text-slate-500">Amazon, Koçtaş, PTT AVM ve Teklikle bu listede yok: bu mağazaların bağlantı bilgileri girilip ürün açma bağlantısı kurulunca eklenecek.</p>}
       </div>
 
       <h2 className="mb-2 font-semibold">Tek pazaryerini ürün ürün incele</h2>
@@ -239,10 +249,20 @@ export default function PlatformMatchPage() {
             {job.failed > 0 && <>{' · '}<span className="text-red-700">{job.failed} olmadı</span></>}
           </p>
           {job.running && <p className="text-slate-500">{job.step}</p>}
+          {job.running && job.kind === 'ALL' && <button type="button" className="btn btn-secondary mt-2" onClick={() => api('/platform-match/stop', { method: 'POST', json: {} }).then(() => setMessage('Durduruluyor; eldeki ürün bitince duracak.')).catch((e) => setMessage(errorText(e, 'Durdurulamadı')))}>Durdur</button>}
           <div className="mt-2 h-2 w-full overflow-hidden rounded bg-slate-100">
             <div className="h-2 bg-green-600" style={{ width: `${job.total ? Math.round((job.done / job.total) * 100) : 0}%` }} />
           </div>
-          {!job.running && job.kind === 'OPEN' && <p className="mt-2 text-slate-500">Yeni ürünler pazaryerinin onayından sonra satışa çıkar.</p>}
+          {job.kind === 'ALL' && (job.results ?? []).map((r) => (
+            <div key={r.platform} className="mt-2 border-t border-line pt-2">
+              <p><b>{PLATFORMS[r.platform]}</b> — <span className={r.state === 'DONE' ? 'text-green-700' : r.state === 'RUNNING' ? '' : 'text-red-700'}>{STATE_LABEL[r.state]}</span>
+                {r.state !== 'ERROR' && <> · {r.listingCount} ilan vardı · fiyatı düzelen {r.priceOk}/{r.priceTotal} · yeni gönderilen {r.opened}/{r.openTotal}{r.rejected > 0 && ` · açılamayan ${r.rejected}`}{r.waiting > 0 && ` · pazaryeri onayında ${r.waiting}`}</>}
+              </p>
+              {r.note && <p className="text-amber-800">{r.note}</p>}
+              {r.problems.length > 0 && <ul className="list-disc pl-5 text-xs text-slate-600">{r.problems.map((p) => <li key={p.reason}>{p.count} ürün: {p.reason} (örnek: {p.example})</li>)}</ul>}
+            </div>
+          ))}
+          {!job.running && (job.kind === 'OPEN' || job.kind === 'ALL') && <p className="mt-2 text-slate-500">Yeni ürünler pazaryerinin onayından sonra satışa çıkar.</p>}
           {job.errors.length > 0 && (
             <details className="mt-2" open={!job.running}>
               <summary className="cursor-pointer text-red-700">Olmayanlar ve nedenleri ({job.errors.length})</summary>
