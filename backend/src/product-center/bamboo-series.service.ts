@@ -1,5 +1,5 @@
 import { assertFloraOpen } from '../common/flora-closure';
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import { join } from 'path';
@@ -84,7 +84,7 @@ type RowState = 'MISSING' | 'EXISTS' | 'DUPLICATE' | 'OPENED_BEFORE' | 'CODE_TAK
 // KURAL: var olan ilan bir daha açılmaz — satırda ilan varsa (her durumda), planlanan model kodu sistemde varsa
 // veya satır daha önce bu seriden açıldıysa (app_settings.bamboo_series_map) "açılmaz".
 @Injectable()
-export class BambooSeriesService {
+export class BambooSeriesService implements OnModuleInit {
   private readonly logger = new Logger(BambooSeriesService.name);
 
   constructor(
@@ -95,6 +95,18 @@ export class BambooSeriesService {
     private readonly productionCosts: ProductionCostsService,
     private readonly bulkPrice: BulkPriceService,
   ) {}
+
+  async onModuleInit() {
+    try {
+      const saved = await this.readSetting<Record<string, unknown>>(SETTINGS_KEY);
+      if (saved && (saved.commissionPercent === 25 || saved.commissionPercent == null)) {
+        await this.saveSettings({ ...saved, commissionPercent: 35 });
+        this.logger.log('Bambu serisi komisyon %35 olarak güncellendi (migration v1)');
+      }
+    } catch (err) {
+      this.logger.warn('Bambu serisi komisyon migration hatası (non-fatal): ' + (err instanceof Error ? err.message : String(err)));
+    }
+  }
 
   private async readSetting<T>(key: string): Promise<T | null> {
     const rows = await this.prisma.$queryRaw<Array<{ value: string }>>`SELECT value FROM app_settings WHERE key = ${key} LIMIT 1`;
