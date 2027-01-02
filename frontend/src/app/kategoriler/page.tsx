@@ -23,8 +23,10 @@ export default function KategorilerPage() {
         fetch(`${API}/shop-categories`, { credentials: 'include' }),
         fetch(`${API}/categories`, { credentials: 'include' }),
       ])
-      setCats(await shopRes.json())
-      setErpCats(await erpRes.json())
+      if (shopRes.ok) setCats(await shopRes.json())
+      if (erpRes.ok) setErpCats(await erpRes.json())
+    } catch (e) {
+      console.error('Kategoriler yüklenemedi', e)
     } finally { setLoading(false) }
   }
 

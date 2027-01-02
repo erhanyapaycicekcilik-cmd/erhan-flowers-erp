@@ -31,8 +31,9 @@ export function parsePackCount(name: string): number {
 }
 
 const BAMBOO = /bambu/i;
-const NOT_BAMBOO_STEM = /(paravan|seperat|separat|çit|cit\b|duvar|takım|takim|kafes|çerçeve)/i;
-// Saksısız bambu paketi, adında kullanım yeri olarak paravan/seperatör geçse de (ör. "Bambu Çubuk 150 cm 10 Adet … Seperatör ve Paravan")
+// Bambu çubuğu / paketi olmayan: paravan, seperatör (tüm yazımlar), duvar, set, takım, kafes, çerçeve, çit, MDF
+const NOT_BAMBOO_STEM = /(paravan|seperat(?:ör|or|ur|r)?|separat(?:ör|or|ur|r)?|separator|mdf[\s-]|[\s-]mdf\b|çit|cit\b|duvar|takım|takim|set\b|kafes|çerçeve|cerceve|bölücü|bolucü)/i;
+// Saksısız bambu paketi: adında çubuk/dal/ıslak doku varsa ve gerçek bir taban yoksa seriye girer
 const LOOSE_PACK = /(çubu|cubu|(?<!\p{L})dal[ıi](?!\p{L})|[ıiIİ]slak\s*doku)/iu;
 const HAS_BASE = /(saks|mdf|kasa|ayakl|çerçeve|kafes|çit|duvar|tak[ıi]m)/i;
 // Gövdesi + yaprağı bambu olmayanlar: areka / palmiye (adında "bambu" geçse de) ve sadece yaprak / tek dal
