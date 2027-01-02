@@ -53,10 +53,7 @@ export function isFloraSiteTreeName(name?: string | null): boolean {
   return /saks[ıi]s[ıi]z/.test(text);
 }
 
-// Sitede görünebilecek ürünler (Prisma where parçası): Erhan ürünleri + Flora saksısız ağaçları
+// Sitede görünebilecek ürünler (Prisma where parçası): sadece Erhan ürünleri
 export const SITE_VISIBLE_STORE_WHERE = {
-  OR: [
-    { storeCode: 'ERHAN' },
-    { storeCode: 'FLORA', catalogSubCategory: FLORA_SITE_SUBCATEGORY },
-  ],
+  storeCode: 'ERHAN',
 };

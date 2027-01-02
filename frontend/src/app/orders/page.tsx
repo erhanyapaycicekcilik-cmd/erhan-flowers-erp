@@ -181,13 +181,9 @@ const platformOptions = [
   { value: 'PAZARAMA', label: 'Pazarama' },
   { value: 'TRENDRUM', label: 'Trendrum' },
   { value: 'IDEFIX', label: 'İdefix' },
-  { value: 'FLORA_TRENDYOL', label: 'Flora (Trendyol)' },
-  { value: 'FLORA_HEPSIBURADA', label: 'Flora (Hepsiburada)' },
-  { value: 'FLORA_N11', label: 'Flora (N11)' },
-  { value: 'FLORA_TRENDRUM', label: 'Flora (Trendrum)' },
 ];
 
-const marketplacePlatforms = new Set(['PAZARAMA', 'TRENDRUM', 'IDEFIX', 'FLORA_TRENDYOL', 'FLORA_N11', 'FLORA_HEPSIBURADA', 'FLORA_TRENDRUM']);
+const marketplacePlatforms = new Set(['PAZARAMA', 'TRENDRUM', 'IDEFIX']);
 const webPlatforms = new Set(['WEBSITE']);
 
 const statusRank: Record<string, number> = {
@@ -206,7 +202,6 @@ const statusRank: Record<string, number> = {
 const companyTabs = [
   { key: '', label: 'Tüm Firmalar' },
   { key: 'ERHAN', label: 'Erhan Flowers' },
-  { key: 'FLORA', label: 'Flora Yapay Çiçek' },
 ];
 
 export default function OrdersPage() {
@@ -295,10 +290,9 @@ export default function OrdersPage() {
 
   useEffect(() => {
     api<CurrentUser>('/auth/me').then(setCurrentUser).catch(() => null);
-    // Menüdeki "Flora Siparişleri" → /orders?magaza=FLORA
     try {
       const magaza = new URLSearchParams(window.location.search).get('magaza');
-      if (magaza === 'FLORA' || magaza === 'ERHAN') setActiveCompany(magaza);
+      if (magaza === 'ERHAN') setActiveCompany(magaza);
     } catch { /* yok say */ }
   }, []);
 
@@ -313,15 +307,12 @@ export default function OrdersPage() {
     else setLoading(true);
     setMessage('');
     try {
-      // Flora sekmesi: Flora'nın tüm pazaryeri siparişleri (Trendyol, Hepsiburada, N11, Trendrum) tek listede
-      const usingMarketplace = marketplacePlatforms.has(appliedFilters.platform) || (activeCompany === 'FLORA' && !appliedFilters.platform);
+      const usingMarketplace = marketplacePlatforms.has(appliedFilters.platform);
       const usingWeb = webPlatforms.has(appliedFilters.platform);
       if (usingMarketplace) {
         const data = await api<Array<OrderRow & { companyCode?: string }>>(`/integrations/marketplace-orders?${params}`);
         setOrders(data.map((order) => ({
           ...order,
-          // Flora siparişi kanal adında belli olsun: "Flora (Hepsiburada)"
-          platform: order.companyCode === 'FLORA' && !String(order.platform ?? '').startsWith('FLORA_') ? `FLORA_${order.platform}` : order.platform,
           items: Array.isArray(order.items) ? order.items : [],
         })));
         setSummary(null);
@@ -547,10 +538,8 @@ export default function OrdersPage() {
                 onClick={() => {
                   setActiveCompany(ct.key);
                   setPage(1);
-                  // Mağaza değişince diğer mağazanın kanal filtresi kalmasın
-                  const keep = (value: string) => !value || (ct.key === 'FLORA' ? value.startsWith('FLORA_') : ct.key === 'ERHAN' ? !value.startsWith('FLORA_') : true);
-                  setFilters((f) => (keep(f.platform) ? f : { ...f, platform: '' }));
-                  setAppliedFilters((f) => (keep(f.platform) ? f : { ...f, platform: '' }));
+                  setFilters((f) => ({ ...f, platform: '' }));
+                  setAppliedFilters((f) => ({ ...f, platform: '' }));
                 }}
                 className={`px-5 py-2.5 text-sm font-bold rounded-t-lg border-b-2 transition whitespace-nowrap -mb-0.5 ${
                   activeCompany === ct.key
@@ -566,8 +555,7 @@ export default function OrdersPage() {
           {/* Platform sekmeleri */}
           <div className="flex gap-2 px-4 pt-3 pb-0 border-b border-line overflow-x-auto">
             {platformOptions
-              // Mağaza sekmesine göre: Flora'da sadece Flora kanalları, Erhan'da Flora kanalları gizli
-              .filter((p) => !p.value || (activeCompany === 'FLORA' ? p.value.startsWith('FLORA_') : activeCompany === 'ERHAN' ? !p.value.startsWith('FLORA_') : true))
+              .filter((p) => !p.value || !p.value.startsWith('FLORA_'))
               .map((p) => (
               <button
                 key={p.value}
@@ -978,7 +966,7 @@ function invoiceStatusLabel(status?: string | null) {
 }
 
 function platformLabel(platform: string) {
-  return ({ TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', AMAZON: 'Amazon', WEBSITE: 'Web Site', TICIMAX: 'Ticimax', STORE: 'Mağaza', PHONE: 'Telefon', WHATSAPP: 'WhatsApp', INSTAGRAM: 'Instagram', PAZARAMA: 'Pazarama', TRENDRUM: 'Trendrum', IDEFIX: 'İdefix', FLORA_TRENDYOL: 'Flora (Trendyol)', FLORA_N11: 'Flora (N11)', FLORA_HEPSIBURADA: 'Flora (Hepsiburada)', FLORA_TRENDRUM: 'Flora (Trendrum)' } as Record<string, string>)[platform] ?? (platform || '-');
+  return ({ TRENDYOL: 'Trendyol', HEPSIBURADA: 'Hepsiburada', N11: 'N11', AMAZON: 'Amazon', WEBSITE: 'Web Site', TICIMAX: 'Ticimax', STORE: 'Mağaza', PHONE: 'Telefon', WHATSAPP: 'WhatsApp', INSTAGRAM: 'Instagram', PAZARAMA: 'Pazarama', TRENDRUM: 'Trendrum', IDEFIX: 'İdefix' } as Record<string, string>)[platform] ?? (platform || '-');
 }
 
 function customerTypeLabel(value?: string | null) {
