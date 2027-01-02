@@ -31,7 +31,8 @@ export function parsePackCount(name: string): number {
 }
 
 const BAMBOO = /bambu/i;
-const NOT_BAMBOO_STEM = /(paravan|seperat|separat|çit|cit\b|duvar|takım|takim|kafes|çerçeve)/i;
+// Bambu çubuğu / paketi olmayan: paravan, seperatör (tüm yazımlar), duvar, set, takım, kafes, çerçeve, çit, MDF
+const NOT_BAMBOO_STEM = /(paravan|seperat(?:ör|or|ur|r)?|separat(?:ör|or|ur|r)?|separator|mdf[\s-]|[\s-]mdf\b|çit|cit\b|duvar|takım|takim|set\b|kafes|çerçeve|cerceve|bölücü|bolucü)/i;
 // Gövdesi + yaprağı bambu olmayanlar: areka / palmiye (adında "bambu" geçse de) ve sadece yaprak / tek dal
 const NOT_REAL_BAMBOO = /(areka|areca|palmiye|\bpalm)/i;
 const LEAF_ONLY = /(tek\s*dal|\byaprak\b)/i;
